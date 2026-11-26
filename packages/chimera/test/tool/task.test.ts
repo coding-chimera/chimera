@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import * as ModelTelemetry from "../../src/agent/model-telemetry"
 import { Config } from "@/config/config"
@@ -18,6 +18,7 @@ import { MessageID, PartID, SessionID } from "../../src/contracts/session-ids"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { TaskTool, type TaskPromptOps } from "../../src/tool/task"
 import { DelegationLimiter } from "../../src/agent/delegation-limiter"
+import { BackgroundJob } from "../../src/agent/background-job"
 import { Truncate } from "@/tool/truncate"
 import { ToolRegistry } from "@/tool/registry"
 import { ModelNotFoundError, Provider } from "../../src/provider/provider"
@@ -3350,5 +3351,175 @@ describe("tool.task", () => {
       expect(resumedPrepared?.attemptIndex).toBe(1)
       expect(second.metadata.sessionId).toBe(first.metadata.sessionId)
     }),
+  )
+})
+// Engine-backed task dispatch: BackgroundJob merged alongside the tool layers so
+// the tool, the background engine, and the test body share one instance.
+const engineIt = testEffect(
+  Layer.mergeAll(
+    Agent.defaultLayer,
+    Config.defaultLayer,
+    routingLayer,
+    authLayer,
+    CrossSpawnSpawner.defaultLayer,
+    Session.defaultLayer,
+    Truncate.defaultLayer,
+    ToolRegistry.defaultLayer,
+    DelegationLimiter.defaultLayer,
+    Provider.defaultLayer,
+    BackgroundJob.defaultLayer,
+  ),
+)
+
+const backgroundConfig = { provider: { test: providerFixture } }
+
+const kimiModel = { providerID: ProviderID.make("test"), api: { id: "kimi-k3.1-pro-prime" } }
+const plainModel = { providerID: ProviderID.make("test"), api: { id: "test-model" } }
+
+const backgroundOps = (opts?: {
+  gate?: Deferred.Deferred<void>
+  onPrompt?: (input: SessionPrompt.PromptInput) => void
+  text?: string
+}): TaskPromptOps => ({
+  cancel: () => Effect.void,
+  resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+  prompt: (input) =>
+    Effect.gen(function* () {
+      opts?.onPrompt?.(input)
+      if (opts?.gate) yield* Deferred.await(opts.gate)
+      return reply(input, opts?.text ?? "done")
+    }),
+})
+
+const backgroundCtx = (
+  input: { chat: { id: SessionID }; assistant: { id: MessageID } },
+  promptOps: TaskPromptOps,
+  model?: Record<string, unknown>,
+) => ({
+  sessionID: input.chat.id,
+  messageID: input.assistant.id,
+  agent: "build",
+  abort: new AbortController().signal,
+  extra: { promptOps, bypassAgentCheck: true, ...(model ? { model } : {}) },
+  messages: [] as MessageV2.WithParts[],
+  metadata: () => Effect.void,
+  ask: () => Effect.void,
+})
+
+describe("tool.task kimi auto-background", () => {
+  engineIt.instance(
+    "defaults kimi-k3.1-pro-prime to background without a background parameter",
+    () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed()
+        const def = yield* (yield* TaskTool).init()
+        const gate = yield* Deferred.make<void>()
+        const started: SessionID[] = []
+
+        const result = yield* def.execute(
+          {
+            description: "inspect bug",
+            prompt: "look into the cache key path",
+            subagent_type: "general",
+            model: "test/test-model",
+          },
+          backgroundCtx(
+            { chat, assistant },
+            backgroundOps({ gate, onPrompt: (input) => started.push(input.sessionID) }),
+            kimiModel,
+          ),
+        )
+
+        expect(result.output).toContain("(background, running)")
+        expect(result.metadata.background).toBe(true)
+        const taskId = result.metadata.jobId as SessionID
+        expect((yield* jobs.get(taskId))?.status).toBe("running")
+        expect(started).toHaveLength(1)
+
+        yield* Deferred.succeed(gate, undefined)
+        expect((yield* jobs.wait({ id: taskId })).info?.status).toBe("completed")
+      }),
+    { config: backgroundConfig },
+  )
+
+  engineIt.instance(
+    "explicit background false keeps kimi dispatch synchronous",
+    () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed()
+        const def = yield* (yield* TaskTool).init()
+
+        const result = yield* def.execute(
+          {
+            description: "inspect bug",
+            prompt: "look into the cache key path",
+            subagent_type: "general",
+            model: "test/test-model",
+            background: false,
+          },
+          backgroundCtx({ chat, assistant }, backgroundOps({ text: "sync-done" }), kimiModel),
+        )
+
+        expect(result.output).toContain("sync-done")
+        expect(result.output).not.toContain("(background, running)")
+        expect(result.metadata.background).toBeUndefined()
+        expect((yield* jobs.list()).every((job) => job.metadata?.background !== true)).toBe(true)
+      }),
+    { config: backgroundConfig },
+  )
+
+  engineIt.instance(
+    "rejects kimi dispatch without an explicit route before creating a child",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const def = yield* (yield* TaskTool).init()
+        let prompted = false
+
+        const exit = yield* def
+          .execute(
+            { description: "inspect bug", prompt: "look into the cache key path", subagent_type: "general" },
+            backgroundCtx(
+              { chat, assistant },
+              backgroundOps({ onPrompt: () => (prompted = true) }),
+              kimiModel,
+            ),
+          )
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const message = Cause.prettyErrors(exit.cause).join("\n")
+          expect(message).toContain("requires an explicit route")
+          expect(message).toContain("Parent-model fallback is disabled")
+        }
+        expect(prompted).toBe(false)
+        expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      }),
+    { config: backgroundConfig },
+  )
+
+  engineIt.instance(
+    "non-kimi dispatch keeps the synchronous default and parent-model fallback",
+    () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed()
+        const def = yield* (yield* TaskTool).init()
+
+        const result = yield* def.execute(
+          { description: "inspect bug", prompt: "look into the cache key path", subagent_type: "general" },
+          backgroundCtx({ chat, assistant }, backgroundOps({ text: "plain-done" }), plainModel),
+        )
+
+        expect(result.output).toContain("plain-done")
+        expect(result.output).not.toContain("(background, running)")
+        expect(result.metadata.model).toMatchObject({ providerID: "test", modelID: "test-model" })
+        expect((yield* jobs.list()).every((job) => job.metadata?.background !== true)).toBe(true)
+      }),
+    { config: backgroundConfig },
   )
 })

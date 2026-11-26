@@ -10,6 +10,7 @@ import {
 import { BackgroundJob } from "../agent/background-job"
 import * as ModelTelemetry from "../agent/model-telemetry"
 import { normalizeSubagentModelSelection, validateSubagentModelSelection } from "../agent/subagent-execution"
+import { ModelPolicy } from "../provider/model-policy"
 import { Agent } from "../agent/agent"
 import { SubagentModelSchedulingRuntime } from "../agent/subagent-model-scheduling-runtime"
 import { Config } from "@/config/config"
@@ -167,7 +168,15 @@ export const TaskTool = Tool.define(
         variant: params.variant,
       })
       yield* validateSubagentModelSelection(selectors)
-      const runInBackground = params.background === true
+      // Kimi's delegation surface defaults to asynchronous dispatch: an omitted
+      // background runs in the background for this model only, while an explicit
+      // background:false still waits inline and every other model keeps the
+      // synchronous default. The kill-switch suppresses the automatic default
+      // rather than failing a call that never asked for background.
+      const autoBackgroundModel = ModelPolicy.isKimiSwarmAutoBackground(
+        ctx.extra?.model as ModelPolicy.ModelPolicyRef | undefined,
+      )
+      const runInBackground = params.background ?? (backgroundEnabled && autoBackgroundModel)
       if (runInBackground && !backgroundEnabled) {
         return yield* Effect.fail(
           new Error(
@@ -196,6 +205,24 @@ export const TaskTool = Tool.define(
         : undefined
       const model = workload?.selection?.model ?? selectors.model
       const variant = workload?.selection?.variant ?? selectors.variant
+
+      // This model does not fall back to the parent model: without an explicit
+      // route (or a resumed session that already owns one) the dispatch would
+      // silently inherit the parent's route, so fail before prepare creates a
+      // child session.
+      if (
+        autoBackgroundModel &&
+        model === undefined &&
+        selectors.modelIdentity === undefined &&
+        selectors.modelProfile === undefined &&
+        !existing?.model
+      ) {
+        return yield* Effect.fail(
+          new Error(
+            "Task dispatch for kimi-k3.1-pro-prime requires an explicit route: pass model, model_identity, or model_profile, or a workload that resolves a valid route. Parent-model fallback is disabled for this model.",
+          ),
+        )
+      }
 
       if (!ctx.extra?.bypassAgentCheck) {
         yield* ctx.ask({

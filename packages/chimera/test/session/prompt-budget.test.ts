@@ -38,7 +38,7 @@ const BASELINE = {
 const TOOL_BUDGETS = {
   "todowrite.txt": 9183,
   "ast_edit.txt": 10984,
-  "task.txt": 8579, // 2026-11-26 re-record (reveal-aware direct-call guidance)
+  "task.txt": 8955, // 2026-11-26 re-record (kimi auto-background/no-parent-fallback exception)
   "swarm.txt": 11185, // 2026-11-26 re-record (reveal-aware direct-call guidance)
   "workbrief.txt": 6546,
   "orchestrate.txt": 7832, // 2026-11-26 re-record (pre-existing description drift)
@@ -137,7 +137,10 @@ const TOOL_BUDGETS = {
 // (8380 -> 8579), swarm.txt (10985 -> 11185), and tool_search.txt (2069 -> 2467)
 // grow for explicit direct-call/no-research rules; the total floor also folds
 // 1720 chars of pre-existing tool-description drift.
-const TOOL_TOTAL_BUDGET = 119817
+// 2026-11-26 re-record #2 (kimi task auto-background): the task.txt exception
+// for kimi-k3.1-pro-prime (default async dispatch + no parent-model fallback)
+// grows task.txt 8579 -> 8955; total floor 119817 -> 120193.
+const TOOL_TOTAL_BUDGET = 120193
 
 // The description bytes withheld from the default model-facing set by the
 // ToolSearch defer filter: every registered deferred tool's .txt is off the

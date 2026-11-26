@@ -38,6 +38,8 @@ Optional identity selection: pass `model_identity` to resolve a model identity f
 
 `model_profile`, `model`, and `model_identity` are mutually exclusive. `workload` is orthogonal to those selectors. Identity or workload resolution, model and variant validation, and `task_model` authorization of the final concrete `provider/model` all happen before a child is created. Resuming still locks to the child session's persisted concrete model and variant; a workload declaration does not change that lock.
 
+Exception for `kimi-k3.1-pro-prime`: when background dispatch is enabled, omitting `background` dispatches asynchronously (pass `background: false` to wait inline), and this model does not fall back to the parent model — pass `model`, `model_identity`, or `model_profile`, or a `workload` that resolves a valid route, or the dispatch fails before a child session is created.
+
 Example usage (NOTE: The agents below are fictional examples for illustration only - use the actual agents listed above):
 
 <example_agent_descriptions>
