@@ -711,6 +711,44 @@ describe("Session native data writer", () => {
     })
   })
 
+  test("uses the native writer by default and honors the writer kill switch", async () => {
+    await WithInstance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const fixture = writerFixture()
+        const previousWriter = process.env.CHIMERA_SESSION_DATA_WRITER
+        const previousReader = process.env.CHIMERA_SESSION_DATA_READER
+        const event = Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM
+        const workspaces = Flag.OPENCODE_EXPERIMENTAL_WORKSPACES
+        delete process.env.CHIMERA_SESSION_DATA_WRITER
+        delete process.env.CHIMERA_SESSION_DATA_READER
+        Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM = false
+        Flag.OPENCODE_EXPERIMENTAL_WORKSPACES = false
+        SessionDataPlane.setWriterDriverForTests(fixture.driver)
+        const info = await create({})
+        try {
+          expect(fixture.opened()).toBe(1)
+          const beforeKill = fixture.calls.length
+          await updateMessage(testMessage(info.id))
+          expect(fixture.calls.length).toBeGreaterThan(beforeKill)
+          process.env.CHIMERA_SESSION_DATA_WRITER = "0"
+          const legacyCalls = fixture.calls.length
+          await updateMessage(testMessage(info.id))
+          expect(fixture.calls.length).toBe(legacyCalls)
+        } finally {
+          if (previousWriter === undefined) delete process.env.CHIMERA_SESSION_DATA_WRITER
+          else process.env.CHIMERA_SESSION_DATA_WRITER = previousWriter
+          if (previousReader === undefined) delete process.env.CHIMERA_SESSION_DATA_READER
+          else process.env.CHIMERA_SESSION_DATA_READER = previousReader
+          Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM = event
+          Flag.OPENCODE_EXPERIMENTAL_WORKSPACES = workspaces
+          SessionDataPlane.setWriterDriverForTests(undefined)
+          await removeForCleanup(info.id)
+        }
+      },
+    })
+  })
+
   for (const flag of ["event", "workspaces"] as const) {
     test(`keeps legacy writer when ${flag} experiment is enabled`, async () => {
       await WithInstance.provide({

@@ -69,9 +69,7 @@ describe("script.package-variant", () => {
   test("uses the same public package identity for both variants", () => {
     expect(pkg.name).toBe("@coding-chimera/chimera")
     expect(pkg.bin).toEqual({ chimera: "./bin/chimera" })
-    expect(platformPackageName(pkg.name, { os: "darwin", arch: "arm64" })).toBe(
-      "@coding-chimera/chimera-darwin-arm64",
-    )
+    expect(platformPackageName(pkg.name, { os: "darwin", arch: "arm64" })).toBe("@coding-chimera/chimera-darwin-arm64")
     expect(platformPackageName(pkg.name, { os: "win32", arch: "x64", avx2: false })).toBe(
       "@coding-chimera/chimera-windows-x64-baseline",
     )
@@ -117,7 +115,6 @@ describe("script.package-variant", () => {
       "chimera-darwin-arm64-with-webui-1.2.3.tgz",
     )
   })
-
 
   test("defines the complete npm platform matrix once in release order", () => {
     expect(npmPlatformTargets).toHaveLength(12)
@@ -188,6 +185,18 @@ describe("script.package-variant", () => {
     }
   })
 
+  test("stages session data prebuilds with the loader and package naming contract", async () => {
+    const script = await fs.readFile(path.resolve(projectDir, "script/build-session-data.sh"), "utf8")
+    for (const dir of new Set(npmPlatformTargets.map(kernelPrebuildPlatformDir))) {
+      expect(script).toContain(`echo "${dir}"`)
+    }
+    const build = await fs.readFile(path.resolve(projectDir, "script/build.ts"), "utf8")
+    expect(build).toContain('path.join(targetBinDir, "session-data")')
+    expect(build).toContain('"chimera-session-data.node"')
+    const loader = await fs.readFile(path.resolve(projectDir, "src/session/data-plane.ts"), "utf8")
+    expect(loader).toContain('path.join(path.dirname(process.execPath), "session-data", "chimera-session-data.node")')
+  })
+
   test("excludes stale tarballs from platform package contents", async () => {
     const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "chimera-platform-pack-"))
     dirs.push(packageDir)
@@ -229,7 +238,7 @@ describe("script.package-variant", () => {
       filename: "/tmp/dependency.js",
       source: [
         'const local = { __dirname: "property" }',
-        'function bound(__dirname) { return __dirname }',
+        "function bound(__dirname) { return __dirname }",
         'module.exports = [__dirname, __filename, local.__dirname, "__filename", bound("value")]',
       ].join("\n"),
     })
@@ -244,9 +253,9 @@ describe("script.package-variant", () => {
     const root = path.join(os.tmpdir(), "chimera-build-root")
     const clean = { artifactPath: "dist/chimera", bytes: Buffer.from("clean"), roots: [root] }
     expect(() => assertNoEmbeddedBuildPaths(clean)).not.toThrow()
-    expect(() =>
-      assertNoEmbeddedBuildPaths({ ...clean, bytes: Buffer.from(`prefix:${root}:suffix`) }),
-    ).toThrow("contains an absolute build path")
+    expect(() => assertNoEmbeddedBuildPaths({ ...clean, bytes: Buffer.from(`prefix:${root}:suffix`) })).toThrow(
+      "contains an absolute build path",
+    )
     expect(() =>
       assertNoEmbeddedBuildPaths({ ...clean, bytes: Buffer.from(`prefix:${root}:suffix`, "utf16le") }),
     ).toThrow("utf16le")
@@ -312,9 +321,9 @@ describe("script.package-variant", () => {
   })
 
   test("rejects missing, extra, duplicate, and wrong-version platform packages", () => {
-    expect(() =>
-      validatePlatformPackageSet({ metadata: metadata(), packages: platformVersions().slice(1) }),
-    ).toThrow("missing")
+    expect(() => validatePlatformPackageSet({ metadata: metadata(), packages: platformVersions().slice(1) })).toThrow(
+      "missing",
+    )
     expect(() =>
       validatePlatformPackageSet({
         metadata: metadata(),

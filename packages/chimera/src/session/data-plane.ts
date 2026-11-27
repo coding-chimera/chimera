@@ -228,6 +228,12 @@ export function getWriterDriver() {
       "writerProbePart",
       "writerProbeRemoveMessage",
       "writerProbeRemovePart",
+      "writerCreateSession",
+      "writerPatchSession",
+      "writerDeleteSession",
+      "writerProbeCreateSession",
+      "writerProbePatchSession",
+      "writerProbeDeleteSession",
       "writerDrop",
     ] as const
     writerDriver =
@@ -437,7 +443,7 @@ export function invalidateNativeHistory(dbPath: string, sessionID: string) {
 }
 
 export function resetNativeHistoriesForTests() {
-for (const key of [...histories.keys()]) dropHistory(key)
+  for (const key of [...histories.keys()]) dropHistory(key)
   blockedHistories.clear()
   blockedWriters.clear()
 }

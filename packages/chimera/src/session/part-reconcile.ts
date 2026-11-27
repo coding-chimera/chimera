@@ -236,6 +236,10 @@ function reconcileOrphans(tx: Database.TxOrDb, sessionID: SessionID, bootID: str
  * safe: each pass only re-reads the rows written since the previous pass.
  */
 export function ensureOrphansReconciled(sessionID: SessionID, options?: { bootID?: string; now?: number }) {
+  ensureOrphansReconciledResult(sessionID, options)
+}
+
+export function ensureOrphansReconciledResult(sessionID: SessionID, options?: { bootID?: string; now?: number }) {
   const bootID = options?.bootID ?? SessionTurnLease.currentBootID()
   const now = options?.now ?? Date.now()
   const key = markerKey(sessionID, bootID)
@@ -283,12 +287,16 @@ export function ensureOrphansReconciled(sessionID: SessionID, options?: { bootID
  * instead of every part in the session.
  */
 export function reconcileOrphansNow(sessionID: SessionID, options?: { bootID?: string; now?: number }) {
+  reconcileOrphansNowResult(sessionID, options)
+}
+
+export function reconcileOrphansNowResult(sessionID: SessionID, options?: { bootID?: string; now?: number }) {
   const bootID = options?.bootID ?? SessionTurnLease.currentBootID()
   const now = options?.now ?? Date.now()
-const repaired = Database.transaction((tx) => reconcileOrphans(tx, sessionID, bootID, now), { behavior: "immediate" })
+  const repaired = Database.transaction((tx) => reconcileOrphans(tx, sessionID, bootID, now), { behavior: "immediate" })
   rememberReconciled(markerKey(sessionID, bootID))
   if (repaired) SessionDataPlane.disableNativeWriter(Database.Path, sessionID)
-return repaired
+  return repaired
 }
 
 export * as SessionPartReconcile from "./part-reconcile"

@@ -157,7 +157,34 @@ async function copyTransportPrebuild(targetBinDir: string, target: NpmPlatformTa
   const transportDir = path.join(targetBinDir, "transport")
   await fs.promises.mkdir(transportDir, { recursive: true })
   await fs.promises.copyFile(source, path.join(transportDir, "chimera-transport.node"))
-  console.log(`transport: bundled ${path.relative(dir, source)} -> ${path.relative(dir, transportDir)}/chimera-transport.node`)
+  console.log(
+    `transport: bundled ${path.relative(dir, source)} -> ${path.relative(dir, transportDir)}/chimera-transport.node`,
+  )
+}
+
+async function copySessionDataPrebuild(targetBinDir: string, target: NpmPlatformTarget) {
+  const platformDir = kernelPrebuildPlatformDir(target)
+  const source = path.join(
+    dir,
+    "..",
+    "..",
+    "chimera-session-data",
+    "prebuilds",
+    platformDir,
+    "chimera-session-data.node",
+  )
+  if (!fs.existsSync(source)) {
+    console.warn(
+      `session-data: no prebuild for ${platformDir} (${path.relative(dir, source)}) — shipping without native session data; legacy TS session store fallback applies`,
+    )
+    return
+  }
+  const sessionDataDir = path.join(targetBinDir, "session-data")
+  await fs.promises.mkdir(sessionDataDir, { recursive: true })
+  await fs.promises.copyFile(source, path.join(sessionDataDir, "chimera-session-data.node"))
+  console.log(
+    `session-data: bundled ${path.relative(dir, source)} -> ${path.relative(dir, sessionDataDir)}/chimera-session-data.node`,
+  )
 }
 
 const singleFlag = process.argv.includes("--single")
@@ -167,7 +194,9 @@ const singleFlag = process.argv.includes("--single")
 // leg builds and packs without executing any fresh binary on this machine.
 const platformFlag = process.argv.find((arg) => arg.startsWith("--platform="))?.slice("--platform=".length)
 if (platformFlag && singleFlag) {
-  throw new Error("--platform and --single are mutually exclusive: --platform selects one cross leg, --single builds the host leg")
+  throw new Error(
+    "--platform and --single are mutually exclusive: --platform selects one cross leg, --single builds the host leg",
+  )
 }
 const baselineFlag = process.argv.includes("--baseline")
 const skipInstall = process.argv.includes("--skip-install")
@@ -301,9 +330,9 @@ const targets = platformFlag
     : npmPlatformTargets
 if (platformFlag && targets.length !== 1) {
   throw new Error(
-    `--platform=${platformFlag} must select exactly one leg (matched: ${targets
-      .map((item) => platformPackageName(pkg.name, item))
-      .join(", ") || "none"}; e.g. "linux-x64")`,
+    `--platform=${platformFlag} must select exactly one leg (matched: ${
+      targets.map((item) => platformPackageName(pkg.name, item)).join(", ") || "none"
+    }; e.g. "linux-x64")`,
   )
 }
 
@@ -434,6 +463,7 @@ for (const item of targets) {
   await copyWebTreeSitterRuntime(path.join(dir, "dist", name, "bin"))
   await copyKernelPrebuild(path.join(dir, "dist", name, "bin"), item)
   await copyTransportPrebuild(path.join(dir, "dist", name, "bin"), item)
+  await copySessionDataPrebuild(path.join(dir, "dist", name, "bin"), item)
 
   // Smoke test: only run if binary is for current platform. Set
   // CHIMERA_BUILD_SKIP_SMOKE=1 to skip it where executing a freshly built

@@ -212,3 +212,33 @@ Required checks from `packages/chimera` and the Rust crate:
 - Demonstrate actual memory return or process reclamation; `free`/GC alone is not proof.
 
 No commit, release, or production writer flip is implied by this document.
+
+## 12. Current implementation and acceptance evidence (2026-11-25)
+
+The N-API implementation now covers bounded tool-output spooling, canonical message/part and session metadata writes, idempotent probes, workspace event persistence, fenced history views, and local/text compaction views. Rust writer and hot reader are enabled by default when the addon is available and the operation is eligible. `CHIMERA_SESSION_DATA_WRITER=0` disables the writer and `CHIMERA_SESSION_DATA_READER=0` disables the hot reader. Native writes remain limited to file-backed databases with `OPENCODE_EXPERIMENTAL_EVENT_SYSTEM=off` and `OPENCODE_EXPERIMENTAL_WORKSPACES=off`; every other configuration or any native failure uses the legacy implementation.
+
+The history replica is sparse. It stores content-derived hashes and row locators, not full row payloads. Full `historyView` remains available for compatibility. `historyCompactionView` reads 50 messages per page from SQLite, stops at the compaction boundary, prunes compacted tool payloads, and applies the exact history-hash fence before returning a fresh mutable view. Native writer commits feed the replica incrementally; stale handles and rebuild races are discarded instead of revived.
+
+### Verified behavior
+
+- Rust unit suite: 32/32 passing, including writer idempotency, workspace sequences, post-commit probes, tool success/failure projections, and compaction views.
+- Real N-API, session, metadata, reconciliation, history, and package drift suites: 72/72 passing.
+- Full workspace `bun typecheck`: passing.
+- Release addon is copied by `build-session-data.sh` into `prebuilds/<os>-<arch>[-musl]`. `build.ts` places it at `bin/session-data/chimera-session-data.node`. `publish.yml` has an eight-leg session-data prebuild matrix and a build-cli download step. The local darwin-arm64 tarball contains the addon with the same SHA-256 as the staged prebuild.
+
+### Memory A/B
+
+Fresh Bun v26.3.0 processes on darwin-arm64, alternating legacy/native arms three times per arm. The history fixture contains 2,000 messages plus a compaction boundary (94.98 MiB SQLite); the spool fixture writes 17.63 MiB of tool output. Values are median peak or post-GC RSS in MiB.
+
+| Arm | Peak RSS | Post-GC RSS |
+| --- | ---: | ---: |
+| Legacy history | 317.4 | 97.2 |
+| Sparse N-API history | 95.8 | 94.9 |
+| Legacy spool | 129.2 | 128.0 |
+| N-API spool | 129.0 | 108.3 |
+
+Sparse history reduces peak RSS by approximately 70% and returns to the process baseline after handle deletion and GC. Spool shows a smaller post-GC improvement (approximately 15%); its input string still originates in JavaScript, so peak RSS is not expected to drop materially.
+
+### Carrier decision
+
+Stay with N-API. The sparse reader removes the observed native-history retention ratchet without an independent host, and the addon is packaged with a legacy fallback on every platform. An independent host is not justified by current memory or isolation evidence. Revisit only if a later workload proves that address-space isolation is required and launcher, IPC backpressure, crash recovery, worker termination, and retention are all ready.

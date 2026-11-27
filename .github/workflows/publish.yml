@@ -268,6 +268,77 @@ jobs:
           # legs back with download-artifact merge-multiple.
           path: chimera-transport/prebuilds
 
+  session-data-prebuild:
+    name: session-data-prebuild ${{ matrix.settings.platform }}
+    runs-on: ${{ matrix.settings.host }}
+    # Optional release cargo: affected packages ship without the addon and
+    # retain the legacy TypeScript session store when a leg is unavailable.
+    continue-on-error: true
+    if: github.repository == 'coding-chimera/chimera'
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: ubuntu-latest
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu.2.28
+            zig: true
+          - host: ubuntu-latest
+            platform: linux-arm64
+            target: aarch64-unknown-linux-gnu.2.28
+            zig: true
+          - host: ubuntu-latest
+            platform: linux-x64-musl
+            target: x86_64-unknown-linux-musl
+            zig: true
+          - host: ubuntu-latest
+            platform: linux-arm64-musl
+            target: aarch64-unknown-linux-musl
+            zig: true
+          - host: macos-26
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+          - host: macos-26
+            platform: darwin-x64
+            target: x86_64-apple-darwin
+          - host: windows-2025
+            platform: win32-x64
+            target: x86_64-pc-windows-msvc
+          - host: windows-2025
+            platform: win32-arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
+        if: matrix.settings.zig
+        with:
+          version: 0.16.0
+      - uses: taiki-e/install-action@v2
+        if: matrix.settings.zig
+        with:
+          tool: cargo-zigbuild
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chimera-session-data -> target
+      - name: Build and stage session data prebuild
+        shell: bash
+        run: >
+          ./packages/chimera/script/build-session-data.sh
+          --target "${{ matrix.settings.target }}"
+          --platform "${{ matrix.settings.platform }}"
+          ${{ matrix.settings.zig && '--zig' || '' }}
+      - name: Verify staged prebuild
+        shell: bash
+        run: |
+          ls -la "chimera-session-data/prebuilds/${{ matrix.settings.platform }}/"
+          test -s "chimera-session-data/prebuilds/${{ matrix.settings.platform }}/chimera-session-data.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: session-data-prebuild-${{ matrix.settings.platform }}
+          path: chimera-session-data/prebuilds
+
   host-prebuild:
     name: host-prebuild ${{ matrix.settings.platform }}
     runs-on: ${{ matrix.settings.host }}
@@ -362,6 +433,7 @@ jobs:
       - version
       - kernel-prebuild
       - transport-prebuild
+      - session-data-prebuild
     runs-on: ubuntu-latest
     if: github.repository == 'coding-chimera/chimera'
     steps:
@@ -405,6 +477,15 @@ jobs:
         with:
           pattern: transport-prebuild-*
           path: chimera-transport/prebuilds
+          merge-multiple: true
+
+      - name: Download session data prebuilds
+        # Optional on every platform: missing legs retain the legacy TS store.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: session-data-prebuild-*
+          path: chimera-session-data/prebuilds
           merge-multiple: true
 
       - name: Build no-WebUI CLI and npm tarballs

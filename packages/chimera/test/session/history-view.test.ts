@@ -213,6 +213,32 @@ describe("Session writer to history view", () => {
           })
         }
       },
+    })
   })
 })
+
+describe("Session history reader defaults", () => {
+  test("uses the hot reader by default and honors the reader kill switch", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const fixture = viewDriver("[]")
+        const restore = arm(fixture.driver)
+        const session = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create({})))
+        try {
+          delete process.env.CHIMERA_SESSION_DATA_READER
+          delete process.env.CHIMERA_SESSION_DATA_WRITER
+          const view = await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id }))
+          expect(view).toBeDefined()
+          process.env.CHIMERA_SESSION_DATA_READER = "0"
+          expect(
+            await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id })),
+          ).toBeUndefined()
+        } finally {
+          restore()
+          await AppRuntime.runPromise(Session.Service.use((svc) => svc.remove(session.id)))
+        }
+      },
+    })
+  })
 })

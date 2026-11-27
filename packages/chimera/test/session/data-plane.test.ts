@@ -441,3 +441,132 @@ describe("SessionDataPlane history lifecycle", () => {
     expect(dropped).toEqual([11])
   })
 })
+
+describe("SessionDataPlane native session metadata", () => {
+  nativeTest("creates, patches and deletes metadata with post-commit arbitration", async () => {
+    await using tmp = await tmpdir()
+    const dbPath = path.join(tmp.path, "metadata.db")
+    const db = nativeDatabase(dbPath)
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      DROP TABLE session;
+      CREATE TABLE project (id TEXT PRIMARY KEY);
+      CREATE TABLE session (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        workspace_id TEXT,
+        parent_id TEXT,
+        slug TEXT NOT NULL,
+        directory TEXT NOT NULL,
+        path TEXT,
+        title TEXT NOT NULL,
+        version TEXT NOT NULL,
+        share_url TEXT,
+        summary_additions INTEGER,
+        summary_deletions INTEGER,
+        summary_files INTEGER,
+        summary_diffs TEXT,
+        revert TEXT,
+        permission TEXT,
+        agent TEXT,
+        client TEXT,
+        model TEXT,
+        usage TEXT,
+        time_created INTEGER NOT NULL,
+        time_updated INTEGER NOT NULL,
+        time_compacting INTEGER,
+        time_archived INTEGER
+      );
+      PRAGMA foreign_keys = ON;
+      INSERT INTO project (id) VALUES ('prj_meta');
+    `)
+    const driver = requireNative()
+    const sessionID = "ses_meta"
+    const handle = driver.writerNew({
+      dbPath,
+      sessionId: sessionID,
+      eventV2: false,
+      workspaces: false,
+      failAfterCommit: true,
+    })
+    const row = {
+      id: sessionID,
+      project_id: "prj_meta",
+      workspace_id: null,
+      parent_id: null,
+      slug: "meta",
+      directory: "/tmp",
+      path: null,
+      title: "before",
+      version: "test",
+      share_url: null,
+      summary_additions: null,
+      summary_deletions: null,
+      summary_files: null,
+      summary_diffs: null,
+      revert: null,
+      permission: [{ permission: "bash", pattern: "*", action: "allow" }],
+      agent: null,
+      client: "webui",
+      model: { id: "model", providerID: "provider" },
+      usage: null,
+      time_created: 1,
+      time_updated: 1,
+      time_compacting: null,
+      time_archived: null,
+    }
+    const create: SessionDataPlane.SessionMetadataInput = { data: JSON.stringify(row), timeUpdated: 1 }
+    try {
+      await expect(driver.writerCreateSession(handle, create)).rejects.toThrow("injected post-commit failure")
+      expect((await driver.writerProbeCreateSession(handle, create)).status).toBe("already_committed")
+      expect((await driver.writerCreateSession(handle, create)).status).toBe("already_committed")
+
+      await driver.writerPatchSession(handle, {
+        data: JSON.stringify({ title: "after", client: "tui" }),
+        timeUpdated: 9,
+      })
+      const patched = db
+        .query("SELECT title, client, time_updated, model FROM session WHERE id = 'ses_meta'")
+        .get() as {
+        title: string
+        client: string
+        time_updated: number
+        model: string
+      }
+      expect(patched.title).toBe("after")
+      expect(patched.client).toBe("tui")
+      expect(patched.time_updated).toBe(9)
+      expect(JSON.parse(patched.model)).toEqual({ id: "model", providerID: "provider" })
+
+      await driver.writerPatchSession(handle, {
+        data: JSON.stringify({ title: "frozen", time_updated: 1 }),
+        timeUpdated: 10,
+      })
+      expect(db.query("SELECT title, time_updated FROM session WHERE id = 'ses_meta'").get()).toEqual({
+        title: "frozen",
+        time_updated: 1,
+      })
+      await expect(
+        driver.writerPatchSession(handle, { data: JSON.stringify({ unknown_column: true }), timeUpdated: 11 }),
+      ).rejects.toThrow("unknown session column")
+      expect(
+        (
+          await driver.writerProbePatchSession(handle, {
+            data: JSON.stringify({ title: "frozen", time_updated: 1 }),
+            timeUpdated: 10,
+          })
+        ).status,
+      ).toBe("already_committed")
+      expect(db.query("SELECT count(*) AS count FROM event").get()).toEqual({ count: 0 })
+
+      const deletion: SessionDataPlane.SessionMetadataInput = { data: "{}", timeUpdated: 12 }
+      expect((await driver.writerDeleteSession(handle, deletion)).status).toBe("committed")
+      expect((await driver.writerProbeDeleteSession(handle, deletion)).status).toBe("already_committed")
+      expect((await driver.writerDeleteSession(handle, deletion)).status).toBe("already_committed")
+      expect(db.query("SELECT count(*) AS count FROM session").get()).toEqual({ count: 0 })
+    } finally {
+      driver.writerDrop(handle)
+      db.close()
+    }
+  })
+})

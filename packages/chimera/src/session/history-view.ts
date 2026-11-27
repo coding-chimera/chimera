@@ -21,12 +21,12 @@ export function readCompactionView(input: {
   expectedHistoryHash?: string
 }): Effect.Effect<CompactionView | undefined> {
   return Effect.gen(function* () {
-    if (process.env.CHIMERA_SESSION_DATA_READER !== "1" || process.env.CHIMERA_SESSION_DATA_WRITER !== "1") return
+    if (process.env.CHIMERA_SESSION_DATA_READER === "0" || process.env.CHIMERA_SESSION_DATA_WRITER === "0") return
     if (Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM || Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) return
     if (Database.Path === ":memory:" && !SessionDataPlane.isWriterDriverTestDouble()) return
     if (!SessionDataPlane.getHistoryDriver()) return
 
-    const repaired = SessionPartReconcile.ensureOrphansReconciled(input.sessionID)
+    const repaired = SessionPartReconcile.ensureOrphansReconciledResult(input.sessionID)
     if (repaired) SessionDataPlane.invalidateNativeHistory(Database.Path, input.sessionID)
     const view = yield* Effect.promise(() =>
       SessionDataPlane.readNativeCompaction(

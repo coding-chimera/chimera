@@ -469,7 +469,10 @@ impl SessionWriter {
         self.finish(true, aggregate_seq)
     }
 
-    pub fn create_session(&mut self, input: SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn create_session(
+        &mut self,
+        input: SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let entries = metadata_entries(&input.data)?;
         let id = entries
             .iter()
@@ -529,7 +532,10 @@ impl SessionWriter {
         self.finish(true, aggregate_seq)
     }
 
-    pub fn patch_session(&mut self, input: SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn patch_session(
+        &mut self,
+        input: SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let mut entries = metadata_entries(&input.data)?;
         if !entries
             .iter()
@@ -585,7 +591,10 @@ impl SessionWriter {
         self.finish(true, aggregate_seq)
     }
 
-    pub fn delete_session(&mut self, input: SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn delete_session(
+        &mut self,
+        input: SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let id = self.options.session_id.clone();
         let current = self.replica.history_hash();
         let transaction = self
@@ -622,7 +631,10 @@ impl SessionWriter {
         self.finish(true, aggregate_seq)
     }
 
-    pub fn probe_create_session(&self, input: &SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn probe_create_session(
+        &self,
+        input: &SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let entries = metadata_entries(&input.data)?;
         let id = entries
             .iter()
@@ -645,7 +657,10 @@ impl SessionWriter {
         Ok(self.already_committed())
     }
 
-    pub fn probe_patch_session(&self, input: &SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn probe_patch_session(
+        &self,
+        input: &SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let mut entries = metadata_entries(&input.data)?;
         if !entries
             .iter()
@@ -669,7 +684,10 @@ impl SessionWriter {
         Ok(self.already_committed())
     }
 
-    pub fn probe_delete_session(&self, input: &SessionMetadataInput) -> Result<WriterResult, WriterError> {
+    pub fn probe_delete_session(
+        &self,
+        input: &SessionMetadataInput,
+    ) -> Result<WriterResult, WriterError> {
         let exists = self
             .connection
             .query_row(
@@ -1049,9 +1067,7 @@ fn value_matches(stored: ValueRef<'_>, expected: &Value) -> bool {
                         .as_f64()
                         .is_some_and(|expected| expected == actual as f64)
                 }),
-            ValueRef::Real(actual) => value
-                .as_f64()
-                .is_some_and(|expected| expected == actual),
+            ValueRef::Real(actual) => value.as_f64().is_some_and(|expected| expected == actual),
             _ => false,
         },
         Value::String(value) => {

@@ -3,8 +3,8 @@ mod spool;
 mod writer;
 
 use writer::{
-    RemoveMessageInput, RemovePartInput, SessionWriter, ToolResultInput, WriterOptions,
-    WriterResult,
+    RemoveMessageInput, RemovePartInput, SessionMetadataInput, SessionWriter, ToolResultInput,
+    WriterOptions, WriterResult,
 };
 
 use history::{
@@ -131,11 +131,15 @@ pub fn history_compaction_view(
 }
 #[napi]
 pub fn history_drop(id: u32) -> Result<bool> {
-    Ok(histories()
+    let removed = histories()
         .lock()
         .map_err(|_| Error::new(Status::GenericFailure, "history registry poisoned"))?
         .remove(&id)
-        .is_some())
+        .is_some();
+    if removed {
+        release_unused_memory();
+    }
+    Ok(removed)
 }
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -186,6 +190,7 @@ pub fn contract_info() -> ContractInfo {
             "writer.remove.v1".to_string(),
             "writer.probe.v1".to_string(),
             "writer.tool-result.v1".to_string(),
+            "writer.session.v1".to_string(),
         ],
     }
 }
@@ -525,6 +530,129 @@ pub async fn writer_probe_remove_part(id: u32, input: RemovePartInput) -> Result
 }
 
 #[napi]
+pub async fn writer_create_session(id: u32, input: SessionMetadataInput) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .create_session(input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer create session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
+pub async fn writer_patch_session(id: u32, input: SessionMetadataInput) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .patch_session(input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer patch session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
+pub async fn writer_delete_session(id: u32, input: SessionMetadataInput) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .delete_session(input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer delete session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
+pub async fn writer_probe_create_session(
+    id: u32,
+    input: SessionMetadataInput,
+) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .probe_create_session(&input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer probe create session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
+pub async fn writer_probe_patch_session(
+    id: u32,
+    input: SessionMetadataInput,
+) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .probe_patch_session(&input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer probe patch session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
+pub async fn writer_probe_delete_session(
+    id: u32,
+    input: SessionMetadataInput,
+) -> Result<WriterResult> {
+    let writer = writer(id)?;
+    tokio::task::spawn_blocking(move || {
+        writer
+            .lock()
+            .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+            .probe_delete_session(&input)
+            .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
+    })
+    .await
+    .map_err(|error| {
+        Error::new(
+            Status::GenericFailure,
+            format!("writer probe delete session join failed: {error}"),
+        )
+    })?
+}
+
+#[napi]
 pub fn writer_drop(id: u32) -> Result<bool> {
     let removed = writers()
         .lock()
@@ -541,5 +669,36 @@ pub fn writer_drop(id: u32) -> Result<bool> {
     if let Ok(mut active) = active_writers().lock() {
         active.remove(&session_id);
     }
+    drop(writer);
+    release_unused_memory();
     Ok(true)
 }
+
+#[cfg(target_os = "macos")]
+fn release_unused_memory() {
+    unsafe extern "C" {
+        fn malloc_default_zone() -> *mut std::ffi::c_void;
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void);
+    }
+    // SAFETY: the default zone is process-global and remains valid for the
+    // process lifetime. Pressure relief only releases free pages; live objects
+    // are never moved or invalidated.
+    unsafe {
+        malloc_zone_pressure_relief(malloc_default_zone());
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn release_unused_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: malloc_trim is called with no arguments and affects only free
+    // pages owned by the C allocator, never live Rust or JavaScript objects.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(unix))]
+fn release_unused_memory() {}

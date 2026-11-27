@@ -1106,16 +1106,16 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       }
 
       function writer(sessionID: SessionID) {
-        if (process.env.CHIMERA_SESSION_DATA_WRITER !== "1") return
+        if (process.env.CHIMERA_SESSION_DATA_WRITER === "0") return
         if (Database.Path === ":memory:" && !SessionDataPlane.isWriterDriverTestDouble()) return
         if (Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM || Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) return
-const key = `${Database.Path}\0${sessionID}`
+        const key = `${Database.Path}\0${sessionID}`
         const existing = writers.get(key)
         if (SessionDataPlane.isNativeWriterDisabled(Database.Path, sessionID)) {
           if (existing) dropWriter(existing)
           return
         }
-if (existing !== undefined) return existing ?? undefined
+        if (existing !== undefined) return existing ?? undefined
         const driver = SessionDataPlane.getWriterDriver()
         if (!driver) {
           writers.set(key, null)
@@ -1175,7 +1175,7 @@ if (existing !== undefined) return existing ?? undefined
         result: SessionDataPlane.WriterResult,
         write: () => Promise<boolean>,
       ) {
-        if (process.env.CHIMERA_SESSION_DATA_READER !== "1") return
+        if (process.env.CHIMERA_SESSION_DATA_READER === "0") return
         if (result.status === "committed" && !result.changed) return
         if (await write()) return
         SessionDataPlane.disableNativeHistory(state.dbPath, state.sessionID)
@@ -1380,7 +1380,7 @@ if (existing !== undefined) return existing ?? undefined
                 ),
               )
               if (result?.status === "committed") {
-                const current = yield* get(sessionID)
+                const current = yield* get(sessionID).pipe(Effect.orDie)
                 void Bus.publish(Event.Updated, { sessionID, info: current }, { id: eventId })
                 return
               }
@@ -1388,7 +1388,7 @@ if (existing !== undefined) return existing ?? undefined
             }
             yield* sync.run(Event.Updated, { sessionID, info })
           }),
-        ).pipe(Effect.orDie)
+        )
 
       const recordUsage = Effect.fn("Session.recordUsage")(function* (input: {
         sessionID: SessionID

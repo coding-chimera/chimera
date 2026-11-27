@@ -19,7 +19,6 @@ function foreign(err: unknown) {
   return "message" in err && typeof err.message === "string" && err.message.includes("FOREIGN KEY constraint failed")
 }
 
-
 export type ProjectedSessionRow = typeof SessionTable.$inferSelect
 
 /**
@@ -121,7 +120,9 @@ export default [
     if (!row) throw new NotFoundError({ message: `Session not found: ${data.sessionID}` })
     const current = row.permission ?? []
     const next = [
-      ...current.filter((rule) => !data.rules.some((r) => r.permission === rule.permission && r.pattern === rule.pattern)),
+      ...current.filter(
+        (rule) => !data.rules.some((r) => r.permission === rule.permission && r.pattern === rule.pattern),
+      ),
       ...data.rules,
     ]
     const updated = db

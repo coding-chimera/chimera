@@ -1,5 +1,5 @@
 use napi_derive::napi;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +54,7 @@ pub struct CompactionView {
 struct MessageEntry {
     time_updated: i64,
     data_hash: String,
-    data: String,
+    data: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -62,12 +62,13 @@ struct PartEntry {
     message_id: String,
     time_updated: i64,
     data_hash: String,
-    data: String,
+    data: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct HistoryReplica {
     session_id: String,
+    database_path: Option<String>,
     messages: BTreeMap<(i64, String), MessageEntry>,
     parts: BTreeMap<(i64, String), PartEntry>,
 }
@@ -76,6 +77,7 @@ impl HistoryReplica {
     pub fn new(session_id: String) -> Self {
         Self {
             session_id,
+            database_path: None,
             messages: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
@@ -103,7 +105,7 @@ impl HistoryReplica {
             MessageEntry {
                 time_updated: input.time_updated,
                 data_hash,
-                data,
+                data: self.database_path.is_none().then_some(data),
             },
         );
         Ok(changed)
@@ -125,7 +127,7 @@ impl HistoryReplica {
                 message_id: input.message_id,
                 time_updated: input.time_updated,
                 data_hash,
-                data,
+                data: self.database_path.is_none().then_some(data),
             },
         );
         Ok(changed)
@@ -205,8 +207,12 @@ impl HistoryReplica {
                 ));
             }
         }
-        let messages = self.project(true)?;
-        let (messages, has_remote_compaction) = scan_compacted(messages, mode);
+        let (messages, has_remote_compaction) = if self.database_path.is_some() {
+            self.project_sparse_compacted(mode)?
+        } else {
+            let (messages, has_remote_compaction, _) = scan_compacted(self.project(true)?, mode);
+            (messages, has_remote_compaction)
+        };
         let json = serde_json::to_string(&Value::Array(messages))
             .map_err(|error| format!("failed to serialize history view: {error}"))?;
         Ok(CompactionView {
@@ -217,6 +223,13 @@ impl HistoryReplica {
     }
 
     fn project(&self, prune_compacted: bool) -> Result<Vec<Value>, String> {
+        if self.database_path.is_some() {
+            return self.project_sparse(prune_compacted);
+        }
+        self.project_cached(prune_compacted)
+    }
+
+    fn project_cached(&self, prune_compacted: bool) -> Result<Vec<Value>, String> {
         let mut parts_by_message: BTreeMap<&str, Vec<(&String, &PartEntry)>> = BTreeMap::new();
         for ((_, part_id), part) in &self.parts {
             parts_by_message
@@ -227,7 +240,7 @@ impl HistoryReplica {
         let mut messages = Vec::with_capacity(self.messages.len());
         for ((_, message_id), message) in &self.messages {
             let info = row_object(
-                &message.data,
+                message.data.as_deref().unwrap_or_default(),
                 &[
                     ("id", message_id.as_str()),
                     ("sessionID", self.session_id.as_str()),
@@ -239,7 +252,7 @@ impl HistoryReplica {
                 entries.sort_by(|(left, _), (right, _)| left.cmp(right));
                 for (part_id, part) in entries {
                     let mut value = row_object(
-                        &part.data,
+                        part.data.as_deref().unwrap_or_default(),
                         &[
                             ("id", part_id.as_str()),
                             ("sessionID", self.session_id.as_str()),
@@ -256,10 +269,137 @@ impl HistoryReplica {
         }
         Ok(messages)
     }
+
+    fn project_sparse(&self, prune_compacted: bool) -> Result<Vec<Value>, String> {
+        let connection = Connection::open_with_flags(
+            self.database_path.as_deref().unwrap_or_default(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|error| format!("failed to open history database: {error}"))?;
+        let ids = self.messages.keys().rev().cloned().collect::<Vec<_>>();
+        let mut messages = Vec::with_capacity(ids.len());
+        for page in ids.chunks(50) {
+            let mut next = self.read_sparse_page(&connection, page, prune_compacted)?;
+            next.extend(messages);
+            messages = next;
+        }
+        Ok(messages)
+    }
+
+    fn project_sparse_compacted(&self, mode: &str) -> Result<(Vec<Value>, bool), String> {
+        let connection = Connection::open_with_flags(
+            self.database_path.as_deref().unwrap_or_default(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|error| format!("failed to open history database: {error}"))?;
+        let ids = self.messages.keys().rev().cloned().collect::<Vec<_>>();
+        let mut messages = Vec::with_capacity(ids.len());
+        for page in ids.chunks(50) {
+            let mut next = self.read_sparse_page(&connection, page, true)?;
+            next.extend(messages);
+            messages = next;
+            let (view, has_remote_compaction, consumed) = scan_compacted(messages.clone(), mode);
+            if consumed < messages.len() || page.len() < 50 {
+                return Ok((view, has_remote_compaction));
+            }
+        }
+        let (view, has_remote_compaction, _) = scan_compacted(messages, mode);
+        Ok((view, has_remote_compaction))
+    }
+
+    fn read_sparse_page(
+        &self,
+        connection: &Connection,
+        ids: &[(i64, String)],
+        prune_compacted: bool,
+    ) -> Result<Vec<Value>, String> {
+        let placeholders = ids
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("?{}", index + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let parameters = || {
+            let mut values = vec![SqlValue::Text(self.session_id.clone())];
+            values.extend(ids.iter().map(|(_, id)| SqlValue::Text(id.clone())));
+            values
+        };
+        let mut message_statement = connection
+            .prepare(&format!(
+                "SELECT id, data FROM message WHERE session_id = ?1 AND id IN ({placeholders})"
+            ))
+            .map_err(|error| error.to_string())?;
+        let message_rows = message_statement
+            .query_map(rusqlite::params_from_iter(parameters()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        let mut message_data = BTreeMap::new();
+        for row in message_rows {
+            let (id, data) = row.map_err(|error| error.to_string())?;
+            message_data.insert(id, data);
+        }
+
+        let mut part_statement = connection
+            .prepare(&format!(
+                "SELECT id, message_id, data FROM part WHERE session_id = ?1 AND message_id IN ({placeholders})"
+            ))
+            .map_err(|error| error.to_string())?;
+        let part_rows = part_statement
+            .query_map(rusqlite::params_from_iter(parameters()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        let mut part_data: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for row in part_rows {
+            let (id, message_id, data) = row.map_err(|error| error.to_string())?;
+            part_data.entry(message_id).or_default().push((id, data));
+        }
+
+        let mut messages = Vec::with_capacity(ids.len());
+        for (_, message_id) in ids.iter().rev() {
+            let data = message_data
+                .get(message_id)
+                .ok_or_else(|| format!("history message missing from SQLite: {message_id}"))?;
+            let info = row_object(
+                data,
+                &[
+                    ("id", message_id.as_str()),
+                    ("sessionID", self.session_id.as_str()),
+                ],
+            )?;
+            let mut parts = Vec::new();
+            if let Some(entries) = part_data.get(message_id) {
+                let mut entries = entries.clone();
+                entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                for (part_id, data) in entries {
+                    let mut value = row_object(
+                        &data,
+                        &[
+                            ("id", part_id.as_str()),
+                            ("sessionID", self.session_id.as_str()),
+                            ("messageID", message_id.as_str()),
+                        ],
+                    )?;
+                    if prune_compacted {
+                        prune_compacted_part(&mut value);
+                    }
+                    parts.push(value);
+                }
+            }
+            messages.push(serde_json::json!({ "info": info, "parts": parts }));
+        }
+        Ok(messages)
+    }
     pub fn rebuild(session_id: String, db_path: String) -> Result<Self, String> {
-        let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let connection = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| format!("failed to open history database: {error}"))?;
         let mut replica = Self::new(session_id.clone());
+        replica.database_path = Some(db_path);
         let mut messages = connection
             .prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id = ?1 ORDER BY time_created, id")
             .map_err(|error| error.to_string())?;
@@ -400,13 +540,15 @@ fn first_tail_compaction_part(message: &Value) -> Option<&Value> {
 /// `messages` is the chronological (ascending) projection; the boundary walk
 /// consumes it newest-first and returns the chronological view plus whether a
 /// remote compaction part appeared inside the consumed prefix.
-fn scan_compacted(messages: Vec<Value>, mode: &str) -> (Vec<Value>, bool) {
+fn scan_compacted(messages: Vec<Value>, mode: &str) -> (Vec<Value>, bool, usize) {
+    let mut consumed = 0;
     let mut result: Vec<Value> = Vec::new();
     let mut completed: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: BTreeSet<String> = BTreeSet::new();
     let mut has_remote_compaction = false;
     let mut retain: Option<String> = None;
     for message in messages.iter().rev() {
+        consumed += 1;
         if !has_remote_compaction && message_has_remote_compaction(message) {
             has_remote_compaction = true;
         }
@@ -502,7 +644,7 @@ fn scan_compacted(messages: Vec<Value>, mode: &str) -> (Vec<Value>, bool) {
             }
         }
     }
-    (messages, has_remote_compaction)
+    (messages, has_remote_compaction, consumed)
 }
 
 pub(crate) fn canonical_json(value: &Value) -> String {
