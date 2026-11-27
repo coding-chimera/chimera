@@ -2477,6 +2477,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             variant: Modelv2.VariantID.make(info.model.variant ?? "default"),
           }),
         })
+        // `EventV2.run` above is a no-op unless the experimental event system is
+        // enabled, so on the default v1 path `session.model` would stay a
+        // creation-time snapshot and a mid-session model switch would leave the
+        // WebUI header stale. Persist the model the turn actually resolved to;
+        // `Session.setModel` routes through the standard `session.updated` write +
+        // publish path (same event the title update uses). Store the raw variant,
+        // not the event's `?? "default"` normalization, so the comparison above
+        // converges and an identical model on the next turn does not re-write.
+        if (sessions.setModel) {
+          yield* sessions.setModel({
+            sessionID: input.sessionID,
+            model: {
+              id: info.model.modelID,
+              providerID: info.model.providerID,
+              variant: info.model.variant,
+            },
+          })
+        }
       }
 
       yield* Effect.addFinalizer(() => instruction.clear(info.id))

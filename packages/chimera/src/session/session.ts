@@ -621,6 +621,14 @@ export interface Interface {
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
   /**
+   * Persist the model the session's turns actually resolve to. Written on every
+   * mismatch, independent of the experimental event system, so `session.model`
+   * is not a creation-time snapshot on the default v1 path. Optional on the
+   * interface only because partial Session.Service mocks exist outside this
+   * module; the real layer always provides it.
+   */
+  readonly setModel?: (input: { sessionID: SessionID; model: Info["model"] }) => Effect.Effect<void>
+  /**
    * Resync the frozen client environment at a compaction boundary: a session
    * created under one client and compacted from another adopts the driving
    * client. Writes only `client` (no `time.updated` bump); normal turns never
@@ -1402,6 +1410,13 @@ if (existing !== undefined) return existing ?? undefined
         yield* patch(input.sessionID, { title: input.title })
       })
 
+      const setModel = Effect.fn("Session.setModel")(function* (input: {
+        sessionID: SessionID
+        model: Info["model"]
+      }) {
+        yield* patch(input.sessionID, { model: input.model })
+      })
+
       const updateClient = Effect.fn("Session.updateClient")(function* (input: {
         sessionID: SessionID
         client: Client
@@ -1628,6 +1643,7 @@ if (existing !== undefined) return existing ?? undefined
         touch,
         get,
         setTitle,
+        setModel,
         updateClient,
         setArchived,
         setCompacting,
