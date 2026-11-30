@@ -7982,6 +7982,7 @@ export type SessionForkData = {
     model?: {
       providerID: string
       modelID: string
+      variant?: string
     }
     kind?: "question"
   }

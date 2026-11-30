@@ -154,6 +154,32 @@ describe("Session.fork extensions", () => {
     })
   })
 
+  test("question fork strips ultra variant while non-question fork keeps it", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const original = await create({})
+
+        const question = await fork({
+          sessionID: original.id,
+          parentID: original.id,
+          kind: "question",
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test"), variant: "ultra" },
+        })
+        const regular = await fork({
+          sessionID: original.id,
+          model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test"), variant: "high" },
+        })
+
+        expect(question.model?.variant).toBeUndefined()
+        expect(regular.model?.variant).toBe("high")
+
+        await remove(original.id)
+      },
+    })
+  })
+
   test("workbrief copies the source snapshot and stays empty otherwise", async () => {
     await using tmp = await tmpdir({ git: true })
     await WithInstance.provide({

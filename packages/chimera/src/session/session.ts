@@ -323,7 +323,13 @@ export const ForkInput = Schema.Struct({
   inclusive: Schema.optional(Schema.Boolean),
   title: Schema.optional(Schema.String),
   agent: Schema.optional(Schema.String),
-  model: Schema.optional(Schema.Struct({ providerID: ProviderID, modelID: ModelID })),
+  model: Schema.optional(
+    Schema.Struct({
+      providerID: ProviderID,
+      modelID: ModelID,
+      variant: optionalOmitUndefined(Schema.String),
+    }),
+  ),
   kind: Schema.optional(SessionKind),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 export type ForkInput = Types.DeepMutable<Schema.Schema.Type<typeof ForkInput>>
@@ -1359,7 +1365,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           kind: input.kind,
           title: input.title ?? getForkedTitle(original.title),
           agent: input.agent,
-          model: input.model ? { id: input.model.modelID, providerID: input.model.providerID } : undefined,
+          model: input.model
+            ? {
+                id: input.model.modelID,
+                providerID: input.model.providerID,
+                // 疑问会话不得继承 ultra（编排档），与子代理继承规则一致
+                variant:
+                  input.kind === "question" && input.model.variant?.toLowerCase() === "ultra"
+                    ? undefined
+                    : input.model.variant,
+              }
+            : undefined,
           permission: input.kind === "question" ? QUESTION_PERMISSION : undefined,
           client: original.client,
         })
