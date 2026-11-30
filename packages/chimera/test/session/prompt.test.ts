@@ -968,6 +968,123 @@ it.live("loop skips stale compaction task when a newer user is present", () =>
   ),
 )
 
+it.live("loop does not auto-compact stale preserved-tail tokens when a newer summary exists", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({
+        title: "Stale tail guard",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const tailUser = yield* user(chat.id, "tail question")
+      const tailAssistant: MessageV2.Assistant = {
+        id: MessageID.ascending(),
+        role: "assistant",
+        parentID: tailUser.id,
+        sessionID: chat.id,
+        mode: "build",
+        agent: "build",
+        cost: 0,
+        path: { cwd: dir, root: dir },
+        tokens: { total: 95_000, input: 90_000, output: 5_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        time: { created: Date.now() },
+        finish: "end_turn",
+      }
+      yield* sessions.updateMessage(tailAssistant)
+      const compactionUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        role: "user",
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        time: { created: Date.now() },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: compactionUser.id,
+        sessionID: chat.id,
+        type: "compaction",
+        auto: true,
+        tail_start_id: tailUser.id,
+      })
+      const summary: MessageV2.Assistant = {
+        id: MessageID.ascending(),
+        role: "assistant",
+        parentID: compactionUser.id,
+        sessionID: chat.id,
+        mode: "compaction",
+        agent: "build",
+        cost: 0,
+        path: { cwd: dir, root: dir },
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        time: { created: Date.now() },
+        summary: true,
+        finish: "end_turn",
+      }
+      yield* sessions.updateMessage(summary)
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: summary.id,
+        sessionID: chat.id,
+        type: "text",
+        text: "compacted summary",
+      })
+      yield* user(chat.id, "continue the task")
+      yield* llm.text("handled continuation")
+
+      yield* prompt.loop({ sessionID: chat.id })
+
+      const all = yield* sessions.messages({ sessionID: chat.id })
+      expect(all.flatMap((msg) => msg.parts).filter((part) => part.type === "compaction")).toHaveLength(1)
+    }),
+    { git: true, config: providerCfgNoSnapshot },
+  ),
+)
+
+it.live("loop auto-compacts an overflowing last turn when no newer summary exists", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({
+        title: "Overflow without summary",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const previous = yield* user(chat.id, "previous question")
+      const overflowing: MessageV2.Assistant = {
+        id: MessageID.ascending(),
+        role: "assistant",
+        parentID: previous.id,
+        sessionID: chat.id,
+        mode: "build",
+        agent: "build",
+        cost: 0,
+        path: { cwd: dir, root: dir },
+        tokens: { total: 95_000, input: 90_000, output: 5_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        time: { created: Date.now() },
+        finish: "end_turn",
+      }
+      yield* sessions.updateMessage(overflowing)
+      yield* user(chat.id, "next question")
+      yield* llm.text("compaction summary")
+      yield* llm.text("handled next question")
+
+      yield* prompt.loop({ sessionID: chat.id })
+
+      const all = yield* sessions.messages({ sessionID: chat.id })
+      expect(all.flatMap((msg) => msg.parts).filter((part) => part.type === "compaction").length).toBeGreaterThan(0)
+    }),
+    { git: true, config: providerCfgNoSnapshot },
+  ),
+)
+
 it.live("prompt emits v2 prompted and synthetic events", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* () {

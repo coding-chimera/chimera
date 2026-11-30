@@ -3237,9 +3237,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             continue
           }
 
+          // A preserved compaction tail is replayed after its summary in view
+          // order but predates it chronologically, so its stale pre-compaction
+          // token count must not re-trigger auto-compaction past a newer summary.
           if (
             lastFinished &&
             lastFinished.summary !== true &&
+            !msgs.some(
+              (msg) =>
+                msg.info.role === "assistant" &&
+                msg.info.summary === true &&
+                msg.info.finish !== undefined &&
+                !msg.info.error &&
+                msg.info.id > lastFinished.id,
+            ) &&
             (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
           ) {
             yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true })
