@@ -407,6 +407,57 @@ describe("SessionDataPlane native compaction view", () => {
       db.close()
     }
   })
+
+  nativeTest("accepts an aborted summary with content at the boundary", async () => {
+    await using tmp = await tmpdir()
+    const dbPath = path.join(tmp.path, "compaction-aborted.db")
+    const db = nativeDatabase(dbPath)
+    const sessionID = "ses_compact_aborted"
+    db.run("INSERT INTO session (id) VALUES (?)", [sessionID])
+    const message = (id: string, created: number, data: Record<string, unknown>) => {
+      db.query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)").run(
+        id,
+        sessionID,
+        created,
+        created,
+        JSON.stringify(data),
+      )
+    }
+    const part = (id: string, messageID: string, created: number, data: Record<string, unknown>) => {
+      db.query(
+        "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)",
+      ).run(id, messageID, sessionID, created, created, JSON.stringify(data))
+    }
+    message("msg_u1", 1, { role: "user", time: { created: 1 } })
+    message("msg_a1", 2, { role: "assistant", parentID: "msg_u1", time: { created: 2 } })
+    message("msg_ut", 3, { role: "user", time: { created: 3 } })
+    message("msg_at", 4, { role: "assistant", parentID: "msg_ut", time: { created: 4 } })
+    message("msg_uc", 5, { role: "user", time: { created: 5 } })
+    message("msg_summary", 6, {
+      role: "assistant",
+      parentID: "msg_uc",
+      summary: true,
+      finish: "stop",
+      error: { name: "MessageAbortedError", data: { message: "Aborted" } },
+      time: { created: 6 },
+    })
+    part("prt_compaction", "msg_uc", 5, { type: "compaction", auto: true, tail_start_id: "msg_ut" })
+    part("prt_summary", "msg_summary", 6, { type: "text", text: "summary" })
+
+    try {
+      const view = await SessionDataPlane.readNativeCompaction(dbPath, sessionID, "local")
+      if (!view) throw new Error("compaction view unavailable")
+      expect((JSON.parse(view.json) as Array<{ info: { id: string } }>).map((item) => item.info.id)).toEqual([
+        "msg_uc",
+        "msg_summary",
+        "msg_ut",
+        "msg_at",
+      ])
+    } finally {
+      SessionDataPlane.resetNativeHistoriesForTests()
+      db.close()
+    }
+  })
 })
 
 describe("SessionDataPlane history lifecycle", () => {

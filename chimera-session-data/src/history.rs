@@ -491,6 +491,19 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
+/// Mirrors the wire-renderer replay exception: an aborted assistant whose error is
+/// `MessageAbortedError` is still replayable when it carries real content, i.e. at
+/// least one part that is neither `step-start` nor `reasoning`.
+fn is_replayable_aborted(error: &Value, parts: &[Value]) -> bool {
+    error.get("name").and_then(Value::as_str) == Some("MessageAbortedError")
+        && parts.iter().any(|part| {
+            !matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("step-start") | Some("reasoning")
+            )
+        })
+}
+
 fn message_id(message: &Value) -> Option<&str> {
     message.get("info")?.get("id")?.as_str()
 }
@@ -587,7 +600,11 @@ fn scan_compacted(messages: Vec<Value>, mode: &str) -> (Vec<Value>, bool, usize)
         }
         if message_role(message) == Some("assistant") {
             let info = &message["info"];
-            if truthy(&info["summary"]) && truthy(&info["finish"]) && !truthy(&info["error"]) {
+            if truthy(&info["summary"])
+                && truthy(&info["finish"])
+                && (!truthy(&info["error"])
+                    || is_replayable_aborted(&info["error"], message_parts(message)))
+            {
                 if let (Some(parent), Some(assistant_id)) =
                     (info["parentID"].as_str(), info["id"].as_str())
                 {
@@ -999,6 +1016,116 @@ mod tests {
         let view = history.compaction_view("local", None).unwrap();
         assert!(!view.has_remote_compaction);
         assert_eq!(ids(&view.json), vec!["msg_uc", "msg_s", "msg_ut", "msg_at"]);
+    }
+
+    fn compaction_fixture(summary: &str, summary_parts: &[(&str, &str)]) -> HistoryReplica {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        for (id, created, data) in [
+            ("msg_u1", 1, r#"{"role":"user"}"#),
+            ("msg_a1", 2, r#"{"role":"assistant"}"#),
+            ("msg_uc", 3, r#"{"role":"user"}"#),
+            ("msg_s", 4, summary),
+        ] {
+            history
+                .upsert_message(message(id, created, created, data))
+                .unwrap();
+        }
+        history
+            .upsert_part(part(
+                "prt_c",
+                "msg_uc",
+                3,
+                r#"{"type":"compaction","auto":false}"#,
+            ))
+            .unwrap();
+        for (id, data) in summary_parts {
+            history.upsert_part(part(id, "msg_s", 4, data)).unwrap();
+        }
+        history
+    }
+
+    #[test]
+    fn compaction_view_accepts_aborted_summary_with_content() {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        history
+            .upsert_message(message("msg_u1", 1, 1, r#"{"role":"user"}"#))
+            .unwrap();
+        history
+            .upsert_message(message("msg_a1", 2, 2, r#"{"role":"assistant"}"#))
+            .unwrap();
+        history
+            .upsert_message(message("msg_ut", 3, 3, r#"{"role":"user"}"#))
+            .unwrap();
+        history
+            .upsert_message(message("msg_at", 4, 4, r#"{"role":"assistant"}"#))
+            .unwrap();
+        history
+            .upsert_message(message("msg_uc", 5, 5, r#"{"role":"user"}"#))
+            .unwrap();
+        history
+            .upsert_message(message(
+                "msg_s",
+                6,
+                6,
+                r#"{"role":"assistant","summary":"done","finish":"stop","parentID":"msg_uc","error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}"#,
+            ))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_c",
+                "msg_uc",
+                5,
+                r#"{"type":"compaction","auto":false,"tail_start_id":"msg_ut"}"#,
+            ))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_s",
+                "msg_s",
+                6,
+                r#"{"type":"text","text":"summary text"}"#,
+            ))
+            .unwrap();
+
+        let view = history.compaction_view("local", None).unwrap();
+        assert!(!view.has_remote_compaction);
+        assert_eq!(ids(&view.json), vec!["msg_uc", "msg_s", "msg_ut", "msg_at"]);
+    }
+
+    #[test]
+    fn compaction_view_rejects_aborted_summary_without_content() {
+        let history = compaction_fixture(
+            r#"{"role":"assistant","summary":"done","finish":"stop","parentID":"msg_uc","error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}"#,
+            &[
+                ("prt_s1", r#"{"type":"step-start"}"#),
+                ("prt_s2", r#"{"type":"reasoning","text":"thinking"}"#),
+            ],
+        );
+
+        let view = history.compaction_view("local", None).unwrap();
+        assert_eq!(ids(&view.json), vec!["msg_u1", "msg_a1", "msg_uc", "msg_s"]);
+    }
+
+    #[test]
+    fn compaction_view_rejects_non_abort_error_summary() {
+        let history = compaction_fixture(
+            r#"{"role":"assistant","summary":"done","finish":"stop","parentID":"msg_uc","error":{"name":"APIError","data":{"message":"boom"}}}"#,
+            &[("prt_s", r#"{"type":"text","text":"summary text"}"#)],
+        );
+
+        let view = history.compaction_view("local", None).unwrap();
+        assert_eq!(ids(&view.json), vec!["msg_u1", "msg_a1", "msg_uc", "msg_s"]);
+    }
+
+    #[test]
+    fn compaction_view_rejects_aborted_summary_without_finish() {
+        let history = compaction_fixture(
+            r#"{"role":"assistant","summary":"done","parentID":"msg_uc","error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}"#,
+            &[("prt_s", r#"{"type":"text","text":"summary text"}"#)],
+        );
+
+        let view = history.compaction_view("local", None).unwrap();
+        assert_eq!(ids(&view.json), vec!["msg_u1", "msg_a1", "msg_uc", "msg_s"]);
     }
 
     #[test]

@@ -826,6 +826,140 @@ describe("MessageV2.filterCompacted", () => {
     })
   })
 
+  test("accepts aborted summary with content at the compaction boundary", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+
+        const u0 = await addUser(session.id, "older question")
+        const a0 = await addAssistant(session.id, u0, { finish: "end_turn" })
+        const u1 = await addUser(session.id, "first question")
+        const error = new MessageV2.AbortedError({ message: "Aborted" }).toObject() as MessageV2.Assistant["error"]
+        const a1 = await addAssistant(session.id, u1, { summary: true, finish: "end_turn", error })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: a1,
+          type: "text",
+          text: "summary",
+        })
+        await addCompactionPart(session.id, u1)
+
+        const u2 = await addUser(session.id, "new question")
+        const a2 = await addAssistant(session.id, u2)
+
+        const result = MessageV2.filterCompacted(MessageV2.stream(session.id))
+        // The abort landed after the summary finished; its text content still completes the boundary.
+        expect(result.map((item) => item.info.id)).toEqual([u1, a1, u2, a2])
+        expect(result.map((item) => item.info.id)).not.toContain(a0)
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+
+  test("accepts aborted summary with content at the active compaction tail", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+
+        const u1 = await addUser(session.id, "first")
+        const a1 = await addAssistant(session.id, u1, { finish: "end_turn" })
+        const u2 = await addUser(session.id, "second")
+        const a2 = await addAssistant(session.id, u2, { finish: "end_turn" })
+
+        const c1 = await addUser(session.id)
+        await addCompactionPart(session.id, c1, u2)
+        const error = new MessageV2.AbortedError({ message: "Aborted" }).toObject() as MessageV2.Assistant["error"]
+        const s1 = await addAssistant(session.id, c1, { summary: true, finish: "end_turn", error })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: s1,
+          type: "text",
+          text: "summary",
+        })
+
+        const u3 = await addUser(session.id, "third")
+        const a3 = await addAssistant(session.id, u3, { finish: "end_turn" })
+
+        const scan = MessageV2.scanCompacted(MessageV2.stream(session.id))
+        expect(scan.messages.map((item) => item.info.id)).toEqual([c1, s1, u2, a2, u3, a3])
+        // Bounded consumption stops at the retained tail instead of reading pre-compaction history.
+        expect(scan.raw.map((item) => item.info.id)).toEqual([a3, u3, s1, c1, a2, u2])
+        expect(scan.messages.map((item) => item.info.id)).not.toContain(a1)
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+
+  test("rejects aborted summary without replayable content", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+
+        const u1 = await addUser(session.id, "hello")
+        await addCompactionPart(session.id, u1)
+
+        const error = new MessageV2.AbortedError({ message: "Aborted" }).toObject() as MessageV2.Assistant["error"]
+        const a1 = await addAssistant(session.id, u1, { summary: true, finish: "end_turn", error })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: a1,
+          type: "step-start",
+        })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: a1,
+          type: "reasoning",
+          text: "thinking",
+          time: { start: 0 },
+        })
+        await addUser(session.id, "retry")
+
+        const result = MessageV2.filterCompacted(MessageV2.stream(session.id))
+        // Only structural parts, so the boundary is not completed and full history stays.
+        expect(result).toHaveLength(3)
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+
+  test("rejects aborted summary without finish", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+
+        const u1 = await addUser(session.id, "hello")
+        await addCompactionPart(session.id, u1)
+
+        const error = new MessageV2.AbortedError({ message: "Aborted" }).toObject() as MessageV2.Assistant["error"]
+        const a1 = await addAssistant(session.id, u1, { summary: true, error })
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: a1,
+          type: "text",
+          text: "summary",
+        })
+        await addUser(session.id, "next")
+
+        const result = MessageV2.filterCompacted(MessageV2.stream(session.id))
+        expect(result).toHaveLength(3)
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+
   test("stops consuming newest-first history at the active compaction tail and preserves chronological order", async () => {
     await WithInstance.provide({
       directory: root,

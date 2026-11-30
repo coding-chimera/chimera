@@ -830,6 +830,19 @@ function jsonSafe(value: unknown) {
 
 export type RemoteCompactionReplay = "encoded" | "text"
 
+/**
+ * An aborted assistant is still replayable when it carries real content: a cancel
+ * can land after the model finished but before processor closeout stamped the
+ * abort, leaving a complete turn with a spurious `MessageAbortedError`.
+ */
+function isReplayableAborted(error: Assistant["error"], parts: readonly Part[]) {
+  return (
+    error !== undefined &&
+    AbortedError.isInstance(error) &&
+    parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+  )
+}
+
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
   input: WithParts[],
   model: Provider.Model,
@@ -962,15 +975,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       const differentModel = `${model.providerID}/${model.id}` !== `${msg.info.providerID}/${msg.info.modelID}`
       const media: Array<{ mime: string; url: string }> = []
 
-      if (
-        msg.info.error &&
-        !(
-          AbortedError.isInstance(msg.info.error) &&
-          msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
-        )
-      ) {
-        continue
-      }
+      if (msg.info.error && !isReplayableAborted(msg.info.error, msg.parts)) continue
       const assistantMessage: UIMessage = {
         id: msg.info.id,
         role: "assistant",
@@ -1521,8 +1526,14 @@ export function scanCompacted(
       if (msg.info.id === retain) break
       continue
     }
-    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error)
+    if (
+      msg.info.role === "assistant" &&
+      msg.info.summary &&
+      msg.info.finish &&
+      (!msg.info.error || isReplayableAborted(msg.info.error, msg.parts))
+    ) {
       completed.set(msg.info.parentID, msg.info.id)
+    }
   }
   result.reverse()
   const filtered = skipped.size ? result.filter((msg) => !skipped.has(msg.info.id)) : result
