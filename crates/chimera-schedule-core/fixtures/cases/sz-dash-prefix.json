@@ -1,0 +1,8 @@
+{
+ "id": "sz-dash-prefix",
+ "kind": "resolveSizeClass",
+ "input": {
+  "identity": "deepseek-v4-flash-0731"
+ },
+ "golden": "M"
+}

@@ -1,0 +1,127 @@
+{
+ "id": "sweep-routing-score",
+ "kind": "routingScoreSweep",
+ "input": {},
+ "golden": [
+  {
+   "weight": 1,
+   "activity": 0,
+   "score": 1
+  },
+  {
+   "weight": 1,
+   "activity": 1,
+   "score": 0.9785720620877001
+  },
+  {
+   "weight": 1,
+   "activity": 31,
+   "score": 0.5109485743270583
+  },
+  {
+   "weight": 1,
+   "activity": 32,
+   "score": 0.5
+  },
+  {
+   "weight": 1,
+   "activity": 64,
+   "score": 0.25
+  },
+  {
+   "weight": 1,
+   "activity": 95,
+   "score": 0.12773714358176458
+  },
+  {
+   "weight": 1,
+   "activity": 96,
+   "score": 0.125
+  },
+  {
+   "weight": 1,
+   "activity": 224,
+   "score": 0.0078125
+  },
+  {
+   "weight": 8,
+   "activity": 0,
+   "score": 8
+  },
+  {
+   "weight": 8,
+   "activity": 1,
+   "score": 7.828576496701601
+  },
+  {
+   "weight": 8,
+   "activity": 31,
+   "score": 4.0875885946164665
+  },
+  {
+   "weight": 8,
+   "activity": 32,
+   "score": 4
+  },
+  {
+   "weight": 8,
+   "activity": 64,
+   "score": 2
+  },
+  {
+   "weight": 8,
+   "activity": 95,
+   "score": 1.0218971486541166
+  },
+  {
+   "weight": 8,
+   "activity": 96,
+   "score": 1
+  },
+  {
+   "weight": 8,
+   "activity": 224,
+   "score": 0.0625
+  },
+  {
+   "weight": 0.5,
+   "activity": 0,
+   "score": 0.5
+  },
+  {
+   "weight": 0.5,
+   "activity": 1,
+   "score": 0.48928603104385004
+  },
+  {
+   "weight": 0.5,
+   "activity": 31,
+   "score": 0.25547428716352916
+  },
+  {
+   "weight": 0.5,
+   "activity": 32,
+   "score": 0.25
+  },
+  {
+   "weight": 0.5,
+   "activity": 64,
+   "score": 0.125
+  },
+  {
+   "weight": 0.5,
+   "activity": 95,
+   "score": 0.06386857179088229
+  },
+  {
+   "weight": 0.5,
+   "activity": 96,
+   "score": 0.0625
+  },
+  {
+   "weight": 0.5,
+   "activity": 224,
+   "score": 0.00390625
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "id": "reconstruct-low",
+ "kind": "reconstructScore",
+ "input": {
+  "anchor": {
+   "identity": "deepseek-v4-pro",
+   "score": 0.63,
+   "anchorTier": "max",
+   "source": "deepswe",
+   "uncertainty": 0.06
+  },
+  "tier": "low"
+ },
+ "golden": 0.47250000000000003
+}

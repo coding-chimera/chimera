@@ -1,0 +1,44 @@
+{
+ "id": "re-anchored-lowest",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "claude-opus-5",
+   "identityConfidence": "explicit",
+   "providerID": "test",
+   "modelID": "claude-opus-5",
+   "model": "test/claude-opus-5",
+   "name": "claude-opus-5",
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "max"
+   ],
+   "sizeClass": "L",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  }
+ },
+ "golden": {
+  "variant": "low",
+  "tier": "low",
+  "quality": 0.5549999999999999,
+  "qualitySource": "curve",
+  "effortMismatch": false
+ }
+}

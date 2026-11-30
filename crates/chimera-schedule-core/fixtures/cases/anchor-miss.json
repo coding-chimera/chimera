@@ -1,0 +1,8 @@
+{
+ "id": "anchor-miss",
+ "kind": "capabilityAnchor",
+ "input": {
+  "identity": "no-such-model"
+ },
+ "golden": null
+}

@@ -1,0 +1,9 @@
+{
+ "id": "wildcard-star",
+ "kind": "wildcardMatch",
+ "input": {
+  "str": "test-a/alpha",
+  "pattern": "test-a/*"
+ },
+ "golden": true
+}

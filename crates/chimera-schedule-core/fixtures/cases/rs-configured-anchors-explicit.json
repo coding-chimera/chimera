@@ -1,0 +1,69 @@
+{
+ "id": "rs-configured-anchors-explicit",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "brand-new-model",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "brand-new-model",
+    "model": "test-relay/brand-new-model",
+    "name": "brand-new-model",
+    "variants": [
+     "low",
+     "max"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  },
+  "regimes": {
+   "test-relay": "metered"
+  },
+  "anchors": [
+   {
+    "identity": "brand-new-model",
+    "score": 0.8,
+    "anchorTier": "max",
+    "source": "config"
+   }
+  ]
+ },
+ "golden": [
+  {
+   "archetype": "scout",
+   "route": "test-relay/brand-new-model",
+   "identity": "brand-new-model",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.5,
+   "quality": {
+    "value": 0.6000000000000001,
+    "source": "curve"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "60% curve · cost unknown · 0.6 static",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  }
+ ]
+}

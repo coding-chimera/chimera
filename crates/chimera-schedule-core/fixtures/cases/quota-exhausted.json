@@ -1,0 +1,11 @@
+{
+ "id": "quota-exhausted",
+ "kind": "quotaGate",
+ "input": {
+  "remainingPercent": 5
+ },
+ "golden": {
+  "state": "exhausted",
+  "remainingPercent": 5
+ }
+}

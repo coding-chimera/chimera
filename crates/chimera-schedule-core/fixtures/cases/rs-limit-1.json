@@ -1,0 +1,81 @@
+{
+ "id": "rs-limit-1",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "qwen3.8-max",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "qwen3.8-max",
+    "model": "test-relay/qwen3.8-max",
+    "name": "qwen3.8-max",
+    "variants": [
+     "low",
+     "max"
+    ],
+    "sizeClass": "XL",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "deepseek-v4-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "deepseek-v4-flash",
+    "model": "test-relay/deepseek-v4-flash",
+    "name": "deepseek-v4-flash",
+    "variants": [
+     "low",
+     "max"
+    ],
+    "sizeClass": "M",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "xhigh",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  },
+  "regimes": {
+   "test-relay": "metered"
+  },
+  "limit": 1
+ },
+ "golden": [
+  {
+   "archetype": "builder",
+   "route": "test-relay/qwen3.8-max",
+   "identity": "qwen3.8-max",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.625,
+   "quality": {
+    "value": 0.4277088422081094,
+    "source": "curve"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.15,
+   "speedSource": "heuristic",
+   "sizeClass": "XL",
+   "rationale": "43% curve · cost unknown · 0.15 static (XL) · size XL · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  }
+ ]
+}

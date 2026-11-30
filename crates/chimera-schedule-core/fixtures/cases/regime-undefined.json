@@ -1,0 +1,6 @@
+{
+ "id": "regime-undefined",
+ "kind": "detectRegime",
+ "input": {},
+ "golden": "unknown"
+}

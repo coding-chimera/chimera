@@ -1,0 +1,8 @@
+{
+ "id": "ss-legacy-slow",
+ "kind": "staticSpeedNorm",
+ "input": {
+  "identity": "deepseek-v4-pro"
+ },
+ "golden": 0.3
+}

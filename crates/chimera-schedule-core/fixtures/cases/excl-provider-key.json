@@ -1,0 +1,17 @@
+{
+ "id": "excl-provider-key",
+ "kind": "exclusionMatch",
+ "input": {
+  "archetype": {
+   "excludeModels": [
+    "prov"
+   ]
+  },
+  "route": {
+   "model": "prov/model",
+   "providerID": "prov",
+   "identity": "ident"
+  }
+ },
+ "golden": "prov"
+}

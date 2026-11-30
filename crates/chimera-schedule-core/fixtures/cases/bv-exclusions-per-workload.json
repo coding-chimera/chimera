@@ -1,0 +1,194 @@
+{
+ "id": "bv-exclusions-per-workload",
+ "kind": "buildSchedulingView",
+ "input": {
+  "routes": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "explicit",
+    "providerID": "shared",
+    "modelID": "alpha",
+    "model": "shared/alpha",
+    "name": "alpha",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "beta",
+    "identityConfidence": "explicit",
+    "providerID": "shared",
+    "modelID": "beta",
+    "model": "shared/beta",
+    "name": "beta",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "authTypes": {
+   "shared": "api"
+  },
+  "config": {
+   "archetypes": {
+    "scout": {
+     "excludeModels": [
+      "alpha"
+     ]
+    }
+   }
+  }
+ },
+ "golden": {
+  "archetypes": [
+   {
+    "name": "scout",
+    "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+    "minQuality": 0.3,
+    "maxSizeClass": "L",
+    "weights": {
+     "quality": 0.1,
+     "speed": 0.45,
+     "cost": 0.3,
+     "size": 0.15
+    },
+    "excludeModels": [
+     "alpha"
+    ]
+   },
+   {
+    "name": "builder",
+    "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "xhigh",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.1,
+     "cost": 0.25,
+     "size": 0.1
+    }
+   },
+   {
+    "name": "reviewer",
+    "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "medium",
+    "minSizeClass": "XL",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.2,
+     "cost": 0.3,
+     "size": 0
+    }
+   }
+  ],
+  "recommendations": {
+   "scout": [
+    {
+     "archetype": "scout",
+     "route": "shared/beta",
+     "identity": "beta",
+     "regime": "metered",
+     "score": 0.5,
+     "quality": {
+      "value": 0.45,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "builder": [
+    {
+     "archetype": "builder",
+     "route": "shared/alpha",
+     "identity": "alpha",
+     "regime": "metered",
+     "score": 0.475,
+     "quality": {
+      "value": 0.45,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    },
+    {
+     "archetype": "builder",
+     "route": "shared/beta",
+     "identity": "beta",
+     "regime": "metered",
+     "score": 0.475,
+     "quality": {
+      "value": 0.45,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "reviewer": [
+    {
+     "archetype": "reviewer",
+     "route": "shared/alpha",
+     "identity": "alpha",
+     "regime": "metered",
+     "score": 0.5,
+     "quality": {
+      "value": 0.45,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    },
+    {
+     "archetype": "reviewer",
+     "route": "shared/beta",
+     "identity": "beta",
+     "regime": "metered",
+     "score": 0.5,
+     "quality": {
+      "value": 0.45,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ]
+  },
+  "priorVersion": "deepswe-v1.2-curve-v2"
+ }
+}

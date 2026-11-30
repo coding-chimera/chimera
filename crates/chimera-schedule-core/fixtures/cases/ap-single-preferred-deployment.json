@@ -1,0 +1,122 @@
+{
+ "id": "ap-single-preferred-deployment",
+ "kind": "applyPreferences",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-a",
+     "modelID": "first",
+     "model": "test-a/first",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-a",
+     "modelID": "second",
+     "model": "test-a/second",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "routeCount": 2,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    }
+   ]
+  },
+  "state": {
+   "version": 1,
+   "revision": 1000,
+   "activity": {
+    "global": 0,
+    "projects": {
+     "test-project-1": 0
+    }
+   },
+   "global": {
+    "providers": {},
+    "routes": {
+     "shared-routing-identity": {}
+    }
+   },
+   "projects": {
+    "test-project-1": {
+     "providers": {},
+     "routes": {
+      "shared-routing-identity": {
+       "test-a/second": {
+        "preference": {
+         "weight": 1,
+         "activity": 0,
+         "revision": 1
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "projectID": "test-project-1"
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "providerID": "test-a",
+    "modelID": "second",
+    "model": "test-a/second",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": true,
+    "suppressed": false
+   },
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "providerID": "test-a",
+    "modelID": "first",
+    "model": "test-a/first",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "routeCount": 2,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": [],
+    "preferredProviderID": "test-a"
+   }
+  ]
+ }
+}

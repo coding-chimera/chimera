@@ -1,0 +1,95 @@
+{
+ "id": "rs-budget-filter",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "deepseek-v4-pro",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "deepseek-v4-pro",
+    "model": "test-metered/deepseek-v4-pro",
+    "name": "deepseek-v4-pro",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "L",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "mystery-model",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "mystery-model",
+    "model": "test-metered/mystery-model",
+    "name": "mystery-model",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "xhigh",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   },
+   "budgetUsdPerWorker": 0.05
+  },
+  "regimes": {
+   "test-metered": "metered"
+  },
+  "pricing": {
+   "test-metered/deepseek-v4-pro": {
+    "input": 1,
+    "output": 2,
+    "cache": {
+     "read": 0.5,
+     "write": 1
+    }
+   },
+   "test-metered/mystery-model": {
+    "input": 0.01,
+    "output": 0.02,
+    "cache": {
+     "read": 0.005,
+     "write": 0.01
+    }
+   }
+  }
+ },
+ "golden": [
+  {
+   "archetype": "builder",
+   "route": "test-metered/mystery-model",
+   "identity": "mystery-model",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.475,
+   "quality": {
+    "value": 0.4,
+    "source": "heuristic"
+   },
+   "unitCostUsd": 0.00124,
+   "unitCostSource": "provider-pricing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "40% heuristic · $0.00/task provider-pricing · 0.6 static · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  }
+ ]
+}

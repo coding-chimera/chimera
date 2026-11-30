@@ -1,0 +1,40 @@
+{
+ "id": "re-l-keeps-max",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "deepseek-v4-pro",
+   "identityConfidence": "explicit",
+   "providerID": "test",
+   "modelID": "deepseek-v4-pro",
+   "model": "test/deepseek-v4-pro",
+   "name": "deepseek-v4-pro",
+   "variants": [
+    "low",
+    "max"
+   ],
+   "sizeClass": "L",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "open",
+   "description": "",
+   "minQuality": 0.5,
+   "weights": {
+    "quality": 1,
+    "speed": 0,
+    "cost": 0
+   }
+  }
+ },
+ "golden": {
+  "variant": "max",
+  "tier": "max",
+  "quality": 0.63,
+  "qualitySource": "deepswe-anchor",
+  "effortMismatch": false
+ }
+}

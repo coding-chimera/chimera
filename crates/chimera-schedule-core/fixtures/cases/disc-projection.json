@@ -1,0 +1,63 @@
+{
+ "id": "disc-projection",
+ "kind": "catalogDisclosureProjection",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-a",
+     "modelID": "deployment",
+     "model": "test-a/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-b",
+     "modelID": "deployment",
+     "model": "test-b/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-relay",
+     "modelID": "deployment",
+     "model": "test-relay/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "routeCount": 3,
+     "providerIDs": [
+      "test-a",
+      "test-b",
+      "test-relay"
+     ],
+     "variants": []
+    }
+   ]
+  }
+ },
+ "golden": "[{\"identity\":\"shared-routing-identity\",\"providerID\":\"test-a\",\"modelID\":\"deployment\",\"variants\":[],\"preferred\":false,\"dormant\":false,\"suppressed\":false},{\"identity\":\"shared-routing-identity\",\"providerID\":\"test-b\",\"modelID\":\"deployment\",\"variants\":[],\"preferred\":false,\"dormant\":false,\"suppressed\":false},{\"identity\":\"shared-routing-identity\",\"providerID\":\"test-relay\",\"modelID\":\"deployment\",\"variants\":[],\"preferred\":false,\"dormant\":false,\"suppressed\":false}]"
+}

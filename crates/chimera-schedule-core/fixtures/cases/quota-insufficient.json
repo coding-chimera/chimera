@@ -1,0 +1,12 @@
+{
+ "id": "quota-insufficient",
+ "kind": "quotaGate",
+ "input": {
+  "insufficientQuotaRecent": true,
+  "remainingPercent": 80
+ },
+ "golden": {
+  "state": "exhausted",
+  "remainingPercent": 80
+ }
+}

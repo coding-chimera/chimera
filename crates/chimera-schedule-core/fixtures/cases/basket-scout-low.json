@@ -1,0 +1,15 @@
+{
+ "id": "basket-scout-low",
+ "kind": "resolveTokenBasket",
+ "input": {
+  "workload": "scout",
+  "tier": " LOW "
+ },
+ "golden": {
+  "input": 40000,
+  "output": 4000,
+  "cacheRead": 8000,
+  "cacheWrite": 2000,
+  "reasoning": 2000
+ }
+}

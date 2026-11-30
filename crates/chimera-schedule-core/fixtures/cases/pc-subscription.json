@@ -1,0 +1,12 @@
+{
+ "id": "pc-subscription",
+ "kind": "projectCost",
+ "input": {
+  "disposition": "subscription"
+ },
+ "golden": {
+  "status": "known",
+  "usd": 0,
+  "source": "subscription"
+ }
+}

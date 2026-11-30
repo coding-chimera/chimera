@@ -1,0 +1,116 @@
+{
+ "id": "vis-last-match-wins",
+ "kind": "visible",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "alpha",
+     "model": "test-a/alpha",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-b",
+     "modelID": "alpha",
+     "model": "test-b/alpha",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-relay",
+     "modelID": "alpha",
+     "model": "test-relay/alpha",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "routeCount": 3,
+     "providerIDs": [
+      "test-a",
+      "test-b",
+      "test-relay"
+     ],
+     "variants": []
+    }
+   ]
+  },
+  "ruleset": [
+   {
+    "permission": "task_model",
+    "pattern": "*",
+    "action": "allow"
+   },
+   {
+    "permission": "task_model",
+    "pattern": "test-b/*",
+    "action": "deny"
+   }
+  ]
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "alpha",
+    "model": "test-a/alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-relay",
+    "modelID": "alpha",
+    "model": "test-relay/alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "routeCount": 2,
+    "providerIDs": [
+     "test-a",
+     "test-relay"
+    ],
+    "variants": []
+   }
+  ]
+ }
+}

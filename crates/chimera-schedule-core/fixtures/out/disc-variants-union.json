@@ -1,0 +1,1 @@
+"## Available Subagent Model Identities\n\n- \"alpha\": 2 routes; variants: high, max, ultra\nUse `subagent_model_routes` for routes: call it directly by exact id when in your tool list or `Revealed Deferred Tools`; else reveal it once with `tool_search`, then call by name. Never re-search a revealed tool."

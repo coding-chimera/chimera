@@ -1,0 +1,8 @@
+{
+ "id": "curve-025",
+ "kind": "sharedCurve",
+ "input": {
+  "t": 0.25
+ },
+ "golden": 0.9314960373959575
+}

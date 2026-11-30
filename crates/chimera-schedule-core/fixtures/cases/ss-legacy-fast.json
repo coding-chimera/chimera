@@ -1,0 +1,8 @@
+{
+ "id": "ss-legacy-fast",
+ "kind": "staticSpeedNorm",
+ "input": {
+  "identity": "gpt-5.6-luna"
+ },
+ "golden": 1
+}

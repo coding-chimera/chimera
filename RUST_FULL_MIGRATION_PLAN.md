@@ -135,7 +135,7 @@
 
 ## 6. 波次路线（W0–W6，能力域而非全局串行）
 
-**读法**：W0–W6 是能力域编号，不是“必须一波做完才开下一波”。设计、契约、fixture 可跨域并行；代码切换按 §7 DAG 与 oracle 就绪度推进。W0 是硬门，任何迁移写入前必须过。
+**读法**：W0–W6 是能力域编号，不是“必须一波做完才开下一波”。设计、契约、fixture 可跨域并行；代码切换按 §7 DAG 与 oracle 就绪度推进。W0 是硬门，任何迁移写入前必须过。**例外（2026-11-30 用户拍板）：纯函数/数据面下沉类迁移具备形式化/逐字节 parity 对账 + 单元测试全绿的机检 oracle 时，可跳过 W0 直接接生产线默认开——见 §16 准入政策修订。**
 
 ### W0：oracle 工装（硬门，不开写任何迁移）
 
@@ -465,6 +465,8 @@ T1 runtime/core/layout/launcher/IPC 安全基础
 | 4 | T1 Rust 基础 | **G0 通过**（WP-01–WP-10 出口 + W0 oracle） | runtime/core/layout/launcher/IPC 安全基础可构建；不含业务迁移 |
 
 **硬门**：W0 oracle 未通过前，不写任何生产迁移代码；只允许写契约、fixture、harness、隔离 PoC。W3 首条闭环还额外要求：至少一条经 oracle 验收的 LLM 通路（genai 或 Codex 直连）+ 最小真实 hook sidecar（plugin-only，不承载 session/agent loop）+ W0 因果层/fault matrix 就绪 + T1 与数据/运行时最小集可用。
+
+**准入政策修订（2026-11-30，用户拍板，常设）**：纯函数/数据面下沉类迁移，若具备**形式化/逐字节 parity 对账 + 单元测试全绿**的机检 oracle，可跳过 W0 **直接接生产线并默认开启**。kill switch 仅作紧急回退（`=0` 才关，不是 opt-in 手动开启）；ABI major 失配 fail-closed 回落 TS 参考臂。理由：opt-in 功能无法在真实使用中被用户验证（“不然我去哪里验证呢”）；逐字节 parity 对账对纯函数已是强 oracle。此路径**不适用于**会话运行时等尚无 parity oracle 的迁移（那些仍守 W0 硬门）。首个适用实例：`chimera-schedule-core` `scheduling.view.v1`（191 例逐字节 parity + 4 负例 + 39 cargo + 194 TS 臂全绿）。
 
 **并行边界**：WP-02..WP-10 可在 WP-01 后并行起草，但共享 contract/CI 集成单写者；GP-0/GP-1 在独立目录，不接生产 host；首批不接 W2 的 96 条会话依赖路由。
 

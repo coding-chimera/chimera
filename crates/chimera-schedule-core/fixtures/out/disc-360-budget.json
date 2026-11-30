@@ -1,0 +1,1 @@
+"## Available Subagent Model Identities\n\n- \"identity-00-with-a-long-stable-selector\": 1 route\n- 23 identities omitted by the 360-character budget.\nUse `subagent_model_routes` for routes: call it directly by exact id when in your tool list or `Revealed Deferred Tools`; else reveal it once with `tool_search`, then call by name. Never re-search a revealed tool."

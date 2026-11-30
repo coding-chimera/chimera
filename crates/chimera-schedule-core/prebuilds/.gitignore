@@ -1,0 +1,6 @@
+# Prebuilt native artifacts are NEVER committed (mirrors the
+# chimera-session-data/.gitignore convention: prebuilds/ + *.node ignored).
+# Only this .gitignore itself is tracked; build-schedule-core.sh stages
+# chimera-schedule-core.node here locally / in CI release legs.
+*
+!.gitignore

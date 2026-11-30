@@ -636,4 +636,52 @@ describe("revert + compact workflow", () => {
       { git: true },
     ),
   )
+
+  it.live(
+    "reads only the tail of a long history for revert and cleanup",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+
+          const info = yield* session.create({})
+          const sid = info.id
+
+          // 60 user/assistant pairs: a full stream() would hydrate all 120
+          // messages and parse every part before slicing the revert tail.
+          const ids: MessageID[] = []
+          for (let i = 0; i < 60; i++) {
+            const u = yield* user(sid)
+            yield* text(sid, u.id, `q${i}`)
+            const a = yield* assistant(sid, u.id, dir)
+            yield* text(sid, a.id, `a${i}`)
+            ids.push(u.id, a.id)
+          }
+          const target = ids[100]! // user of the 51st pair
+          const expectedTail = ids.slice(100)
+
+          // Read upper bound: the tail helper returns exactly the suffix from
+          // the revert point, so only those rows were hydrated (20 of 120).
+          const tail = MessageV2.tail({
+            sessionID: sid,
+            stop: (msg) => msg.info.id <= target && msg.info.role === "user",
+          })
+          expect(tail.map((m) => m.info.id)).toEqual(expectedTail)
+
+          yield* revert.revert({ sessionID: sid, messageID: target })
+          expect((yield* session.get(sid)).revert?.messageID).toBe(target)
+
+          const state = yield* session.get(sid)
+          yield* revert.cleanup(state)
+
+          const remaining = yield* session.messages({ sessionID: sid })
+          expect(remaining.map((m) => m.info.id)).toEqual(ids.slice(0, 100))
+          expect((yield* session.get(sid)).revert).toBeUndefined()
+
+          yield* session.remove(sid)
+        }),
+      { git: true },
+    ),
+  )
 })

@@ -1,0 +1,16 @@
+{
+ "id": "policy-partial",
+ "kind": "resolvePolicy",
+ "input": {
+  "config": {
+   "spend": "metered-first",
+   "quotaFloorPercent": 10
+  }
+ },
+ "golden": {
+  "spend": "metered-first",
+  "quotaFloorPercent": 10,
+  "quotaStrainPercent": 25,
+  "rlStrainThreshold": 3
+ }
+}

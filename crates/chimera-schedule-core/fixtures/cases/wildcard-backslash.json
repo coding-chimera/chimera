@@ -1,0 +1,9 @@
+{
+ "id": "wildcard-backslash",
+ "kind": "wildcardMatch",
+ "input": {
+  "str": "a/b",
+  "pattern": "a\\b"
+ },
+ "golden": true
+}

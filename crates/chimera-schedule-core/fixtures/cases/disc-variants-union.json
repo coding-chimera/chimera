@@ -1,0 +1,58 @@
+{
+ "id": "disc-variants-union",
+ "kind": "catalogDisclosure",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "alpha",
+     "model": "test-a/alpha",
+     "name": "Test Model",
+     "variants": [
+      "high",
+      "ultra"
+     ],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-b",
+     "modelID": "alpha",
+     "model": "test-b/alpha",
+     "name": "Test Model",
+     "variants": [
+      "max"
+     ],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "routeCount": 2,
+     "providerIDs": [
+      "test-a",
+      "test-b"
+     ],
+     "variants": [
+      "high",
+      "max",
+      "ultra"
+     ]
+    }
+   ]
+  }
+ },
+ "golden": "## Available Subagent Model Identities\n\n- \"alpha\": 2 routes; variants: high, max, ultra\nUse `subagent_model_routes` for routes: call it directly by exact id when in your tool list or `Revealed Deferred Tools`; else reveal it once with `tool_search`, then call by name. Never re-search a revealed tool."
+}

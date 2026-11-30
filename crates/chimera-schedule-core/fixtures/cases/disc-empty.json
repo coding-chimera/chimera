@@ -1,0 +1,11 @@
+{
+ "id": "disc-empty",
+ "kind": "catalogDisclosure",
+ "input": {
+  "snapshot": {
+   "routes": [],
+   "identities": []
+  }
+ },
+ "golden": null
+}

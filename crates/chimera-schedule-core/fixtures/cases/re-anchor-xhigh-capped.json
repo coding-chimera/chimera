@@ -1,0 +1,45 @@
+{
+ "id": "re-anchor-xhigh-capped",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "qwen3.8-max",
+   "identityConfidence": "explicit",
+   "providerID": "test-relay",
+   "modelID": "qwen3.8-max",
+   "model": "test-relay/qwen3.8-max",
+   "name": "qwen3.8-max",
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
+   "sizeClass": "XL",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.57,
+   "effortCap": "high",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  }
+ },
+ "golden": {
+  "variant": "high",
+  "tier": "high",
+  "quality": 0.5639777099712542,
+  "qualitySource": "curve",
+  "effortMismatch": false
+ }
+}

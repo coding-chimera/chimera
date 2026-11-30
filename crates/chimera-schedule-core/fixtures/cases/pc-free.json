@@ -1,0 +1,12 @@
+{
+ "id": "pc-free",
+ "kind": "projectCost",
+ "input": {
+  "disposition": "free"
+ },
+ "golden": {
+  "status": "known",
+  "usd": 0,
+  "source": "explicit-free"
+ }
+}

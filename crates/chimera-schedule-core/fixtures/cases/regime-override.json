@@ -1,0 +1,9 @@
+{
+ "id": "regime-override",
+ "kind": "detectRegime",
+ "input": {
+  "authType": "api",
+  "override": "subscription"
+ },
+ "golden": "subscription"
+}

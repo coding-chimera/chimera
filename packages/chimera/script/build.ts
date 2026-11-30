@@ -187,6 +187,49 @@ async function copySessionDataPrebuild(targetBinDir: string, target: NpmPlatform
   )
 }
 
+/**
+ * Copy the native chimera-schedule-core addon (when prebuilt for this target)
+ * into the platform package at bin/schedule-core/chimera-schedule-core.node —
+ * the loader's execPath-adjacent search candidate (<dir of binary>/
+ * schedule-core/chimera-schedule-core.node), same asset convention as
+ * copyTransportPrebuild above.
+ *
+ * A MISSING prebuild is a warning, not a build failure: the scheduling view
+ * is optional and every load failure (including an ABI major mismatch) is
+ * fail-closed to the in-tree TS arm; CHIMERA_SCHEDULING_VIEW_NATIVE=0 is the
+ * emergency kill switch (the native arm is on by default). Reuses
+ * kernelPrebuildPlatformDir's (os, arch, libc) axis — the crate compiles with
+ * no target-cpu flags, so baseline packages share the non-baseline artifact.
+ * Unlike the root-level sibling crates this crate lives under crates/; stage
+ * legs at crates/chimera-schedule-core/prebuilds/<platformDir>/ before this
+ * build runs.
+ */
+async function copyScheduleCorePrebuild(targetBinDir: string, target: NpmPlatformTarget) {
+  const platformDir = kernelPrebuildPlatformDir(target)
+  const source = path.join(
+    dir,
+    "..",
+    "..",
+    "crates",
+    "chimera-schedule-core",
+    "prebuilds",
+    platformDir,
+    "chimera-schedule-core.node",
+  )
+  if (!fs.existsSync(source)) {
+    console.warn(
+      `schedule-core: no prebuild for ${platformDir} (${path.relative(dir, source)}) — shipping without the native scheduling view; TS scheduling arm fallback applies`,
+    )
+    return
+  }
+  const scheduleCoreDir = path.join(targetBinDir, "schedule-core")
+  await fs.promises.mkdir(scheduleCoreDir, { recursive: true })
+  await fs.promises.copyFile(source, path.join(scheduleCoreDir, "chimera-schedule-core.node"))
+  console.log(
+    `schedule-core: bundled ${path.relative(dir, source)} -> ${path.relative(dir, scheduleCoreDir)}/chimera-schedule-core.node`,
+  )
+}
+
 const singleFlag = process.argv.includes("--single")
 // Cross-leg local builds: --platform=<leg> restricts the matrix to exactly one
 // npm platform target ("linux-x64" or the full platform package name). Host-only
@@ -464,6 +507,7 @@ for (const item of targets) {
   await copyKernelPrebuild(path.join(dir, "dist", name, "bin"), item)
   await copyTransportPrebuild(path.join(dir, "dist", name, "bin"), item)
   await copySessionDataPrebuild(path.join(dir, "dist", name, "bin"), item)
+  await copyScheduleCorePrebuild(path.join(dir, "dist", name, "bin"), item)
 
   // Smoke test: only run if binary is for current platform. Set
   // CHIMERA_BUILD_SKIP_SMOKE=1 to skip it where executing a freshly built

@@ -1,0 +1,8 @@
+{
+ "id": "sz-known",
+ "kind": "resolveSizeClass",
+ "input": {
+  "identity": "qwen3.8-max"
+ },
+ "golden": "XL"
+}

@@ -1,0 +1,242 @@
+{
+ "id": "bs-size-class",
+ "kind": "buildSnapshot",
+ "input": {
+  "providers": {
+   "test-a": {
+    "id": "test-a",
+    "name": "Test Provider",
+    "source": "config",
+    "env": [],
+    "options": {},
+    "models": {
+     "qwen-max": {
+      "id": "qwen-max",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "qwen3.8-max",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "ds-pro": {
+      "id": "ds-pro",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "deepseek-v4-pro",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "haiku": {
+      "id": "haiku",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "claude-haiku",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     }
+    }
+   }
+  },
+  "configuredProviders": {
+   "test-a": {
+    "models": {
+     "qwen-max": {
+      "size_class": "S"
+     }
+    }
+   }
+  }
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "claude-haiku",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "haiku",
+    "model": "test-a/haiku",
+    "name": "Test Model",
+    "variants": [],
+    "sizeClass": "S",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "deepseek-v4-pro",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "ds-pro",
+    "model": "test-a/ds-pro",
+    "name": "Test Model",
+    "variants": [],
+    "sizeClass": "L",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "qwen3.8-max",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "qwen-max",
+    "model": "test-a/qwen-max",
+    "name": "Test Model",
+    "variants": [],
+    "sizeClass": "S",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "claude-haiku",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "deepseek-v4-pro",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "qwen3.8-max",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   }
+  ]
+ }
+}

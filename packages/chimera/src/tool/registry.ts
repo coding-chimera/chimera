@@ -74,7 +74,7 @@ import { ApplyPatchTool } from "./apply_patch"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
-import { Clock, Effect, Layer, Context } from "effect"
+import { Deferred, Effect, Layer, Context } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/unstable/http"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -106,25 +106,31 @@ const log = Log.create({ service: "tool.registry" })
 type TaskDef = Tool.InferDef<typeof TaskTool>
 type ReadDef = Tool.InferDef<typeof ReadTool>
 
-// The scheduling disclosure folds live provider/auth/speed-evidence state, so
-// a bounded window keeps it fresh while collapsing the per-step rebuild that
-// every concurrent session would otherwise repeat several times per step.
-const SCHEDULING_SNAPSHOT_WINDOW_MS = 30_000
+// The scheduling disclosure folds live provider/routing/speed-evidence state.
+// Invalidate it from input revisions (provider state and routing revision)
+// rather than a fixed time window, so unchanged inputs never force a rebuild;
+// speed evidence has no revision counter and rides a coarse bucket in the runtime.
 
 type CachedTaskDescription = {
   permission: Agent.Info["permission"]
   config: Config.Info
-  schedulingVersion: number
-  value: string
+  revision: SubagentModelSchedulingRuntime.SchedulingRevision
+  deferred: Deferred.Deferred<string>
 }
 
 type CachedToolList = {
   permission: Agent.Info["permission"]
   config: Config.Info
   hooks: Effect.Success<ReturnType<Plugin.Interface["list"]>>
-  schedulingVersion: number
+  revision: SubagentModelSchedulingRuntime.SchedulingRevision
   value: Tool.Def[]
 }
+
+const sameSchedulingRevision = (
+  a: SubagentModelSchedulingRuntime.SchedulingRevision,
+  b: SubagentModelSchedulingRuntime.SchedulingRevision,
+) =>
+  a.providers === b.providers && a.routingRevision === b.routingRevision && a.speedBucket === b.speedBucket
 
 type State = {
   custom: Tool.Def[]
@@ -208,9 +214,6 @@ export const layer = Layer.effect(
     const memoryRead = yield* MemoryReadTool
     const agent = yield* Agent.Service
     const scheduling = yield* SubagentModelSchedulingRuntime.make
-    const currentSchedulingVersion = Clock.currentTimeMillis.pipe(
-      Effect.map((now) => Math.floor(now / SCHEDULING_SNAPSHOT_WINDOW_MS)),
-    )
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("ToolRegistry.state")(function* (ctx) {
@@ -428,18 +431,7 @@ export const layer = Layer.effect(
     })
 
 
-    const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
-      const s = yield* InstanceState.get(state)
-      const cfg = yield* config.get()
-      const schedulingVersion = yield* currentSchedulingVersion
-      const cached = s.taskDescriptions.get(agent.name)
-      if (
-        cached &&
-        cached.permission === agent.permission &&
-        cached.config === cfg &&
-        cached.schedulingVersion === schedulingVersion
-      )
-        return cached.value
+    const computeTaskDescription = Effect.fnUntraced(function* (agent: Agent.Info, cfg: Config.Info) {
       const items = (yield* agents.list()).filter((item) => item.mode !== "primary")
       const filtered = items.filter(
         (item) => Permission.evaluate("task", item.name, agent.permission).action !== "deny",
@@ -468,7 +460,7 @@ export const layer = Layer.effect(
         limit: 1,
       })
       const workloadSection = schedulingView ? SubagentModelScheduling.disclosure(schedulingView) : undefined
-      const value = [
+      return [
         "Available agent types and the tools they have access to:",
         description,
         profileSection,
@@ -477,20 +469,56 @@ export const layer = Layer.effect(
       ]
         .filter(Boolean)
         .join("\n")
-      s.taskDescriptions.set(agent.name, {
-        permission: agent.permission,
-        config: cfg,
-        schedulingVersion,
-        value,
-      })
-      return value
+    })
+
+    const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
+      const s = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const revision = yield* scheduling.currentRevision()
+      // Claim the cache slot and, on a miss, the single in-flight computation
+      // synchronously so concurrent task/swarm/orchestrate lookups share one build.
+      // The owner builds uninterruptibly: a caller cancellation must not resume the
+      // shared deferred with an interrupt exit, which would cancel every awaiter
+      // across sessions. Awaiters stay interruptible (restore) so their own session
+      // cancellation still works without touching the shared build.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const claim = yield* Effect.sync((): { deferred: Deferred.Deferred<string>; owner: boolean } => {
+            const cached = s.taskDescriptions.get(agent.name)
+            if (
+              cached &&
+              cached.permission === agent.permission &&
+              cached.config === cfg &&
+              sameSchedulingRevision(cached.revision, revision)
+            )
+              return { deferred: cached.deferred, owner: false }
+            const deferred = Deferred.makeUnsafe<string>()
+            s.taskDescriptions.set(agent.name, { permission: agent.permission, config: cfg, revision, deferred })
+            return { deferred, owner: true }
+          })
+          if (!claim.owner) return yield* restore(Deferred.await(claim.deferred))
+          return yield* computeTaskDescription(agent, cfg).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                // A failed build must not linger in the slot: evict it (only if it
+                // still points at this deferred) so the next lookup recomputes
+                // instead of replaying the failure until the revision changes.
+                if (exit._tag === "Failure") {
+                  const slot = s.taskDescriptions.get(agent.name)
+                  if (slot?.deferred === claim.deferred) s.taskDescriptions.delete(agent.name)
+                }
+              }).pipe(Effect.flatMap(() => Deferred.done(claim.deferred, exit))),
+            ),
+          )
+        }),
+      )
     })
 
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const s = yield* InstanceState.get(state)
       const cfg = yield* config.get()
       const hooks = yield* plugin.list()
-      const schedulingVersion = yield* currentSchedulingVersion
+      const revision = yield* scheduling.currentRevision()
       const key = `${input.agent.name}\0${input.agent.mode}\0${input.providerID}\0${input.modelID}`
       const cached = s.toolLists.get(key)
       if (
@@ -498,7 +526,7 @@ export const layer = Layer.effect(
         cached.permission === input.agent.permission &&
         cached.config === cfg &&
         cached.hooks === hooks &&
-        cached.schedulingVersion === schedulingVersion
+        sameSchedulingRevision(cached.revision, revision)
       )
         return cached.value
       const filtered = [...s.builtin, ...s.custom].filter((tool) => {
@@ -551,7 +579,7 @@ export const layer = Layer.effect(
         permission: input.agent.permission,
         config: cfg,
         hooks,
-        schedulingVersion,
+        revision,
         value,
       })
       return value

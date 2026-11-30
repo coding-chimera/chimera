@@ -1,0 +1,71 @@
+{
+ "id": "rs-semantic-tiers-xhigh-anchor",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "gpt-5.5",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "gpt-5.5",
+    "model": "test-metered/gpt-5.5",
+    "name": "gpt-5.5",
+    "variants": [
+     "xhigh",
+     "max"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "xhigh",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  },
+  "regimes": {
+   "test-metered": "metered"
+  },
+  "pricing": {
+   "test-metered/gpt-5.5": {
+    "input": 1,
+    "output": 2,
+    "cache": {
+     "read": 0.5,
+     "write": 1
+    }
+   }
+  }
+ },
+ "golden": [
+  {
+   "archetype": "builder",
+   "route": "test-metered/gpt-5.5",
+   "identity": "gpt-5.5",
+   "variant": "xhigh",
+   "regime": "metered",
+   "score": 0.475,
+   "quality": {
+    "value": 0.67,
+    "source": "deepswe-anchor"
+   },
+   "unitCostUsd": 0.16,
+   "unitCostSource": "provider-pricing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "67% deepswe-anchor · $0.16/task provider-pricing · 0.6 static",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  }
+ ]
+}

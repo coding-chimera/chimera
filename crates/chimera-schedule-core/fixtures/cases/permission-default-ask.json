@@ -1,0 +1,14 @@
+{
+ "id": "permission-default-ask",
+ "kind": "permissionEvaluate",
+ "input": {
+  "permission": "task_model",
+  "pattern": "x",
+  "rulesets": []
+ },
+ "golden": {
+  "action": "ask",
+  "permission": "task_model",
+  "pattern": "*"
+ }
+}

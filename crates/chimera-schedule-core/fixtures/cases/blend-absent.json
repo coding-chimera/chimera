@@ -1,0 +1,12 @@
+{
+ "id": "blend-absent",
+ "kind": "blendedSpeedNorm",
+ "input": {
+  "staticNorm": 0.6,
+  "tier": "low"
+ },
+ "golden": {
+  "norm": 0.6,
+  "source": "heuristic"
+ }
+}

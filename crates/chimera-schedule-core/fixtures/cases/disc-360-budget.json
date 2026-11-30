@@ -1,0 +1,542 @@
+{
+ "id": "disc-360-budget",
+ "kind": "catalogDisclosure",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "identity-00-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-00-with-a-long-stable-selector",
+     "model": "test-a/identity-00-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-01-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-01-with-a-long-stable-selector",
+     "model": "test-a/identity-01-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-02-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-02-with-a-long-stable-selector",
+     "model": "test-a/identity-02-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-03-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-03-with-a-long-stable-selector",
+     "model": "test-a/identity-03-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-04-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-04-with-a-long-stable-selector",
+     "model": "test-a/identity-04-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-05-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-05-with-a-long-stable-selector",
+     "model": "test-a/identity-05-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-06-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-06-with-a-long-stable-selector",
+     "model": "test-a/identity-06-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-07-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-07-with-a-long-stable-selector",
+     "model": "test-a/identity-07-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-08-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-08-with-a-long-stable-selector",
+     "model": "test-a/identity-08-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-09-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-09-with-a-long-stable-selector",
+     "model": "test-a/identity-09-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-10-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-10-with-a-long-stable-selector",
+     "model": "test-a/identity-10-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-11-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-11-with-a-long-stable-selector",
+     "model": "test-a/identity-11-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-12-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-12-with-a-long-stable-selector",
+     "model": "test-a/identity-12-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-13-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-13-with-a-long-stable-selector",
+     "model": "test-a/identity-13-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-14-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-14-with-a-long-stable-selector",
+     "model": "test-a/identity-14-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-15-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-15-with-a-long-stable-selector",
+     "model": "test-a/identity-15-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-16-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-16-with-a-long-stable-selector",
+     "model": "test-a/identity-16-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-17-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-17-with-a-long-stable-selector",
+     "model": "test-a/identity-17-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-18-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-18-with-a-long-stable-selector",
+     "model": "test-a/identity-18-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-19-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-19-with-a-long-stable-selector",
+     "model": "test-a/identity-19-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-20-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-20-with-a-long-stable-selector",
+     "model": "test-a/identity-20-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-21-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-21-with-a-long-stable-selector",
+     "model": "test-a/identity-21-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-22-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-22-with-a-long-stable-selector",
+     "model": "test-a/identity-22-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "identity-23-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "identity-23-with-a-long-stable-selector",
+     "model": "test-a/identity-23-with-a-long-stable-selector",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "identity-00-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-01-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-02-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-03-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-04-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-05-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-06-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-07-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-08-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-09-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-10-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-11-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-12-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-13-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-14-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-15-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-16-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-17-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-18-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-19-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-20-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-21-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-22-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    },
+    {
+     "identity": "identity-23-with-a-long-stable-selector",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": []
+    }
+   ]
+  },
+  "maxChars": 360
+ },
+ "golden": "## Available Subagent Model Identities\n\n- \"identity-00-with-a-long-stable-selector\": 1 route\n- 23 identities omitted by the 360-character budget.\nUse `subagent_model_routes` for routes: call it directly by exact id when in your tool list or `Revealed Deferred Tools`; else reveal it once with `tool_search`, then call by name. Never re-search a revealed tool."
+}

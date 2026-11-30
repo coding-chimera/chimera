@@ -1,0 +1,71 @@
+{
+ "id": "vis-empty-ruleset",
+ "kind": "visible",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "providerID": "test-a",
+     "modelID": "alpha",
+     "model": "test-a/alpha",
+     "name": "Test Model",
+     "variants": [
+      "ultra"
+     ],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "alpha",
+     "identityConfidence": "api-exact",
+     "routeCount": 1,
+     "providerIDs": [
+      "test-a"
+     ],
+     "variants": [
+      "ultra"
+     ]
+    }
+   ]
+  },
+  "ruleset": []
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "alpha",
+    "model": "test-a/alpha",
+    "name": "Test Model",
+    "variants": [
+     "ultra"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": [
+     "ultra"
+    ]
+   }
+  ]
+ }
+}

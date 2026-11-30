@@ -1,0 +1,19 @@
+{
+ "id": "blend-untrustworthy",
+ "kind": "blendedSpeedNorm",
+ "input": {
+  "evidence": {
+   "samples": 12,
+   "trustworthy": false,
+   "decodeTokPerSec": {
+    "low": 108
+   }
+  },
+  "staticNorm": 0.6,
+  "tier": "low"
+ },
+ "golden": {
+  "norm": 0.6,
+  "source": "heuristic"
+ }
+}

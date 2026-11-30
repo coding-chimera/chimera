@@ -1,0 +1,152 @@
+{
+ "id": "ap-tier-precedence-1",
+ "kind": "applyPreferences",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-a",
+     "modelID": "deployment",
+     "model": "test-a/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-b",
+     "modelID": "deployment",
+     "model": "test-b/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-relay",
+     "modelID": "deployment",
+     "model": "test-relay/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    }
+   ],
+   "identities": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "routeCount": 3,
+     "providerIDs": [
+      "test-a",
+      "test-b",
+      "test-relay"
+     ],
+     "variants": []
+    }
+   ]
+  },
+  "state": {
+   "version": 1,
+   "revision": 1000,
+   "activity": {
+    "global": 0,
+    "projects": {
+     "test-project-1": 0
+    }
+   },
+   "global": {
+    "providers": {
+     "test-a": {
+      "preference": {
+       "weight": 8,
+       "activity": 0,
+       "revision": 900
+      }
+     }
+    },
+    "routes": {
+     "shared-routing-identity": {}
+    }
+   },
+   "projects": {
+    "test-project-1": {
+     "providers": {},
+     "routes": {
+      "shared-routing-identity": {}
+     }
+    }
+   }
+  },
+  "projectID": "test-project-1"
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "providerID": "test-a",
+    "modelID": "deployment",
+    "model": "test-a/deployment",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": true,
+    "suppressed": false
+   },
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "providerID": "test-b",
+    "modelID": "deployment",
+    "model": "test-b/deployment",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "deployment",
+    "model": "test-relay/deployment",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "shared-routing-identity",
+    "identityConfidence": "explicit",
+    "routeCount": 3,
+    "providerIDs": [
+     "test-a",
+     "test-b",
+     "test-relay"
+    ],
+    "variants": [],
+    "preferredProviderID": "test-a"
+   }
+  ]
+ }
+}

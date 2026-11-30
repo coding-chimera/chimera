@@ -1,0 +1,13 @@
+{
+ "id": "routing-score-decay",
+ "kind": "routingScore",
+ "input": {
+  "signal": {
+   "weight": 1,
+   "activity": 0,
+   "revision": 1
+  },
+  "activity": 96
+ },
+ "golden": 0.125
+}

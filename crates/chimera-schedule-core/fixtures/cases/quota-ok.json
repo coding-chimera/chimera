@@ -1,0 +1,11 @@
+{
+ "id": "quota-ok",
+ "kind": "quotaGate",
+ "input": {
+  "remainingPercent": 80
+ },
+ "golden": {
+  "state": "ok",
+  "remainingPercent": 80
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "id": "non-ultra-untiered",
+ "kind": "nonUltraVariants",
+ "input": {
+  "variants": [
+   "custom-b",
+   "custom-a"
+  ]
+ },
+ "golden": {
+  "highest": "custom-a",
+  "lowest": "custom-b"
+ }
+}

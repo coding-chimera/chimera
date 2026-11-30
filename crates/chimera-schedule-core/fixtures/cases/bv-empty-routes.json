@@ -1,0 +1,54 @@
+{
+ "id": "bv-empty-routes",
+ "kind": "buildSchedulingView",
+ "input": {
+  "routes": []
+ },
+ "golden": {
+  "archetypes": [
+   {
+    "name": "scout",
+    "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+    "minQuality": 0.3,
+    "maxSizeClass": "L",
+    "weights": {
+     "quality": 0.1,
+     "speed": 0.45,
+     "cost": 0.3,
+     "size": 0.15
+    }
+   },
+   {
+    "name": "builder",
+    "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "xhigh",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.1,
+     "cost": 0.25,
+     "size": 0.1
+    }
+   },
+   {
+    "name": "reviewer",
+    "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "medium",
+    "minSizeClass": "XL",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.2,
+     "cost": 0.3,
+     "size": 0
+    }
+   }
+  ],
+  "recommendations": {
+   "scout": [],
+   "builder": [],
+   "reviewer": []
+  },
+  "priorVersion": "deepswe-v1.2-curve-v2"
+ }
+}

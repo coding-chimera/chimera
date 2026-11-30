@@ -1,0 +1,8 @@
+{
+ "id": "quota-no-data",
+ "kind": "quotaGate",
+ "input": {},
+ "golden": {
+  "state": "no-data"
+ }
+}

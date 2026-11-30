@@ -1,0 +1,93 @@
+{
+ "id": "bs-size-dash-prefix",
+ "kind": "buildSnapshot",
+ "input": {
+  "providers": {
+   "test-a": {
+    "id": "test-a",
+    "name": "Test Provider",
+    "source": "config",
+    "env": [],
+    "options": {},
+    "models": {
+     "flash-0731": {
+      "id": "flash-0731",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "deepseek-v4-flash-0731",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     }
+    }
+   }
+  }
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "deepseek-v4-flash-0731",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "flash-0731",
+    "model": "test-a/flash-0731",
+    "name": "Test Model",
+    "variants": [],
+    "sizeClass": "M",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "deepseek-v4-flash-0731",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   }
+  ]
+ }
+}

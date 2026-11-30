@@ -1,0 +1,1538 @@
+{
+ "id": "bs-collation-torture",
+ "kind": "buildSnapshot",
+ "input": {
+  "providers": {
+   "test-a": {
+    "id": "test-a",
+    "name": "Test Provider",
+    "source": "config",
+    "env": [],
+    "options": {},
+    "models": {
+     "Alpha": {
+      "id": "Alpha",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "alpha": {
+      "id": "alpha",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "ALPHA": {
+      "id": "ALPHA",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a-b": {
+      "id": "a-b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a.b": {
+      "id": "a.b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a_b": {
+      "id": "a_b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a b": {
+      "id": "a b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a1": {
+      "id": "a1",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a01": {
+      "id": "a01",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "Zeta": {
+      "id": "Zeta",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "zeta": {
+      "id": "zeta",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "_under": {
+      "id": "_under",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "-dash": {
+      "id": "-dash",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     ".dot": {
+      "id": ".dot",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "$dollar": {
+      "id": "$dollar",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "~tilde": {
+      "id": "~tilde",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "gpt-5.10": {
+      "id": "gpt-5.10",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "gpt-5.2": {
+      "id": "gpt-5.2",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a+b": {
+      "id": "a+b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a=b": {
+      "id": "a=b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "a~b": {
+      "id": "a~b",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     }
+    }
+   },
+   "test-b": {
+    "id": "test-b",
+    "name": "Test Provider",
+    "source": "config",
+    "env": [],
+    "options": {},
+    "models": {
+     "Alpha": {
+      "id": "Alpha",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "Alpha",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "alpha": {
+      "id": "alpha",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "alpha",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     },
+     "ALPHA": {
+      "id": "ALPHA",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "ALPHA",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01"
+     }
+    }
+   }
+  }
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-b",
+    "modelID": "alpha",
+    "model": "test-b/alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-b",
+    "modelID": "Alpha",
+    "model": "test-b/Alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "providerID": "test-b",
+    "modelID": "ALPHA",
+    "model": "test-b/ALPHA",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/_under",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "_under",
+    "model": "test-a/_under",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/-dash",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "-dash",
+    "model": "test-a/-dash",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/.dot",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": ".dot",
+    "model": "test-a/.dot",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/%24dollar",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "$dollar",
+    "model": "test-a/$dollar",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/~tilde",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "~tilde",
+    "model": "test-a/~tilde",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a_b",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a_b",
+    "model": "test-a/a_b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a-b",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a-b",
+    "model": "test-a/a-b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a.b",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a.b",
+    "model": "test-a/a.b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a%20b",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a b",
+    "model": "test-a/a b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a%2Bb",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a+b",
+    "model": "test-a/a+b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a%3Db",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a=b",
+    "model": "test-a/a=b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a~b",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a~b",
+    "model": "test-a/a~b",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a01",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a01",
+    "model": "test-a/a01",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/a1",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "a1",
+    "model": "test-a/a1",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/alpha",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "alpha",
+    "model": "test-a/alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/alpha",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "Alpha",
+    "model": "test-a/Alpha",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/alpha",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "ALPHA",
+    "model": "test-a/ALPHA",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/gpt-5.10",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "gpt-5.10",
+    "model": "test-a/gpt-5.10",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/gpt-5.2",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "gpt-5.2",
+    "model": "test-a/gpt-5.2",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/zeta",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "zeta",
+    "model": "test-a/zeta",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "route:test-a/zeta",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "Zeta",
+    "model": "test-a/Zeta",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "api-exact",
+    "routeCount": 3,
+    "providerIDs": [
+     "test-b"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/_under",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/-dash",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/.dot",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/%24dollar",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/~tilde",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a_b",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a-b",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a.b",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a%20b",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a%2Bb",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a%3Db",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a~b",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a01",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/a1",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/alpha",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 3,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/gpt-5.10",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/gpt-5.2",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   },
+   {
+    "identity": "route:test-a/zeta",
+    "identityConfidence": "provider-scoped",
+    "routeCount": 2,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   }
+  ]
+ }
+}

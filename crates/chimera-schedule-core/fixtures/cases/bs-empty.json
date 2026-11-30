@@ -1,0 +1,11 @@
+{
+ "id": "bs-empty",
+ "kind": "buildSnapshot",
+ "input": {
+  "providers": {}
+ },
+ "golden": {
+  "routes": [],
+  "identities": []
+ }
+}

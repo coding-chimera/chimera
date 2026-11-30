@@ -1,0 +1,11 @@
+{
+ "id": "policy-default",
+ "kind": "resolvePolicy",
+ "input": {},
+ "golden": {
+  "spend": "subscription-first",
+  "quotaFloorPercent": 5,
+  "quotaStrainPercent": 25,
+  "rlStrainThreshold": 3
+ }
+}

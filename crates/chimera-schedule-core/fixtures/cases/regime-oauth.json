@@ -1,0 +1,8 @@
+{
+ "id": "regime-oauth",
+ "kind": "detectRegime",
+ "input": {
+  "authType": "oauth"
+ },
+ "golden": "subscription"
+}

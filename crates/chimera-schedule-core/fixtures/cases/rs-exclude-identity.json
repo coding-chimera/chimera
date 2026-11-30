@@ -1,0 +1,81 @@
+{
+ "id": "rs-exclude-identity",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "qwen3.8-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "qwen3.8-flash",
+    "model": "test-relay/qwen3.8-flash",
+    "name": "qwen3.8-flash",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "S",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "deepseek-v4-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "deepseek-v4-flash",
+    "model": "test-relay/deepseek-v4-flash",
+    "name": "deepseek-v4-flash",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "M",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   },
+   "excludeModels": [
+    "qwen3.8-flash"
+   ]
+  },
+  "regimes": {
+   "test-relay": "metered"
+  }
+ },
+ "golden": [
+  {
+   "archetype": "scout",
+   "route": "test-relay/deepseek-v4-flash",
+   "identity": "deepseek-v4-flash",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.5255000000000001,
+   "quality": {
+    "value": 0.3975,
+    "source": "curve"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.85,
+   "speedSource": "heuristic",
+   "sizeClass": "M",
+   "rationale": "40% curve · cost unknown · 0.85 static (M+fast) · size M",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  }
+ ]
+}

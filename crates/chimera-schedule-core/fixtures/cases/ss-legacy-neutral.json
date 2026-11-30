@@ -1,0 +1,8 @@
+{
+ "id": "ss-legacy-neutral",
+ "kind": "staticSpeedNorm",
+ "input": {
+  "identity": "mystery-model"
+ },
+ "golden": 0.6
+}

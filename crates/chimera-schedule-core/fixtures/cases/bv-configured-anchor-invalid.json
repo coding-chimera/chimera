@@ -1,0 +1,144 @@
+{
+ "id": "bv-configured-anchor-invalid",
+ "kind": "buildSchedulingView",
+ "input": {
+  "routes": [
+   {
+    "identity": "mystery-model",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "mystery-model",
+    "model": "test-relay/mystery-model",
+    "name": "mystery-model",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "authTypes": {
+   "test-relay": "api"
+  },
+  "config": {
+   "capability_anchors": {
+    "mystery-model": {
+     "score": 0.9,
+     "tier": "bogus"
+    }
+   }
+  }
+ },
+ "golden": {
+  "archetypes": [
+   {
+    "name": "scout",
+    "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+    "minQuality": 0.3,
+    "maxSizeClass": "L",
+    "weights": {
+     "quality": 0.1,
+     "speed": 0.45,
+     "cost": 0.3,
+     "size": 0.15
+    }
+   },
+   {
+    "name": "builder",
+    "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "xhigh",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.1,
+     "cost": 0.25,
+     "size": 0.1
+    }
+   },
+   {
+    "name": "reviewer",
+    "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "medium",
+    "minSizeClass": "XL",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.2,
+     "cost": 0.3,
+     "size": 0
+    }
+   }
+  ],
+  "recommendations": {
+   "scout": [
+    {
+     "archetype": "scout",
+     "route": "test-relay/mystery-model",
+     "identity": "mystery-model",
+     "variant": "low",
+     "regime": "metered",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "builder": [
+    {
+     "archetype": "builder",
+     "route": "test-relay/mystery-model",
+     "identity": "mystery-model",
+     "variant": "low",
+     "regime": "metered",
+     "score": 0.475,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "reviewer": [
+    {
+     "archetype": "reviewer",
+     "route": "test-relay/mystery-model",
+     "identity": "mystery-model",
+     "variant": "low",
+     "regime": "metered",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostSource": "metered",
+     "unitCostReason": "provider pricing is missing",
+     "speedNorm": 0.6,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · cost unknown · 0.6 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ]
+  },
+  "priorVersion": "deepswe-v1.2-curve-v2"
+ }
+}

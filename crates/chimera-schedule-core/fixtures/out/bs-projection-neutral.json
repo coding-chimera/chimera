@@ -1,0 +1,1 @@
+{"identities":[{"identity":"gpt-5.2","identityConfidence":"api-exact","providerIDs":["test-a"],"routeCount":1,"variants":["ultra"]}],"routes":[{"dormant":false,"identity":"gpt-5.2","identityConfidence":"api-exact","model":"test-a/gpt-5.2","modelID":"gpt-5.2","name":"Test Model","preferred":false,"providerID":"test-a","source":"config","suppressed":false,"variants":["ultra"]}]}

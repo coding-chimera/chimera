@@ -73,6 +73,8 @@ const DEFAULT_OSCILLATION_WINDOW_MS = 30 * 1000
 const DEFAULT_OSCILLATION_PIN_MS = 2 * 60 * 1000
 const DEFAULT_PRESENCE_TTL_MS = 90 * 1000
 const DEFAULT_MEMORY_BUDGET_MB = 1024
+/** Estimated idle footprint per loaded instance; the effective budget never sits below non-evictable instances × this. */
+const DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB = 128
 /** User-approved acceptable maximum for the RSS budget (2026-09-17); above this is not recommended. */
 const MAX_RECOMMENDED_MEMORY_BUDGET_MB = 2048
 /** Pressure eviction stops once RSS is back at or below this fraction of the budget. */
@@ -129,6 +131,10 @@ function settings() {
     oscillationPinMs: envPositiveNumber(["CHIMERA_INSTANCE_OSCILLATION_PIN_MS"], DEFAULT_OSCILLATION_PIN_MS),
     presenceTtlMs: envPositiveNumber(["CHIMERA_INSTANCE_PRESENCE_TTL_MS"], DEFAULT_PRESENCE_TTL_MS),
     memoryBudgetMb: envPositiveNumber(["CHIMERA_INSTANCE_MEMORY_BUDGET_MB"], configDefaults.memoryBudgetMb ?? DEFAULT_MEMORY_BUDGET_MB),
+    perInstanceFloorMb: envPositiveNumber(
+      ["CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB"],
+      DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB,
+    ),
     // Retired knob (W1): default 0 = no count cap. An explicit positive value keeps the legacy
     // overflow-eviction semantics as an opt-in safety valve.
     maxActiveInstances: Math.max(
@@ -163,6 +169,8 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const scope = yield* Scope.Scope
     const cache = new Map<string, Entry>()
     const options = settings()
+    // Last effective budget the per-instance floor forced above the configured value; used to log the raise once per change.
+    let floorRaisedBudgetMb: number | undefined
     const lastDisposedAt = new Map<string, number>()
     const pinnedUntil = new Map<string, number>()
     let pinReconciler: PinReconciler | undefined
@@ -317,6 +325,11 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         .filter((item) => isEvictable(item, now))
         .toSorted((a, b) => a.entry.lastUsedAt - b.entry.lastUsedAt)
 
+    // Exact complement of the pressure candidate set (`isEvictable`): live consumers, pins,
+    // unexpired boot grace, and in-flight disposals all keep an instance resident right now;
+    // the budget must stay above their estimated floor or it is unreachable by design.
+    const nonEvictableInstances = (now: number) => readyEntries().filter((item) => !isEvictable(item, now)).length
+
     // Pin-leak backstop (W1 design point 4): reconcile store-side pin counters against the
     // session-side authority (busy runners + session status storage) and correct dangling
     // pins with a warning, so a leaked pin cannot make an instance permanently unevictable.
@@ -370,7 +383,25 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     // default 60s cadence). Eviction itself still runs on every sweep; only WARN is throttled.
     const sweepMemoryPressure = Effect.fnUntraced(function* () {
       if (options.memoryBudgetMb <= 0) return
-      const budgetBytes = options.memoryBudgetMb * 1024 * 1024
+      const now = Date.now()
+      const nonEvictable = nonEvictableInstances(now)
+      const effectiveBudgetMb = Math.max(options.memoryBudgetMb, nonEvictable * options.perInstanceFloorMb)
+      if (effectiveBudgetMb > options.memoryBudgetMb) {
+        if (floorRaisedBudgetMb !== effectiveBudgetMb) {
+          floorRaisedBudgetMb = effectiveBudgetMb
+          yield* Effect.logInfo("instance memory budget raised by non-evictable instance floor").pipe(
+            Effect.annotateLogs({
+              configuredBudgetMB: options.memoryBudgetMb,
+              effectiveBudgetMB: effectiveBudgetMb,
+              nonEvictableInstances: nonEvictable,
+              perInstanceFloorMB: options.perInstanceFloorMb,
+            }),
+          )
+        }
+      } else if (floorRaisedBudgetMb !== undefined) {
+        floorRaisedBudgetMb = undefined
+      }
+      const budgetBytes = effectiveBudgetMb * 1024 * 1024
       const initialRss = memoryRssBytes()
       if (initialRss <= budgetBytes) {
         memoryPressureMisses = 0
@@ -380,8 +411,10 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       const watermarkBytes = Math.floor(budgetBytes * MEMORY_PRESSURE_WATERMARK)
       const toMB = (bytes: number) => Math.round(bytes / 1024 / 1024)
       const priorMisses = memoryPressureMisses
+      const candidates = collectPressureCandidates(now)
+      const emptyCandidates = candidates.length === 0
       let evicted = 0
-      for (const item of collectPressureCandidates(Date.now())) {
+      for (const item of candidates) {
         if (memoryRssBytes() <= watermarkBytes) break
         if (yield* disposeEntry(item.directory, item.entry, "memory-pressure")) evicted++
       }
@@ -396,13 +429,16 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       if (memoryPressureSweeps >= (backingOff ? 2 ** Math.min(priorMisses - 2, 8) : 1)) {
         memoryPressureSweeps = 0
         yield* Effect.logWarning(
-          backingOff
-            ? "instance memory budget exceeded; evicting coldest consumer-free instances; eviction not converging; resident memory is not held by evictable instances"
-            : "instance memory budget exceeded; evicting coldest consumer-free instances",
+          emptyCandidates && !converged
+            ? "instance memory budget exceeded; no evictable consumer-free instances (all loaded instances are pinned, active, within boot grace, or disposing)"
+            : !converged && !relieved
+              ? "instance memory budget exceeded; evicting coldest consumer-free instances; eviction not converging; resident memory is not held by evictable instances"
+              : "instance memory budget exceeded; evicting coldest consumer-free instances",
         ).pipe(
           Effect.annotateLogs({
             rssMB: toMB(finalRss),
-            budgetMB: options.memoryBudgetMb,
+            budgetMB: effectiveBudgetMb,
+            configuredBudgetMB: options.memoryBudgetMb,
             watermarkMB: toMB(watermarkBytes),
             evicted,
             consecutiveMisses: misses,
@@ -420,7 +456,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           Effect.annotateLogs({
             evicted,
             rssMB: toMB(finalRss),
-            budgetMB: options.memoryBudgetMb,
+            budgetMB: effectiveBudgetMb,
           }),
         )
     })

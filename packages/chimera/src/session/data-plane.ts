@@ -255,20 +255,54 @@ type HistoryEntry = {
   driver: HistoryDriver
   handle?: number
   rebuilding?: Promise<number>
+  lastUsed: number
+  active: number
 }
 
 const histories = new Map<string, HistoryEntry>()
 const blockedHistories = new Set<string>()
 const blockedWriters = new Set<string>()
+// Monotonic last-use stamp; a sequence avoids same-millisecond ties in LRU
+// ordering.
+let historyUseSeq = 0
 
 function historyKey(dbPath: string, sessionID: string) {
   return `${dbPath}\0${sessionID}`
+}
+
+function historyCap() {
+  const parsed = Number.parseInt(process.env.CHIMERA_SESSION_HISTORY_CAP ?? "", 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 64
 }
 
 function dropHistory(key: string) {
   const entry = histories.get(key)
   histories.delete(key)
   if (entry?.handle !== undefined) entry.driver.historyDrop(entry.handle)
+}
+
+// LRU cap for the process-wide replica map. Entries with an in-flight rebuild
+// or a native call still holding the handle are never evicted; keepKey is the
+// entry the caller just created.
+function evictHistories(keepKey: string) {
+  const cap = historyCap()
+  if (histories.size <= cap) return
+  const candidates = [...histories.entries()]
+    .filter(([key, entry]) => key !== keepKey && entry.active === 0 && entry.rebuilding === undefined)
+    .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+  for (const [key] of candidates) {
+    if (histories.size <= cap) return
+    dropHistory(key)
+  }
+}
+
+function useHistory<T>(entry: HistoryEntry, run: () => T): T {
+  entry.active += 1
+  try {
+    return run()
+  } finally {
+    entry.active -= 1
+  }
 }
 
 async function historyHandle(dbPath: string, sessionID: string) {
@@ -278,22 +312,31 @@ async function historyHandle(dbPath: string, sessionID: string) {
   if (!driver) return
   let entry = histories.get(key)
   if (!entry) {
-    entry = { driver }
+    entry = { driver, lastUsed: ++historyUseSeq, active: 0 }
     histories.set(key, entry)
+    evictHistories(key)
   }
+  entry.lastUsed = ++historyUseSeq
   if (entry.handle !== undefined) return entry.handle
-  entry.rebuilding ??= driver.historyRebuild(sessionID, dbPath).then((handle) => {
-    if (histories.get(key) !== entry) {
-      driver.historyDrop(handle)
-      throw new Error("history invalidated during rebuild")
-    }
-    entry.handle = handle
-    return handle
-  })
+  if (entry.rebuilding === undefined) {
+    const created = entry
+    created.rebuilding = driver.historyRebuild(sessionID, dbPath).then((handle) => {
+      if (histories.get(key) !== created) {
+        driver.historyDrop(handle)
+        throw new Error("history invalidated during rebuild")
+      }
+      created.handle = handle
+      created.rebuilding = undefined
+      return handle
+    })
+  }
+  const rebuilding = entry.rebuilding
   try {
-    return await entry.rebuilding
+    return await rebuilding
   } catch {
-    if (histories.get(key) === entry) dropHistory(key)
+    // Drop only when this entry still carries the failed rebuild: a stale
+    // awaiter must not cascade away a newer rebuild on the same entry.
+    if (histories.get(key) === entry && entry.rebuilding === rebuilding) dropHistory(key)
     return
   }
 }
@@ -321,8 +364,10 @@ export async function recordNativeMessage(
   const entry = currentHistory(key, handle)
   if (!entry) return false
   try {
-    entry.driver.historyUpsertMessage(handle, input)
-    return checkHistory(key, entry.driver, handle, expectedHistoryHash)
+    return useHistory(entry, () => {
+      entry.driver.historyUpsertMessage(handle, input)
+      return checkHistory(key, entry.driver, handle, expectedHistoryHash)
+    })
   } catch {
     dropHistory(key)
     return false
@@ -341,8 +386,10 @@ export async function recordNativePart(
   const entry = currentHistory(key, handle)
   if (!entry) return false
   try {
-    entry.driver.historyUpsertPart(handle, input)
-    return checkHistory(key, entry.driver, handle, expectedHistoryHash)
+    return useHistory(entry, () => {
+      entry.driver.historyUpsertPart(handle, input)
+      return checkHistory(key, entry.driver, handle, expectedHistoryHash)
+    })
   } catch {
     dropHistory(key)
     return false
@@ -361,8 +408,10 @@ export async function recordNativeRemoveMessage(
   const entry = currentHistory(key, handle)
   if (!entry) return false
   try {
-    entry.driver.historyRemoveMessage(handle, messageID)
-    return checkHistory(key, entry.driver, handle, expected)
+    return useHistory(entry, () => {
+      entry.driver.historyRemoveMessage(handle, messageID)
+      return checkHistory(key, entry.driver, handle, expected)
+    })
   } catch {
     dropHistory(key)
     return false
@@ -376,8 +425,10 @@ export async function recordNativeRemovePart(dbPath: string, sessionID: string, 
   const entry = currentHistory(key, handle)
   if (!entry) return false
   try {
-    entry.driver.historyRemovePart(handle, partID)
-    return checkHistory(key, entry.driver, handle, expected)
+    return useHistory(entry, () => {
+      entry.driver.historyRemovePart(handle, partID)
+      return checkHistory(key, entry.driver, handle, expected)
+    })
   } catch {
     dropHistory(key)
     return false
@@ -394,7 +445,7 @@ export async function readNativeHistory(dbPath: string, sessionID: string, expec
     return
   }
   try {
-    return entry.driver.historyView(handle, expectedHistoryHash)
+    return useHistory(entry, () => entry.driver.historyView(handle, expectedHistoryHash))
   } catch {
     dropHistory(key)
     return
@@ -416,7 +467,7 @@ export async function readNativeCompaction(
     return
   }
   try {
-    return entry.driver.historyCompactionView(handle, mode, expectedHistoryHash)
+    return useHistory(entry, () => entry.driver.historyCompactionView(handle, mode, expectedHistoryHash))
   } catch {
     dropHistory(key)
     return

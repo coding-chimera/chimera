@@ -1,0 +1,9 @@
+{
+ "id": "wildcard-space-star",
+ "kind": "wildcardMatch",
+ "input": {
+  "str": "ls",
+  "pattern": "ls *"
+ },
+ "golden": true
+}

@@ -1,0 +1,15 @@
+{
+ "id": "basket-custom-max",
+ "kind": "resolveTokenBasket",
+ "input": {
+  "workload": "custom",
+  "tier": "max"
+ },
+ "golden": {
+  "input": 80000,
+  "output": 12000,
+  "cacheRead": 16000,
+  "cacheWrite": 8000,
+  "reasoning": 32000
+ }
+}

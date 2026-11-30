@@ -1,0 +1,14 @@
+{
+ "id": "pc-missing-pricing",
+ "kind": "projectCost",
+ "input": {
+  "disposition": "metered",
+  "workload": "scout",
+  "tier": "max"
+ },
+ "golden": {
+  "status": "unknown",
+  "source": "metered",
+  "reason": "provider pricing is missing"
+ }
+}

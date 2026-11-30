@@ -1,0 +1,59 @@
+{
+ "id": "rs-exclude-provider",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "qwen3.8-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "qwen3.8-flash",
+    "model": "test-relay/qwen3.8-flash",
+    "name": "qwen3.8-flash",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "S",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "deepseek-v4-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test-relay",
+    "modelID": "deepseek-v4-flash",
+    "model": "test-relay/deepseek-v4-flash",
+    "name": "deepseek-v4-flash",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "M",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   },
+   "excludeModels": [
+    "test-relay"
+   ]
+  },
+  "regimes": {
+   "test-relay": "metered"
+  }
+ },
+ "golden": []
+}

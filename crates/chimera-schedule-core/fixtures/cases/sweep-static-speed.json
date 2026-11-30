@@ -1,0 +1,457 @@
+{
+ "id": "sweep-static-speed",
+ "kind": "staticSpeedNormSweep",
+ "input": {},
+ "golden": [
+  {
+   "identity": "kimi-k3",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "kimi-k3",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "kimi-k3",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "kimi-k3",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "kimi-k3",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "qwen3.8-max",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "qwen3.8-max",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "qwen3.8-max",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "qwen3.8-max",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "qwen3.8-max",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "sizeClass": "M",
+   "norm": 0.85
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "sizeClass": "L",
+   "norm": 0.6
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "sizeClass": "XL",
+   "norm": 0.35
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-fast",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "mystery-fast",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-fast",
+   "sizeClass": "M",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-fast",
+   "sizeClass": "L",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-fast",
+   "sizeClass": "XL",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-flash",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "mystery-flash",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-flash",
+   "sizeClass": "M",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-flash",
+   "sizeClass": "L",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-flash",
+   "sizeClass": "XL",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-pro",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-pro",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-pro",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-pro",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-pro",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-sol",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-sol",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-sol",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-sol",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-sol",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-terra",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-terra",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-terra",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-terra",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-terra",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-opus",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-opus",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-opus",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-opus",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-opus",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-fable",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-fable",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-fable",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-fable",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-fable",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-ultra",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-ultra",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-ultra",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-ultra",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-ultra",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-k3",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-k3",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-k3",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-k3",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-k3",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-max",
+   "sizeClass": null,
+   "norm": 0.3
+  },
+  {
+   "identity": "mystery-max",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-max",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-max",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-max",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-lite",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "mystery-lite",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-lite",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-lite",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-lite",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-spark",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "mystery-spark",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-spark",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-spark",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-spark",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "mystery-k2.7",
+   "sizeClass": null,
+   "norm": 1
+  },
+  {
+   "identity": "mystery-k2.7",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "mystery-k2.7",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "mystery-k2.7",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "mystery-k2.7",
+   "sizeClass": "XL",
+   "norm": 0.15
+  },
+  {
+   "identity": "plain-model",
+   "sizeClass": null,
+   "norm": 0.6
+  },
+  {
+   "identity": "plain-model",
+   "sizeClass": "S",
+   "norm": 0.85
+  },
+  {
+   "identity": "plain-model",
+   "sizeClass": "M",
+   "norm": 0.6
+  },
+  {
+   "identity": "plain-model",
+   "sizeClass": "L",
+   "norm": 0.35
+  },
+  {
+   "identity": "plain-model",
+   "sizeClass": "XL",
+   "norm": 0.15
+  }
+ ]
+}

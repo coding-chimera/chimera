@@ -1,0 +1,66 @@
+{
+ "id": "routes-suppressed-hidden",
+ "kind": "catalogRoutes",
+ "input": {
+  "snapshot": {
+   "routes": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-b",
+     "modelID": "deployment",
+     "model": "test-b/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-relay",
+     "modelID": "deployment",
+     "model": "test-relay/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": false
+    },
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "providerID": "test-a",
+     "modelID": "deployment",
+     "model": "test-a/deployment",
+     "name": "Test Model",
+     "variants": [],
+     "source": "config",
+     "dormant": false,
+     "preferred": false,
+     "suppressed": true
+    }
+   ],
+   "identities": [
+    {
+     "identity": "shared-routing-identity",
+     "identityConfidence": "explicit",
+     "routeCount": 2,
+     "providerIDs": [
+      "test-b",
+      "test-relay"
+     ],
+     "variants": []
+    }
+   ]
+  },
+  "query": {
+   "modelIdentity": "shared-routing-identity",
+   "provider": "test-a"
+  }
+ },
+ "golden": []
+}

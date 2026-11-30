@@ -1,0 +1,39 @@
+{
+ "id": "re-mismatch-max-capped",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "gpt-5.6-sol",
+   "identityConfidence": "explicit",
+   "providerID": "test",
+   "modelID": "gpt-5.6-sol",
+   "model": "test/gpt-5.6-sol",
+   "name": "gpt-5.6-sol",
+   "variants": [
+    "max"
+   ],
+   "sizeClass": "XL",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.1,
+   "effortCap": "low",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  }
+ },
+ "golden": {
+  "quality": 0.45,
+  "qualitySource": "heuristic",
+  "effortMismatch": true
+ }
+}

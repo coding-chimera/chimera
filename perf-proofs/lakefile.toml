@@ -1,0 +1,7 @@
+name = "perf-proofs"
+version = "0.1.0"
+defaultTargets = ["PerfProofs"]
+
+[[lean_lib]]
+name = "PerfProofs"
+roots = ["Common", "Eviction", "Recompute", "Revert", "Solution"]

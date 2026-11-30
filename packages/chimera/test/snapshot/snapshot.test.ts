@@ -976,6 +976,42 @@ test("restore function", async () => {
   })
 })
 
+test("restore only rewrites drifted tracked paths", async () => {
+  await using tmp = await bootstrap()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Filesystem.write(`${tmp.path}/keep.txt`, "keep content")
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(before).toBeTruthy()
+
+      const keepMtime = (await fs.stat(`${tmp.path}/keep.txt`)).mtimeMs
+
+      // Drift: modify one tracked file, delete another, add a new tracked
+      // file, and leave an unrelated untracked file in place.
+      await Filesystem.write(`${tmp.path}/b.txt`, "modified")
+      await $`rm ${tmp.path}/a.txt`.quiet()
+      await Filesystem.write(`${tmp.path}/added.txt`, "added content")
+      await $`git add added.txt`.cwd(tmp.path).quiet()
+      await Filesystem.write(`${tmp.path}/untracked.txt`, "untracked content")
+
+      await run(tmp.path, (snapshot) => snapshot.restore(before!))
+
+      // Modified and deleted tracked files match the snapshot again.
+      expect(await fs.readFile(`${tmp.path}/b.txt`, "utf-8")).toBe(tmp.extra.bContent)
+      expect(await fs.readFile(`${tmp.path}/a.txt`, "utf-8")).toBe(tmp.extra.aContent)
+
+      // The untouched tracked file keeps both its content and its mtime.
+      expect(await fs.readFile(`${tmp.path}/keep.txt`, "utf-8")).toBe("keep content")
+      expect((await fs.stat(`${tmp.path}/keep.txt`)).mtimeMs).toBe(keepMtime)
+
+      // Paths absent from the snapshot index are never touched.
+      expect(await fs.readFile(`${tmp.path}/added.txt`, "utf-8")).toBe("added content")
+      expect(await fs.readFile(`${tmp.path}/untracked.txt`, "utf-8")).toBe("untracked content")
+    },
+  })
+})
+
 test("revert should not delete files that existed but were deleted in snapshot", async () => {
   await using tmp = await bootstrap()
   await WithInstance.provide({

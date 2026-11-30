@@ -1,0 +1,8 @@
+{
+ "id": "rational-05",
+ "kind": "rationalCapability",
+ "input": {
+  "score": 0.5
+ },
+ "golden": 0.8
+}

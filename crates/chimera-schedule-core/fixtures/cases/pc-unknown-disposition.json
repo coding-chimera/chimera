@@ -1,0 +1,12 @@
+{
+ "id": "pc-unknown-disposition",
+ "kind": "projectCost",
+ "input": {
+  "disposition": "unknown"
+ },
+ "golden": {
+  "status": "unknown",
+  "source": "disposition",
+  "reason": "billing disposition is unknown"
+ }
+}

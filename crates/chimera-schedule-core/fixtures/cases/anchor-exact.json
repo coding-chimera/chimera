@@ -1,0 +1,14 @@
+{
+ "id": "anchor-exact",
+ "kind": "capabilityAnchor",
+ "input": {
+  "identity": "qwen3.8-max-0902"
+ },
+ "golden": {
+  "identity": "qwen3.8-max-0902",
+  "score": 0.693,
+  "anchorTier": "max",
+  "source": "deepswe",
+  "uncertainty": 0.05
+ }
+}

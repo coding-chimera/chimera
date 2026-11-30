@@ -1,0 +1,43 @@
+{
+ "id": "re-cap-builder",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "deepseek-v4-pro",
+   "identityConfidence": "explicit",
+   "providerID": "test",
+   "modelID": "deepseek-v4-pro",
+   "model": "test/deepseek-v4-pro",
+   "name": "deepseek-v4-pro",
+   "variants": [
+    "low",
+    "high",
+    "max"
+   ],
+   "sizeClass": "L",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "xhigh",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  }
+ },
+ "golden": {
+  "variant": "high",
+  "tier": "high",
+  "quality": 0.623039417622695,
+  "qualitySource": "curve",
+  "effortMismatch": false
+ }
+}

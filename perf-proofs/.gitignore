@@ -1,0 +1,2 @@
+# Lean build cache / compiled artifacts (lake build output) — never commit.
+.lake/

@@ -1,0 +1,27 @@
+{
+ "id": "permission-last-wins",
+ "kind": "permissionEvaluate",
+ "input": {
+  "permission": "task_model",
+  "pattern": "test-b/x",
+  "rulesets": [
+   [
+    {
+     "permission": "task_model",
+     "pattern": "*",
+     "action": "allow"
+    },
+    {
+     "permission": "task_model",
+     "pattern": "test-b/*",
+     "action": "deny"
+    }
+   ]
+  ]
+ },
+ "golden": {
+  "permission": "task_model",
+  "pattern": "test-b/*",
+  "action": "deny"
+ }
+}

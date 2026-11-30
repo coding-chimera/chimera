@@ -1,0 +1,35 @@
+{
+ "id": "anchors-configured",
+ "kind": "configuredAnchors",
+ "input": {
+  "anchors": {
+   "brand-new-model": {
+    "score": 0.8
+   },
+   " Bad Tier ": {
+    "score": 0.9,
+    "tier": "bogus"
+   },
+   "with-tier": {
+    "score": 0.6,
+    "tier": "high",
+    "uncertainty": 0.05
+   }
+  }
+ },
+ "golden": [
+  {
+   "identity": "brand-new-model",
+   "score": 0.8,
+   "anchorTier": "max",
+   "source": "config"
+  },
+  {
+   "identity": "with-tier",
+   "score": 0.6,
+   "anchorTier": "high",
+   "source": "config",
+   "uncertainty": 0.05
+  }
+ ]
+}

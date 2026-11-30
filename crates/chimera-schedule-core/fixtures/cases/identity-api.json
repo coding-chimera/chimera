@@ -1,0 +1,14 @@
+{
+ "id": "identity-api",
+ "kind": "identityResolve",
+ "input": {
+  "providerID": "test-a",
+  "modelID": "deployment",
+  "apiID": "API-ID"
+ },
+ "golden": {
+  "key": "[\"identity\",\"api-id\"]",
+  "identity": "api-id",
+  "identityConfidence": "api-exact"
+ }
+}

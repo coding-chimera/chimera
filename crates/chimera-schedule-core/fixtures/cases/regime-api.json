@@ -1,0 +1,8 @@
+{
+ "id": "regime-api",
+ "kind": "detectRegime",
+ "input": {
+  "authType": "api"
+ },
+ "golden": "metered"
+}

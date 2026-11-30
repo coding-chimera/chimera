@@ -1,0 +1,42 @@
+{
+ "id": "re-xl-drops-top-qwen",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "qwen3.8-max",
+   "identityConfidence": "explicit",
+   "providerID": "test-relay",
+   "modelID": "qwen3.8-max",
+   "model": "test-relay/qwen3.8-max",
+   "name": "qwen3.8-max",
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "sizeClass": "XL",
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "open",
+   "description": "",
+   "minQuality": 0.5,
+   "weights": {
+    "quality": 1,
+    "speed": 0,
+    "cost": 0
+   }
+  }
+ },
+ "golden": {
+  "variant": "medium",
+  "tier": "medium",
+  "quality": 0.5312121222347557,
+  "qualitySource": "curve",
+  "effortMismatch": false
+ }
+}

@@ -1,0 +1,8 @@
+{
+ "id": "sz-empty",
+ "kind": "resolveSizeClass",
+ "input": {
+  "identity": "  "
+ },
+ "golden": null
+}

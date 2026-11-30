@@ -1,0 +1,14 @@
+{
+ "id": "anchor-prefix",
+ "kind": "capabilityAnchor",
+ "input": {
+  "identity": "deepseek-v4-flash-0731"
+ },
+ "golden": {
+  "identity": "deepseek-v4-flash",
+  "score": 0.53,
+  "anchorTier": "max",
+  "source": "deepswe",
+  "uncertainty": 0.04
+ }
+}

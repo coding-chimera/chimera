@@ -1,0 +1,9 @@
+{
+ "id": "ss-m-flash-demoted",
+ "kind": "staticSpeedNorm",
+ "input": {
+  "sizeClass": "M",
+  "identity": "deepseek-v4-flash"
+ },
+ "golden": 0.85
+}

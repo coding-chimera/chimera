@@ -1,0 +1,9 @@
+{
+ "id": "wildcard-dot-literal",
+ "kind": "wildcardMatch",
+ "input": {
+  "str": "axb",
+  "pattern": "a.b"
+ },
+ "golden": false
+}

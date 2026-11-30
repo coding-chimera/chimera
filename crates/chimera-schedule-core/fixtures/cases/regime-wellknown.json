@@ -1,0 +1,8 @@
+{
+ "id": "regime-wellknown",
+ "kind": "detectRegime",
+ "input": {
+  "authType": "wellknown"
+ },
+ "golden": "metered"
+}

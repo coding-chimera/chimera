@@ -1,0 +1,9 @@
+{
+ "id": "basket-bogus",
+ "kind": "resolveTokenBasket",
+ "input": {
+  "workload": "scout",
+  "tier": "bogus"
+ },
+ "golden": null
+}

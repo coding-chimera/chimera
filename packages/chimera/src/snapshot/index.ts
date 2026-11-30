@@ -463,26 +463,56 @@ export const layer: Layer.Layer<
         const restore = Effect.fnUntraced(function* (snapshot: string) {
           return yield* locked(
             Effect.gen(function* () {
-              // read-tree + checkout-index rewrite both the index and the worktree.
+              // read-tree rewrites the index; the scoped checkout below only rewrites
+              // the worktree paths that actually drifted from it.
               last = undefined
               log.info("restore", { commit: snapshot })
               const result = yield* git([...core, ...args(["read-tree", snapshot])], { cwd: state.worktree })
-              if (result.code === 0) {
-                const checkout = yield* git([...core, ...args(["checkout-index", "-a", "-f"])], {
-                  cwd: state.worktree,
-                })
-                if (checkout.code === 0) return
+              if (result.code !== 0) {
                 log.error("failed to restore snapshot", {
                   snapshot,
-                  exitCode: checkout.code,
-                  stderr: checkout.stderr,
+                  exitCode: result.code,
+                  stderr: result.stderr,
                 })
                 return
               }
+              // After read-tree the index holds the snapshot tree. Diffing the
+              // worktree against it lists only the paths that drifted — modified
+              // or deleted tracked files. Unchanged files keep their mtime and
+              // untracked files are absent from the index, so neither is touched.
+              const drift = yield* git([...quote, ...args(["diff", "--name-only", "--no-ext-diff", "--no-renames", "-z"])], {
+                cwd: state.worktree,
+              })
+              if (drift.code !== 0) {
+                log.error("failed to list restore paths", {
+                  snapshot,
+                  exitCode: drift.code,
+                  stderr: drift.stderr,
+                })
+                // read-tree already moved the index to the snapshot tree; bailing out here
+                // leaves index=snapshot with the worktree unrestored. The next track()
+                // re-stages the worktree and clears this intermediate state.
+                log.warn("restore incomplete: index holds the snapshot but the worktree was not restored; next track() re-stages the worktree", {
+                  snapshot,
+                })
+                return
+              }
+              const files = drift.text.split("\0").filter(Boolean)
+              if (!files.length) return
+              const checkout = yield* git([...core, ...args(["checkout-index", "-f", "-z", "--stdin"])], {
+                cwd: state.worktree,
+                stdin: feed(files),
+              })
+              if (checkout.code === 0) return
               log.error("failed to restore snapshot", {
                 snapshot,
-                exitCode: result.code,
-                stderr: result.stderr,
+                exitCode: checkout.code,
+                stderr: checkout.stderr,
+              })
+              // Same intermediate state as the drift-listing failure above, possibly with
+              // only some paths checked out; the next track() re-stages the worktree.
+              log.warn("restore incomplete: index holds the snapshot but the worktree was not fully restored; next track() re-stages the worktree", {
+                snapshot,
               })
             }),
           )

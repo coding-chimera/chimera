@@ -1,0 +1,24 @@
+{
+ "id": "blend-pooled",
+ "kind": "blendedSpeedNorm",
+ "input": {
+  "evidence": {
+   "samples": 3,
+   "trustworthy": true,
+   "decodeTokPerSec": {
+    "low": 100,
+    "max": 50
+   },
+   "decodeSamples": {
+    "low": 1,
+    "max": 3
+   }
+  },
+  "staticNorm": 0.6,
+  "tier": "high"
+ },
+ "golden": {
+  "norm": 0.646029724929566,
+  "source": "blended"
+ }
+}

@@ -1,0 +1,58 @@
+[package]
+name = "chimera-schedule-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Pure-Rust port of the TS subagent scheduling-snapshot functions with dual-arm JSON parity, plus the scheduling.view.v1 N-API production face (sibling crate; see CONTRACT.md)."
+
+[lib]
+# rlib keeps the pure-lib parity harness (tests/parity.rs) intact; cdylib
+# produces the N-API addon (src/napi.rs, scheduling.view.v1). Production
+# wiring lives HERE as a sibling crate — chimera-session-data is never
+# modified (see CONTRACT.md).
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# preserve_order: fixture JSON object iteration order must mirror JS object
+# insertion order (Object.entries / Map.groupBy / Object.fromEntries semantics
+# are load-bearing for archetype ordering and dedupe-first-wins).
+# float_roundtrip: REQUIRED for parity. serde_json's default float parser is
+# not correctly-rounded and mis-parses some shortest-round-trip decimals by
+# 1 ulp (e.g. "0.47250000000000003" -> 0.4725), producing false parity diffs
+# against bit-exact computed values. float_roundtrip parses via a correctly-
+# rounded path so f64 -> JSON -> f64 round-trips exactly (matches JS JSON.parse).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# Direct IndexMap for insertion-order-preserving records (serde_json does not
+# re-export it); serde feature gives Serialize/Deserialize impls. Unifies with
+# serde_json's own indexmap dependency under preserve_order.
+indexmap = { version = "2", features = ["serde"] }
+# Wildcard.match ports the TS regex-construction semantics verbatim; the prior
+# identity patterns (/fast|flash/i etc.) are also regexes.
+regex = "1"
+# N-API face (src/napi.rs). Versions aligned with chimera-session-data/Cargo.toml
+# (read-only reference): napi 3 napi8+async, napi-derive 3, napi-build 2.
+napi = { version = "3", default-features = false, features = ["napi8", "async"] }
+napi-derive = "3"
+# spawn_blocking for the scheduleView AsyncTask (compute + serde off the JS
+# main thread). Minimal feature set: only the blocking pool is needed.
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[dev-dependencies]
+# Test-binary linking without a Node/Bun host: `noop` no-ops the module
+# registration ctors, and `dyn-symbols` (forwarded to napi-sys) replaces the
+# static extern Node-API declarations with stub-initialized function pointers
+# so the rlib test binaries link with no undefined napi symbols. Production
+# `cargo build --release` excludes dev-dependencies and keeps static symbols.
+# (session-data's noop-only dev-dep is insufficient here: napi 3.16.2's noop
+# does not stub the napi-sys externs, and this crate HAS rlib parity tests.)
+napi = { version = "3", default-features = false, features = ["napi8", "noop", "dyn-symbols"] }
+
+# No [profile.release] overrides: no LTO keeps single-crate release link RSS
+# low (env.md memory discipline). Release single-crate builds of this small
+# pure-function crate are allowed under CARGO_BUILD_JOBS=1 + RSS monitoring
+# (build script: packages/chimera/script/build-schedule-core.sh).

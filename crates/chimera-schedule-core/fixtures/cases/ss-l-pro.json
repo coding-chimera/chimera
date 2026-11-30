@@ -1,0 +1,9 @@
+{
+ "id": "ss-l-pro",
+ "kind": "staticSpeedNorm",
+ "input": {
+  "sizeClass": "L",
+  "identity": "deepseek-v4-pro"
+ },
+ "golden": 0.35
+}

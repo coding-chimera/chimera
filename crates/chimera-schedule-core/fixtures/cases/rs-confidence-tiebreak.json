@@ -1,0 +1,90 @@
+{
+ "id": "rs-confidence-tiebreak",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "alpha",
+    "identityConfidence": "provider-scoped",
+    "providerID": "test-a",
+    "modelID": "alpha",
+    "model": "test-a/alpha",
+    "name": "alpha",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "beta",
+    "identityConfidence": "explicit",
+    "providerID": "test-z",
+    "modelID": "beta",
+    "model": "test-z/beta",
+    "name": "beta",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  },
+  "regimes": {
+   "test-a/alpha": "metered",
+   "test-z/beta": "metered"
+  }
+ },
+ "golden": [
+  {
+   "archetype": "scout",
+   "route": "test-z/beta",
+   "identity": "beta",
+   "regime": "metered",
+   "score": 0.5,
+   "quality": {
+    "value": 0.45,
+    "source": "heuristic"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  },
+  {
+   "archetype": "scout",
+   "route": "test-a/alpha",
+   "identity": "alpha",
+   "regime": "metered",
+   "score": 0.5,
+   "quality": {
+    "value": 0.45,
+    "source": "heuristic"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "45% heuristic · cost unknown · 0.6 static · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  }
+ ]
+}

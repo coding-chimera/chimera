@@ -1,0 +1,35 @@
+{
+ "id": "pc-over-200k",
+ "kind": "projectCost",
+ "input": {
+  "pricing": {
+   "input": 1,
+   "output": 2,
+   "cache": {
+    "read": 0.5,
+    "write": 1
+   },
+   "experimentalOver200K": {
+    "input": 2,
+    "output": 4,
+    "cache": {
+     "read": 1,
+     "write": 2
+    }
+   }
+  },
+  "disposition": "metered",
+  "basket": {
+   "input": 250000,
+   "output": 8000,
+   "reasoning": 32000,
+   "cacheRead": 0,
+   "cacheWrite": 0
+  }
+ },
+ "golden": {
+  "status": "known",
+  "usd": 0.66,
+  "source": "provider-pricing-over-200k"
+ }
+}

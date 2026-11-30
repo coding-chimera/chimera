@@ -1,0 +1,11 @@
+{
+ "id": "quota-strained",
+ "kind": "quotaGate",
+ "input": {
+  "remainingPercent": 20
+ },
+ "golden": {
+  "state": "strained",
+  "remainingPercent": 20
+ }
+}

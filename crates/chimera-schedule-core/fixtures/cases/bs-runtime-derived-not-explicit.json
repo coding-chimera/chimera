@@ -1,0 +1,93 @@
+{
+ "id": "bs-runtime-derived-not-explicit",
+ "kind": "buildSnapshot",
+ "input": {
+  "providers": {
+   "test-a": {
+    "id": "test-a",
+    "name": "Test Provider",
+    "source": "config",
+    "env": [],
+    "options": {},
+    "models": {
+     "gpt-5.2": {
+      "id": "gpt-5.2",
+      "providerID": "test-a",
+      "name": "Test Model",
+      "capabilities": {
+       "input": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "output": {
+        "text": true,
+        "image": false,
+        "audio": false,
+        "video": false,
+        "pdf": false
+       },
+       "toolcall": true,
+       "attachment": false,
+       "reasoning": false,
+       "temperature": true,
+       "interleaved": false
+      },
+      "api": {
+       "id": "gpt-5.2",
+       "url": "https://example.com",
+       "npm": "@ai-sdk/openai"
+      },
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cache": {
+        "read": 0,
+        "write": 0
+       }
+      },
+      "limit": {
+       "context": 200000,
+       "output": 10000
+      },
+      "status": "active",
+      "options": {},
+      "headers": {},
+      "release_date": "2025-01-01",
+      "capability_model_id": "gpt-5.6-derived"
+     }
+    }
+   }
+  }
+ },
+ "golden": {
+  "routes": [
+   {
+    "identity": "gpt-5.2",
+    "identityConfidence": "api-exact",
+    "providerID": "test-a",
+    "modelID": "gpt-5.2",
+    "model": "test-a/gpt-5.2",
+    "name": "Test Model",
+    "variants": [],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "identities": [
+   {
+    "identity": "gpt-5.2",
+    "identityConfidence": "api-exact",
+    "routeCount": 1,
+    "providerIDs": [
+     "test-a"
+    ],
+    "variants": []
+   }
+  ]
+ }
+}

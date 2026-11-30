@@ -1,0 +1,90 @@
+{
+ "id": "rs-suppressed-dormant-excluded",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "mystery-suppressed",
+    "identityConfidence": "explicit",
+    "providerID": "test",
+    "modelID": "mystery-suppressed",
+    "model": "test/mystery-suppressed",
+    "name": "mystery-suppressed",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": true
+   },
+   {
+    "identity": "mystery-dormant",
+    "identityConfidence": "explicit",
+    "providerID": "test",
+    "modelID": "mystery-dormant",
+    "model": "test/mystery-dormant",
+    "name": "mystery-dormant",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": true,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "mystery-model",
+    "identityConfidence": "explicit",
+    "providerID": "test",
+    "modelID": "mystery-model",
+    "model": "test/mystery-model",
+    "name": "mystery-model",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "builder",
+   "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "xhigh",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.1,
+    "cost": 0.25,
+    "size": 0.1
+   }
+  },
+  "regimes": {
+   "test": "metered"
+  }
+ },
+ "golden": [
+  {
+   "archetype": "builder",
+   "route": "test/mystery-model",
+   "identity": "mystery-model",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.475,
+   "quality": {
+    "value": 0.4,
+    "source": "heuristic"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing is missing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "40% heuristic · cost unknown · 0.6 static · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  }
+ ]
+}

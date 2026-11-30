@@ -1,0 +1,115 @@
+{
+ "id": "rs-proven-before-unproven",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "mystery-model",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "mystery-model",
+    "model": "test-metered/mystery-model",
+    "name": "mystery-model",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "deepseek-v4-pro",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "deepseek-v4-pro",
+    "model": "test-metered/deepseek-v4-pro",
+    "name": "deepseek-v4-pro",
+    "variants": [
+     "low"
+    ],
+    "sizeClass": "L",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  },
+  "regimes": {
+   "test-metered": "metered"
+  },
+  "pricing": {
+   "test-metered/mystery-model": {
+    "input": 0.01,
+    "output": 0.02,
+    "cache": {
+     "read": 0.005,
+     "write": 0.01
+    }
+   },
+   "test-metered/deepseek-v4-pro": {
+    "input": 1,
+    "output": 2,
+    "cache": {
+     "read": 0.5,
+     "write": 1
+    }
+   }
+  }
+ },
+ "golden": [
+  {
+   "archetype": "scout",
+   "route": "test-metered/deepseek-v4-pro",
+   "identity": "deepseek-v4-pro",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.14950000000000002,
+   "quality": {
+    "value": 0.47250000000000003,
+    "source": "curve"
+   },
+   "unitCostUsd": 0.058,
+   "unitCostSource": "provider-pricing",
+   "speedNorm": 0.35,
+   "speedSource": "heuristic",
+   "sizeClass": "L",
+   "rationale": "47% curve · $0.06/task provider-pricing · 0.35 static (L) · size L",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  },
+  {
+   "archetype": "scout",
+   "route": "test-metered/mystery-model",
+   "identity": "mystery-model",
+   "variant": "low",
+   "regime": "metered",
+   "score": 0.825,
+   "quality": {
+    "value": 0.4,
+    "source": "heuristic"
+   },
+   "unitCostUsd": 0.00058,
+   "unitCostSource": "provider-pricing",
+   "speedNorm": 0.6,
+   "speedSource": "heuristic",
+   "rationale": "40% heuristic · $0.00/task provider-pricing · 0.6 static · unproven",
+   "overflow": false,
+   "unproven": true,
+   "effortMismatch": false
+  }
+ ]
+}

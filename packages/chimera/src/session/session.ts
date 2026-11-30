@@ -774,6 +774,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       const sync = yield* SyncEvent.Service
       const config = yield* Config.Service
       const background = Option.getOrUndefined(yield* Effect.serviceOption(BackgroundJob.Service))
+      // Construction-time capture (the BackgroundJob pattern): a runtime
+      // serviceOption read here would be None whenever Session methods run
+      // through a runtime whose output lacks SessionStatus (e.g. the
+      // compaction/summary/revert makeRuntime paths, which only provide
+      // Session.defaultLayer into their own construction). defaultLayer
+      // self-provides SessionStatus so production always captures Some.
+      const status = Option.getOrUndefined(yield* Effect.serviceOption(SessionStatus.Service))
 
       const createNext = Effect.fn("Session.createNext")(function* (input: {
         id?: SessionID
@@ -826,7 +833,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         }
         log.info("created", result)
 
-        const state = writer(result.id)
+        const state = yield* acquireWriter(result.id)
         const created = state
           ? yield* Effect.promise(() => {
               const info = { sessionID: result.id, info: result }
@@ -948,7 +955,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }
 
           deleteSessionMemory({ sessionID })
-          const state = writer(sessionID)
+          const state = yield* acquireWriter(sessionID)
           if (state) {
             const data = { sessionID, info: session }
             const eventId = EventID.ascending()
@@ -1002,7 +1009,6 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         // Both are process-local: a session active in another process cannot be
         // observed here, so pruning keeps the same single-writer assumption as
         // the rest of the session store.
-        const status = Option.getOrUndefined(yield* Effect.serviceOption(SessionStatus.Service))
         const active = new Set<SessionID>()
         if (status) {
           for (const [id, info] of yield* status.list()) {
@@ -1120,29 +1126,97 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         sessionID: string
         driver: SessionDataPlane.WriterDriver
         handle: number
+        lastUsed: number
       }
 
       const writers = new Map<string, WriterState | null>()
       const writerLocks = new Map<string, Semaphore.Semaphore>()
+      // Keys with a write currently executing under the writer lock. Eviction
+      // never drops these even when the session reports idle: the native
+      // handle is in use until the lock releases.
+      const activeWriterKeys = new Set<string>()
+      // Monotonic last-use stamp; a sequence avoids same-millisecond ties in
+      // LRU ordering.
+      let writerUseSeq = 0
 
       function withWriterLock<A, E, R>(sessionID: SessionID, effect: Effect.Effect<A, E, R>) {
         const key = `${Database.Path}\0${sessionID}`
         const existing = writerLocks.get(key)
-        if (existing) return existing.withPermits(1)(effect)
-        const lock = Semaphore.makeUnsafe(1)
-        writerLocks.set(key, lock)
-        return lock.withPermits(1)(effect)
+        const lock = existing ?? Semaphore.makeUnsafe(1)
+        if (!existing) writerLocks.set(key, lock)
+        return lock.withPermits(1)(
+          Effect.suspend(() => {
+            activeWriterKeys.add(key)
+            return effect
+          }).pipe(Effect.ensuring(Effect.sync(() => activeWriterKeys.delete(key)))),
+        )
       }
 
       function dropWriter(state: WriterState) {
+        // Stale-state guard: a late failure from an already evicted or replaced
+        // writer must not poison the current entry with the null sentinel.
+        if (writers.get(state.key) !== state) return
         writers.set(state.key, null)
         state.driver.writerDrop(state.handle)
         SessionDataPlane.disableNativeHistory(state.dbPath, state.sessionID)
       }
 
+      // LRU eviction drops the native handle without poisoning the session:
+      // the null sentinel dropWriter leaves behind would permanently disable
+      // this session's native writer, so eviction removes the entry instead and
+      // the next write rebuilds it through writerNew.
+      function evictWriter(state: WriterState) {
+        writers.delete(state.key)
+        state.driver.writerDrop(state.handle)
+      }
+
       function releaseWriter(sessionID: SessionID) {
         const state = writers.get(`${Database.Path}\0${sessionID}`)
         if (state) dropWriter(state)
+      }
+
+      function writerCap() {
+        const parsed = Number.parseInt(process.env.CHIMERA_SESSION_WRITER_CAP ?? "", 10)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 32
+      }
+
+      function liveWriters() {
+        return [...writers.values()].filter((state): state is WriterState => state !== null)
+      }
+
+      // Idle-aware cap: only evicts writers whose session reports idle and
+      // whose lock is free, oldest last-use first. A session mid-turn keeps its
+      // writer even when the map is over cap; the next acquire retries.
+      const enforceWriterCap = Effect.fnUntraced(function* (currentKey: string) {
+        const cap = writerCap()
+        const live = liveWriters()
+        if (live.length <= cap) return
+        const candidates = live
+          .filter((state) => state.key !== currentKey && !activeWriterKeys.has(state.key))
+          .sort((a, b) => a.lastUsed - b.lastUsed)
+        for (const state of candidates) {
+          if (liveWriters().length <= cap) return
+          if (status) {
+            const current = yield* status.get(SessionID.make(state.sessionID))
+            if (current.type !== "idle") continue
+          }
+          // Synchronous recheck after the status await: another fiber may have
+          // started a write on this key, or dropped/rebuilt the writer, meanwhile.
+          if (activeWriterKeys.has(state.key) || writers.get(state.key) !== state) continue
+          evictWriter(state)
+        }
+      })
+
+      function acquireWriter(sessionID: SessionID) {
+        return Effect.gen(function* () {
+          const key = `${Database.Path}\0${sessionID}`
+          // The cap scan only fires when a writer is newly created; hitting an
+          // existing writer must not evict other sessions' writers.
+          const fresh = writers.get(key) === undefined
+          const state = writer(sessionID)
+          if (state && fresh) yield* enforceWriterCap(key)
+          return state
+        })
       }
 
       function writer(sessionID: SessionID) {
@@ -1155,7 +1229,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           if (existing) dropWriter(existing)
           return
         }
-        if (existing !== undefined) return existing ?? undefined
+        if (existing !== undefined) {
+          if (existing) existing.lastUsed = ++writerUseSeq
+          return existing ?? undefined
+        }
         const driver = SessionDataPlane.getWriterDriver()
         if (!driver) {
           writers.set(key, null)
@@ -1173,6 +1250,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               eventV2: false,
               workspaces: false,
             }),
+            lastUsed: ++writerUseSeq,
           }
           writers.set(key, state)
           return state
@@ -1225,7 +1303,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         withWriterLock(
           msg.sessionID,
           Effect.gen(function* () {
-            const state = writer(msg.sessionID)
+            const state = yield* acquireWriter(msg.sessionID)
             if (state) {
               const { id, sessionID, ...rest } = msg
               const info = { sessionID, info: msg }
@@ -1265,7 +1343,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         withWriterLock(
           part.sessionID,
           Effect.gen(function* () {
-            const state = writer(part.sessionID)
+            const state = yield* acquireWriter(part.sessionID)
             if (state) {
               const cloned = structuredClone(part)
               const { id, sessionID, messageID, ...rest } = cloned
@@ -1417,7 +1495,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         withWriterLock(
           sessionID,
           Effect.gen(function* () {
-            const state = writer(sessionID)
+            const state = yield* acquireWriter(sessionID)
             if (state) {
               const data = { sessionID, info }
               const eventId = EventID.ascending()
@@ -1553,7 +1631,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         withWriterLock(
           input.sessionID,
           Effect.gen(function* () {
-            const state = writer(input.sessionID)
+            const state = yield* acquireWriter(input.sessionID)
             if (state) {
               const info = { sessionID: input.sessionID, messageID: input.messageID }
               const eventId = EventID.ascending()
@@ -1598,7 +1676,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         withWriterLock(
           input.sessionID,
           Effect.gen(function* () {
-            const state = writer(input.sessionID)
+            const state = yield* acquireWriter(input.sessionID)
             if (state) {
               const info = { sessionID: input.sessionID, messageID: input.messageID, partID: input.partID }
               const eventId = EventID.ascending()
@@ -1732,6 +1810,11 @@ export const defaultLayer = layer.pipe(
   Layer.provide(Storage.defaultLayer),
   Layer.provide(SyncEvent.defaultLayer),
   Layer.provide(Config.defaultLayer),
+  // provideMerge keeps SessionStatus in this layer's output so runtimes and
+  // tests built from Session.defaultLayer alone reach the same memoized
+  // instance the construction-time capture closes over. SessionStatus only
+  // depends on Bus, so this provide cannot cycle.
+  Layer.provideMerge(SessionStatus.defaultLayer),
 )
 
 // Single-level cleanup: cancel running background jobs directly associated

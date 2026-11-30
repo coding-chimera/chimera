@@ -1,0 +1,9 @@
+{
+ "id": "wildcard-question",
+ "kind": "wildcardMatch",
+ "input": {
+  "str": "abc",
+  "pattern": "a?c"
+ },
+ "golden": true
+}

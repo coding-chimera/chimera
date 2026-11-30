@@ -1,0 +1,9 @@
+{
+ "id": "sz-config-override",
+ "kind": "resolveSizeClass",
+ "input": {
+  "identity": "qwen3.8-max",
+  "configured": "S"
+ },
+ "golden": "S"
+}

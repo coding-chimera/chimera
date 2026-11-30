@@ -1,0 +1,72 @@
+{
+ "id": "rs-all-zero-pricing-unknown",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "deepseek-v4-pro",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "deepseek-v4-pro",
+    "model": "test-metered/deepseek-v4-pro",
+    "name": "deepseek-v4-pro",
+    "variants": [
+     "max"
+    ],
+    "sizeClass": "L",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  },
+  "regimes": {
+   "test-metered": "metered"
+  },
+  "pricing": {
+   "test-metered/deepseek-v4-pro": {
+    "input": 0,
+    "output": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  }
+ },
+ "golden": [
+  {
+   "archetype": "scout",
+   "route": "test-metered/deepseek-v4-pro",
+   "identity": "deepseek-v4-pro",
+   "variant": "max",
+   "regime": "metered",
+   "score": 0.47450000000000003,
+   "quality": {
+    "value": 0.63,
+    "source": "deepswe-anchor"
+   },
+   "unitCostSource": "metered",
+   "unitCostReason": "provider pricing has no positive price evidence",
+   "speedNorm": 0.35,
+   "speedSource": "heuristic",
+   "sizeClass": "L",
+   "rationale": "63% deepswe-anchor · cost unknown · 0.35 static (L) · size L",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  }
+ ]
+}

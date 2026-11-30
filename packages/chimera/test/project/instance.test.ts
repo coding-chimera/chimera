@@ -624,6 +624,8 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
       CHIMERA_INSTANCE_PRESENCE_TTL_MS: "60000",
+      // Disable the per-instance floor so the pressure path still runs for this fixture.
+      CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "0",
     })
     const disposed: string[] = []
     // Always far over the 1MB budget: every sweep runs the pressure path.
@@ -694,10 +696,15 @@ describe("InstanceStore", () => {
       if (!warning) throw new Error("expected a memory-pressure warning")
       // The message array must carry only the string: the structured fields moved into log
       // annotations instead of being a second message element that renders as "[object Object]".
-      expect(warning.message).toEqual(["instance memory budget exceeded; evicting coldest consumer-free instances"])
+      // With no loaded instances the candidate set is empty, which is reported distinctly from
+      // "evicted but RSS did not drop".
+      expect(warning.message).toEqual([
+        "instance memory budget exceeded; no evictable consumer-free instances (all loaded instances are pinned, active, within boot grace, or disposing)",
+      ])
       expect(warning.annotations).toMatchObject({
         rssMB: 512,
         budgetMB: 1,
+        configuredBudgetMB: 1,
         watermarkMB: 1,
         evicted: 0,
         consecutiveMisses: expect.any(Number),
@@ -750,6 +757,165 @@ describe("InstanceStore", () => {
     } finally {
       setInstanceMemoryRssProbe(undefined)
       resetInstanceMemoryPressureBackoff()
+      restore()
+    }
+  })
+
+  test("non-evictable instance floor raises the effective budget above the configured value", async () => {
+    const restore = withInstanceStoreEnv({
+      CHIMERA_INSTANCE_IDLE_TTL_MS: "600000",
+      CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
+      // Long boot grace protects instances during the load->pin window; the pins themselves then raise the floor.
+      CHIMERA_INSTANCE_BOOT_GRACE_MS: "60000",
+      CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
+      CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "300",
+    })
+    // Two pinned instances imply a 600MB floor, above the 512MB RSS probe.
+    setInstanceMemoryRssProbe(() => 512 * 1024 * 1024)
+    resetInstanceMemoryPressureBackoff()
+    const logs: { message: string; annotations: Readonly<Record<string, unknown>> }[] = []
+    const logger = Logger.make<unknown, void>((options) => {
+      const message = Array.isArray(options.message) ? options.message.map(String).join(" ") : String(options.message)
+      logs.push({ message, annotations: options.fiber.getRef(References.CurrentLogAnnotations) })
+    })
+    const disposed: string[] = []
+    const off = registerDisposer(async (directory) => {
+      disposed.push(directory)
+    }, "test-budget-floor-disposer")
+    const dirs: Awaited<ReturnType<typeof tmpdir>>[] = []
+    try {
+      for (let index = 0; index < 2; index++) dirs.push(await tmpdir({ git: true }))
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* InstanceStore.Service
+          const pins: InstanceStore.Lease[] = []
+          for (const dir of dirs) {
+            const ctx = yield* store.load({ directory: dir.path })
+            pins.push(yield* store.pin(ctx))
+          }
+          yield* Effect.sleep("100 millis")
+          for (const pin of pins) yield* pin.release
+        }).pipe(
+          Effect.scoped,
+          // Provide the logger to the layer (periodic sweep fiber) and to the effect (load/release forks).
+          Effect.provide(instanceStoreLayer.pipe(Layer.provide(Logger.layer([logger], { mergeWithExisting: false })))),
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      )
+      const raised = logs.find((entry) =>
+          entry.message.includes("instance memory budget raised by non-evictable instance floor") &&
+          entry.annotations.effectiveBudgetMB === 600,
+      )
+      if (!raised) throw new Error("expected the floor to raise the effective budget to 600MB")
+      expect(raised.annotations).toMatchObject({
+        configuredBudgetMB: 1,
+        effectiveBudgetMB: 600,
+        nonEvictableInstances: 2,
+        perInstanceFloorMB: 300,
+      })
+    } finally {
+      for (const dir of dirs) await dir[Symbol.asyncDispose]()
+      setInstanceMemoryRssProbe(undefined)
+      resetInstanceMemoryPressureBackoff()
+      off()
+      restore()
+    }
+  })
+
+  test("memory pressure warns distinctly when no consumer-free instance is evictable", async () => {
+    const restore = withInstanceStoreEnv({
+      CHIMERA_INSTANCE_IDLE_TTL_MS: "600000",
+      CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
+      CHIMERA_INSTANCE_BOOT_GRACE_MS: "60000",
+      CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
+      CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "0",
+    })
+    setInstanceMemoryRssProbe(() => 512 * 1024 * 1024)
+    resetInstanceMemoryPressureBackoff()
+    const warnings: string[] = []
+    const logger = Logger.make<unknown, void>((options) => {
+      const message = Array.isArray(options.message) ? options.message.map(String).join(" ") : String(options.message)
+      if (message.includes("instance memory budget exceeded")) warnings.push(message)
+    })
+    const disposed: string[] = []
+    const off = registerDisposer(async (directory) => {
+      disposed.push(directory)
+    }, "test-empty-candidates-disposer")
+    const dirs: Awaited<ReturnType<typeof tmpdir>>[] = []
+    try {
+      dirs.push(await tmpdir({ git: true }))
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* InstanceStore.Service
+          const ctx = yield* store.load({ directory: dirs[0].path })
+          const pin = yield* store.pin(ctx)
+          yield* Effect.sleep("100 millis")
+          expect(disposed).toEqual([])
+          yield* pin.release
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(instanceStoreLayer.pipe(Layer.provide(Logger.layer([logger], { mergeWithExisting: false })))),
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      )
+      expect(warnings.some((message) => message.includes("no evictable consumer-free instances"))).toBe(true)
+      expect(warnings.some((message) => message.includes("eviction not converging"))).toBe(false)
+    } finally {
+      for (const dir of dirs) await dir[Symbol.asyncDispose]()
+      setInstanceMemoryRssProbe(undefined)
+      resetInstanceMemoryPressureBackoff()
+      off()
+      restore()
+    }
+  })
+
+  test("memory pressure reports non-convergence only after eviction fails to lower RSS", async () => {
+    const restore = withInstanceStoreEnv({
+      CHIMERA_INSTANCE_IDLE_TTL_MS: "600000",
+      CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
+      CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
+      CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
+      CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "0",
+    })
+    // Keep RSS below the budget while instances load so no pre-eviction misses accrue; then jump
+    // RSS above it with a constant probe so eviction never lowers it (a non-converging sweep).
+    let rss = 512 * 1024
+    setInstanceMemoryRssProbe(() => rss)
+    resetInstanceMemoryPressureBackoff()
+    const warnings: string[] = []
+    const logger = Logger.make<unknown, void>((options) => {
+      const message = Array.isArray(options.message) ? options.message.map(String).join(" ") : String(options.message)
+      if (message.includes("instance memory budget exceeded")) warnings.push(message)
+    })
+    const disposed: string[] = []
+    const off = registerDisposer(async (directory) => {
+      disposed.push(directory)
+    }, "test-non-converging-disposer")
+    const dirs: Awaited<ReturnType<typeof tmpdir>>[] = []
+    try {
+      for (let index = 0; index < 2; index++) dirs.push(await tmpdir({ git: true }))
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* InstanceStore.Service
+          for (const dir of dirs) yield* store.load({ directory: dir.path })
+          rss = 512 * 1024 * 1024
+          yield* Effect.sleep("80 millis")
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(instanceStoreLayer.pipe(Layer.provide(Logger.layer([logger], { mergeWithExisting: false })))),
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      )
+      expect(disposed.length).toBeGreaterThan(0)
+      expect(warnings.some((message) => message.includes("eviction not converging"))).toBe(true)
+    } finally {
+      for (const dir of dirs) await dir[Symbol.asyncDispose]()
+      setInstanceMemoryRssProbe(undefined)
+      resetInstanceMemoryPressureBackoff()
+      off()
       restore()
     }
   })

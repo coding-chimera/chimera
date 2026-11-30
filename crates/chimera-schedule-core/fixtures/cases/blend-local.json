@@ -1,0 +1,22 @@
+{
+ "id": "blend-local",
+ "kind": "blendedSpeedNorm",
+ "input": {
+  "evidence": {
+   "samples": 12,
+   "trustworthy": true,
+   "decodeTokPerSec": {
+    "low": 108
+   },
+   "decodeSamples": {
+    "low": 12
+   }
+  },
+  "staticNorm": 0.6,
+  "tier": "low"
+ },
+ "golden": {
+  "norm": 0.8786935091386672,
+  "source": "local"
+ }
+}

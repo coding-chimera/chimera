@@ -1,0 +1,13 @@
+{
+ "id": "identity-empty",
+ "kind": "identityResolve",
+ "input": {
+  "providerID": "  ",
+  "modelID": ""
+ },
+ "golden": {
+  "key": "[\"provider-scoped\",\"\",\"\"]",
+  "identity": "route:/",
+  "identityConfidence": "provider-scoped"
+ }
+}

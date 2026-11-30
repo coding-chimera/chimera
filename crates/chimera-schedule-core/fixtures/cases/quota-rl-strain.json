@@ -1,0 +1,10 @@
+{
+ "id": "quota-rl-strain",
+ "kind": "quotaGate",
+ "input": {
+  "rlEffective": 3
+ },
+ "golden": {
+  "state": "strained"
+ }
+}

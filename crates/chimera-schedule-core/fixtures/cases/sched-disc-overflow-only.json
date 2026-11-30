@@ -1,0 +1,106 @@
+{
+ "id": "sched-disc-overflow-only",
+ "kind": "schedulingDisclosure",
+ "input": {
+  "view": {
+   "archetypes": [
+    {
+     "name": "scout",
+     "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+     "minQuality": 0.3,
+     "maxSizeClass": "L",
+     "weights": {
+      "quality": 0.1,
+      "speed": 0.45,
+      "cost": 0.3,
+      "size": 0.15
+     }
+    },
+    {
+     "name": "builder",
+     "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+     "minQuality": 0.5,
+     "effortCap": "xhigh",
+     "weights": {
+      "quality": 0.5,
+      "speed": 0.1,
+      "cost": 0.25,
+      "size": 0.1
+     }
+    },
+    {
+     "name": "reviewer",
+     "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+     "minQuality": 0.5,
+     "effortCap": "medium",
+     "minSizeClass": "XL",
+     "weights": {
+      "quality": 0.5,
+      "speed": 0.2,
+      "cost": 0.3,
+      "size": 0
+     }
+    }
+   ],
+   "recommendations": {
+    "scout": [],
+    "builder": [
+     {
+      "archetype": "builder",
+      "route": "test-sub/gpt-5.6-sol",
+      "identity": "gpt-5.6-sol",
+      "variant": "medium",
+      "regime": "subscription",
+      "score": 0.425,
+      "quality": {
+       "value": 0.679992107299049,
+       "source": "curve"
+      },
+      "unitCostUsd": 0,
+      "unitCostSource": "subscription",
+      "quota": {
+       "state": "strained",
+       "remainingPercent": 20
+      },
+      "speedNorm": 0.15,
+      "speedSource": "heuristic",
+      "sizeClass": "XL",
+      "rationale": "68% curve · $0 subscription, quota 20% (strained) · 0.15 static (XL) · size XL",
+      "overflow": true,
+      "unproven": false,
+      "effortMismatch": false
+     }
+    ],
+    "reviewer": [
+     {
+      "archetype": "reviewer",
+      "route": "test-sub/gpt-5.6-sol",
+      "identity": "gpt-5.6-sol",
+      "variant": "medium",
+      "regime": "subscription",
+      "score": 0.5,
+      "quality": {
+       "value": 0.679992107299049,
+       "source": "curve"
+      },
+      "unitCostUsd": 0,
+      "unitCostSource": "subscription",
+      "quota": {
+       "state": "strained",
+       "remainingPercent": 20
+      },
+      "speedNorm": 0.15,
+      "speedSource": "heuristic",
+      "sizeClass": "XL",
+      "rationale": "68% curve · $0 subscription, quota 20% (strained) · 0.15 static (XL) · size XL",
+      "overflow": true,
+      "unproven": false,
+      "effortMismatch": false
+     }
+    ]
+   },
+   "priorVersion": "deepswe-v1.2-curve-v2"
+  }
+ },
+ "golden": "## Subagent Model Scheduling\n\nDeclare workload on every task/chimera_swarm dispatch (drives scheduling and records attribution for future telemetry):\n- scout: no feasible current route\n- builder: Parallel implementation; require stronger cognition while capping reasoning effort.\n  overflow only: test-sub/gpt-5.6-sol variant medium [68% curve · $0 subscription, quota 20% (strained) · 0.15 static (XL) · size XL] (overflow)\n- reviewer: Review and audit follow-up; favor quality with moderate reasoning effort.\n  overflow only: test-sub/gpt-5.6-sol variant medium [68% curve · $0 subscription, quota 20% (strained) · 0.15 static (XL) · size XL] (overflow)\nNo model selector + workload => scheduler picks; workload + explicit model => records attribution for future telemetry. Split heterogeneous workloads by archetype."
+}

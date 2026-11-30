@@ -1,0 +1,263 @@
+{
+ "id": "bv-custom-workload-order",
+ "kind": "buildSchedulingView",
+ "input": {
+  "routes": [
+   {
+    "identity": "custom-flash",
+    "identityConfidence": "explicit",
+    "providerID": "test",
+    "modelID": "custom-flash",
+    "model": "test/custom-flash",
+    "name": "custom-flash",
+    "variants": [
+     "low"
+    ],
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "authTypes": {
+   "test": "oauth"
+  },
+  "config": {
+   "archetypes": {
+    "zeta": {
+     "description": "Zeta workload."
+    },
+    "triage": {
+     "description": "Fast custom triage."
+    },
+    "alpha": {
+     "description": "Alpha workload."
+    }
+   }
+  }
+ },
+ "golden": {
+  "archetypes": [
+   {
+    "name": "scout",
+    "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+    "minQuality": 0.3,
+    "maxSizeClass": "L",
+    "weights": {
+     "quality": 0.1,
+     "speed": 0.45,
+     "cost": 0.3,
+     "size": 0.15
+    }
+   },
+   {
+    "name": "builder",
+    "description": "Parallel implementation; require stronger cognition while capping reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "xhigh",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.1,
+     "cost": 0.25,
+     "size": 0.1
+    }
+   },
+   {
+    "name": "reviewer",
+    "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+    "minQuality": 0.5,
+    "effortCap": "medium",
+    "minSizeClass": "XL",
+    "weights": {
+     "quality": 0.5,
+     "speed": 0.2,
+     "cost": 0.3,
+     "size": 0
+    }
+   },
+   {
+    "name": "zeta",
+    "description": "Zeta workload.",
+    "minQuality": 0.5,
+    "weights": {
+     "quality": 0.4,
+     "speed": 0.3,
+     "cost": 0.3
+    }
+   },
+   {
+    "name": "triage",
+    "description": "Fast custom triage.",
+    "minQuality": 0.5,
+    "weights": {
+     "quality": 0.4,
+     "speed": 0.3,
+     "cost": 0.3
+    }
+   },
+   {
+    "name": "alpha",
+    "description": "Alpha workload.",
+    "minQuality": 0.5,
+    "weights": {
+     "quality": 0.4,
+     "speed": 0.3,
+     "cost": 0.3
+    }
+   }
+  ],
+  "recommendations": {
+   "scout": [
+    {
+     "archetype": "scout",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "builder": [
+    {
+     "archetype": "builder",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.475,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "reviewer": [
+    {
+     "archetype": "reviewer",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "zeta": [
+    {
+     "archetype": "zeta",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "triage": [
+    {
+     "archetype": "triage",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ],
+   "alpha": [
+    {
+     "archetype": "alpha",
+     "route": "test/custom-flash",
+     "identity": "custom-flash",
+     "variant": "low",
+     "regime": "subscription",
+     "score": 0.5,
+     "quality": {
+      "value": 0.4,
+      "source": "heuristic"
+     },
+     "unitCostUsd": 0,
+     "unitCostSource": "subscription",
+     "quota": {
+      "state": "no-data"
+     },
+     "speedNorm": 1,
+     "speedSource": "heuristic",
+     "rationale": "40% heuristic · $0 subscription, quota no-data · 1 static · unproven",
+     "overflow": false,
+     "unproven": true,
+     "effortMismatch": false
+    }
+   ]
+  },
+  "priorVersion": "deepswe-v1.2-curve-v2"
+ }
+}

@@ -1328,6 +1328,40 @@ export function recent(input: { sessionID: SessionID; limit: number }): WithPart
   return page({ sessionID: input.sessionID, limit: input.limit }).items
 }
 
+/**
+ * (W6) Bounded newest-first suffix read: hydrate pages from the newest message
+ * backward until `stop` matches, then return that suffix oldest-first (the same
+ * order `page().items` uses). Revert/cleanup only ever need the messages at or
+ * after their revert point; a full `stream()` re-parsed every part of the whole
+ * session (multi-MB tool outputs included) just to slice a short tail. The
+ * returned array is exactly what was hydrated, so a caller that stops early
+ * never pays for the history below it. When `stop` never matches (no boundary
+ * message in the session) the whole session is returned, oldest-first.
+ *
+ * Ordering precondition: pages walk `(time_created, id)` descending order, while
+ * callers express `stop` in id order (e.g. `msg.info.id <= messageID`). The suffix
+ * boundary is exact only while id order agrees with `(time_created, id)` order —
+ * ids are minted ascending with creation time. A clock step backwards or imported
+ * rows carrying foreign `time_created` values can break that agreement, and the
+ * `stop` match may then land on a different message than pure id order implies.
+ */
+export function tail(input: { sessionID: SessionID; stop: (msg: WithParts) => boolean }): WithParts[] {
+  const collected: WithParts[] = []
+  let before: string | undefined
+  while (true) {
+    const next = page({ sessionID: input.sessionID, limit: 50, before })
+    if (next.items.length === 0) break
+    for (let i = next.items.length - 1; i >= 0; i--) {
+      const msg = next.items[i]!
+      collected.push(msg)
+      if (input.stop(msg)) return collected.reverse()
+    }
+    if (!next.more || !next.cursor) break
+    before = next.cursor
+  }
+  return collected.reverse()
+}
+
 export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),

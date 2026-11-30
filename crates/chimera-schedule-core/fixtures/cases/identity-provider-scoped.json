@@ -1,0 +1,13 @@
+{
+ "id": "identity-provider-scoped",
+ "kind": "identityResolve",
+ "input": {
+  "providerID": "test-a",
+  "modelID": "deployment"
+ },
+ "golden": {
+  "key": "[\"provider-scoped\",\"test-a\",\"deployment\"]",
+  "identity": "route:test-a/deployment",
+  "identityConfidence": "provider-scoped"
+ }
+}

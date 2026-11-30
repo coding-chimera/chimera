@@ -1,0 +1,116 @@
+{
+ "id": "rs-subscription-first",
+ "kind": "resolveSchedule",
+ "input": {
+  "routes": [
+   {
+    "identity": "kimi-k3",
+    "identityConfidence": "explicit",
+    "providerID": "test-metered",
+    "modelID": "kimi-k3",
+    "model": "test-metered/kimi-k3",
+    "name": "kimi-k3",
+    "variants": [
+     "medium",
+     "max"
+    ],
+    "sizeClass": "XL",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   },
+   {
+    "identity": "gpt-5.6-sol",
+    "identityConfidence": "explicit",
+    "providerID": "test-sub",
+    "modelID": "gpt-5.6-sol",
+    "model": "test-sub/gpt-5.6-sol",
+    "name": "gpt-5.6-sol",
+    "variants": [
+     "medium",
+     "max"
+    ],
+    "sizeClass": "XL",
+    "source": "config",
+    "dormant": false,
+    "preferred": false,
+    "suppressed": false
+   }
+  ],
+  "archetype": {
+   "name": "reviewer",
+   "description": "Review and audit follow-up; favor quality with moderate reasoning effort.",
+   "minQuality": 0.5,
+   "effortCap": "medium",
+   "minSizeClass": "XL",
+   "weights": {
+    "quality": 0.5,
+    "speed": 0.2,
+    "cost": 0.3,
+    "size": 0
+   }
+  },
+  "regimes": {
+   "test-metered": "metered",
+   "test-sub": "subscription"
+  },
+  "pricing": {
+   "test-metered/kimi-k3": {
+    "input": 3,
+    "output": 15,
+    "cache": {
+     "read": 0.3,
+     "write": 3.75
+    }
+   }
+  }
+ },
+ "golden": [
+  {
+   "archetype": "reviewer",
+   "route": "test-sub/gpt-5.6-sol",
+   "identity": "gpt-5.6-sol",
+   "variant": "medium",
+   "regime": "subscription",
+   "score": 0.8999999999999999,
+   "quality": {
+    "value": 0.679992107299049,
+    "source": "curve"
+   },
+   "unitCostUsd": 0,
+   "unitCostSource": "subscription",
+   "quota": {
+    "state": "no-data"
+   },
+   "speedNorm": 0.15,
+   "speedSource": "heuristic",
+   "sizeClass": "XL",
+   "rationale": "68% curve · $0 subscription, quota no-data · 0.15 static (XL) · size XL",
+   "overflow": false,
+   "unproven": false,
+   "effortMismatch": false
+  },
+  {
+   "archetype": "reviewer",
+   "route": "test-metered/kimi-k3",
+   "identity": "kimi-k3",
+   "variant": "medium",
+   "regime": "metered",
+   "score": 0.1,
+   "quality": {
+    "value": 0.6427322658032106,
+    "source": "curve"
+   },
+   "unitCostUsd": 0.5922,
+   "unitCostSource": "provider-pricing",
+   "speedNorm": 0.15,
+   "speedSource": "heuristic",
+   "sizeClass": "XL",
+   "rationale": "64% curve · $0.59/task provider-pricing · 0.15 static (XL) · size XL",
+   "overflow": true,
+   "unproven": false,
+   "effortMismatch": false
+  }
+ ]
+}

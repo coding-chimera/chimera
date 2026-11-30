@@ -1,0 +1,13 @@
+{
+ "id": "excl-empty",
+ "kind": "exclusionMatch",
+ "input": {
+  "archetype": {},
+  "route": {
+   "model": "prov/model",
+   "providerID": "prov",
+   "identity": "ident"
+  }
+ },
+ "golden": null
+}

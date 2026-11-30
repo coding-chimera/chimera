@@ -1,0 +1,8 @@
+{
+ "id": "tps-108",
+ "kind": "tpsToNorm",
+ "input": {
+  "tps": 108
+ },
+ "golden": 0.8786935091386672
+}

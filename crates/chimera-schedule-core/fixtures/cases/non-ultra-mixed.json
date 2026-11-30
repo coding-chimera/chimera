@@ -1,0 +1,15 @@
+{
+ "id": "non-ultra-mixed",
+ "kind": "nonUltraVariants",
+ "input": {
+  "variants": [
+   "ultra",
+   "low",
+   "max"
+  ]
+ },
+ "golden": {
+  "highest": "max",
+  "lowest": "low"
+ }
+}

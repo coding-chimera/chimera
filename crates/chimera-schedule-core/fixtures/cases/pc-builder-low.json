@@ -1,0 +1,22 @@
+{
+ "id": "pc-builder-low",
+ "kind": "projectCost",
+ "input": {
+  "pricing": {
+   "input": 1,
+   "output": 2,
+   "cache": {
+    "read": 0.5,
+    "write": 1
+   }
+  },
+  "disposition": "metered",
+  "workload": "builder",
+  "tier": "low"
+ },
+ "golden": {
+  "status": "known",
+  "usd": 0.124,
+  "source": "provider-pricing"
+ }
+}

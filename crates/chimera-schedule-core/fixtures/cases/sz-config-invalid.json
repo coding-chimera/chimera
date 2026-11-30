@@ -1,0 +1,9 @@
+{
+ "id": "sz-config-invalid",
+ "kind": "resolveSizeClass",
+ "input": {
+  "identity": "qwen3.8-max",
+  "configured": "bogus"
+ },
+ "golden": "XL"
+}

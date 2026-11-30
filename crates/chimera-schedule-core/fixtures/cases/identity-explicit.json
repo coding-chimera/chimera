@@ -1,0 +1,15 @@
+{
+ "id": "identity-explicit",
+ "kind": "identityResolve",
+ "input": {
+  "providerID": "test-a",
+  "modelID": "deployment",
+  "apiID": "API-ID",
+  "explicitCapabilityModelID": " Explicit "
+ },
+ "golden": {
+  "key": "[\"identity\",\"explicit\"]",
+  "identity": "explicit",
+  "identityConfidence": "explicit"
+ }
+}

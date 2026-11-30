@@ -621,3 +621,87 @@ describe("SessionDataPlane native session metadata", () => {
     }
   })
 })
+
+describe("SessionDataPlane history LRU", () => {
+  function historyDriver() {
+    let next = 0
+    const dropped: number[] = []
+    const rebuilt: string[] = []
+    const driver: SessionDataPlane.HistoryDriver = {
+      historyNew: () => ++next,
+      historyRebuild: async (sessionID) => {
+        rebuilt.push(sessionID)
+        return ++next
+      },
+      historyUpsertMessage: () => true,
+      historyUpsertPart: () => true,
+      historyRemoveMessage: () => true,
+      historyRemovePart: () => true,
+      historyHash: () => "hh1:test",
+      historyCounts: () => ({ messages: 0, parts: 0 }),
+      historyView: () => ({ historyHash: "hh1:test", json: "[]" }),
+      historyCompactionView: () => ({ historyHash: "hh1:test", json: "[]", hasRemoteCompaction: false }),
+      historyDrop: (id) => {
+        dropped.push(id)
+        return true
+      },
+    }
+    return { driver, dropped, rebuilt }
+  }
+
+  function setCap(cap: number | undefined) {
+    const previous = process.env.CHIMERA_SESSION_HISTORY_CAP
+    if (cap === undefined) delete process.env.CHIMERA_SESSION_HISTORY_CAP
+    else process.env.CHIMERA_SESSION_HISTORY_CAP = String(cap)
+    return () => {
+      if (previous === undefined) delete process.env.CHIMERA_SESSION_HISTORY_CAP
+      else process.env.CHIMERA_SESSION_HISTORY_CAP = previous
+    }
+  }
+
+  test("evicts the least recently used replica beyond the cap", async () => {
+    const restoreCap = setCap(2)
+    const fixture = historyDriver()
+    SessionDataPlane.setHistoryDriverForTests(fixture.driver)
+    try {
+      await SessionDataPlane.readNativeHistory("/tmp/history-cap.db", "ses_1")
+      await SessionDataPlane.readNativeHistory("/tmp/history-cap.db", "ses_2")
+      await SessionDataPlane.readNativeHistory("/tmp/history-cap.db", "ses_3")
+      expect(fixture.dropped).toEqual([1])
+      // ses_1 was evicted; reading it rebuilds a fresh handle.
+      await SessionDataPlane.readNativeHistory("/tmp/history-cap.db", "ses_1")
+      expect(fixture.rebuilt).toEqual(["ses_1", "ses_2", "ses_3", "ses_1"])
+      expect(fixture.dropped).toEqual([1, 2])
+    } finally {
+      restoreCap()
+    }
+  })
+
+  test("never evicts a replica whose rebuild is still in flight", async () => {
+    const restoreCap = setCap(2)
+    let release!: (handle: number) => void
+    const pending = new Promise<number>((resolve) => {
+      release = resolve
+    })
+    const fixture = historyDriver()
+    const rebuild = fixture.driver.historyRebuild
+    fixture.driver.historyRebuild = (sessionID, dbPath) =>
+      sessionID === "ses_pending" ? pending : rebuild(sessionID, dbPath)
+    SessionDataPlane.setHistoryDriverForTests(fixture.driver)
+    try {
+      const pendingRead = SessionDataPlane.readNativeHistory("/tmp/history-pending.db", "ses_pending")
+      await SessionDataPlane.readNativeHistory("/tmp/history-pending.db", "ses_a")
+      await SessionDataPlane.readNativeHistory("/tmp/history-pending.db", "ses_b")
+      // The in-flight replica is skipped; the older settled one is evicted.
+      expect(fixture.dropped).toEqual([1])
+      release(100)
+      await pendingRead
+      expect(fixture.dropped).toEqual([1])
+      // Once settled, the replica is a normal LRU candidate.
+      await SessionDataPlane.readNativeHistory("/tmp/history-pending.db", "ses_c")
+      expect(fixture.dropped).toEqual([1, 100])
+    } finally {
+      restoreCap()
+    }
+  })
+})

@@ -1,0 +1,36 @@
+{
+ "id": "re-no-variants",
+ "kind": "resolveEffort",
+ "input": {
+  "route": {
+   "identity": "alpha",
+   "identityConfidence": "explicit",
+   "providerID": "test",
+   "modelID": "alpha",
+   "model": "test/alpha",
+   "name": "alpha",
+   "variants": [],
+   "source": "config",
+   "dormant": false,
+   "preferred": false,
+   "suppressed": false
+  },
+  "archetype": {
+   "name": "scout",
+   "description": "Read-only discovery and localization; prefer fast, inexpensive models.",
+   "minQuality": 0.3,
+   "maxSizeClass": "L",
+   "weights": {
+    "quality": 0.1,
+    "speed": 0.45,
+    "cost": 0.3,
+    "size": 0.15
+   }
+  }
+ },
+ "golden": {
+  "quality": 0.45,
+  "qualitySource": "heuristic",
+  "effortMismatch": false
+ }
+}

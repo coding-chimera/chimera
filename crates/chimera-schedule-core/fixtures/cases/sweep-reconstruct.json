@@ -1,0 +1,727 @@
+{
+ "id": "sweep-reconstruct",
+ "kind": "reconstructScoreSweep",
+ "input": {},
+ "golden": [
+  {
+   "identity": "claude-opus-5",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5549999999999999
+  },
+  {
+   "identity": "claude-opus-5",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6893070676730085
+  },
+  {
+   "identity": "claude-opus-5",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.7318240778425306
+  },
+  {
+   "identity": "claude-opus-5",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.739638671875
+  },
+  {
+   "identity": "claude-opus-5",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.74
+  },
+  {
+   "identity": "gpt-5.6-sol",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5475
+  },
+  {
+   "identity": "gpt-5.6-sol",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.679992107299049
+  },
+  {
+   "identity": "gpt-5.6-sol",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.7219345632770909
+  },
+  {
+   "identity": "gpt-5.6-sol",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.7296435546875
+  },
+  {
+   "identity": "gpt-5.6-sol",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.73
+  },
+  {
+   "identity": "claude-fable-5",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5249999999999999
+  },
+  {
+   "identity": "claude-fable-5",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6520472261771703
+  },
+  {
+   "identity": "claude-fable-5",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.6922660195807722
+  },
+  {
+   "identity": "claude-fable-5",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.6996582031249999
+  },
+  {
+   "identity": "claude-fable-5",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.7
+  },
+  {
+   "identity": "gpt-5.6-terra",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5249999999999999
+  },
+  {
+   "identity": "gpt-5.6-terra",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6520472261771703
+  },
+  {
+   "identity": "gpt-5.6-terra",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.6922660195807722
+  },
+  {
+   "identity": "gpt-5.6-terra",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.6996582031249999
+  },
+  {
+   "identity": "gpt-5.6-terra",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.7
+  },
+  {
+   "identity": "qwen3.8-max-0902",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5197499999999999
+  },
+  {
+   "identity": "qwen3.8-max-0902",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6455267539153985
+  },
+  {
+   "identity": "qwen3.8-max-0902",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.6853433593849644
+  },
+  {
+   "identity": "qwen3.8-max-0902",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.69266162109375
+  },
+  {
+   "identity": "qwen3.8-max-0902",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.693
+  },
+  {
+   "identity": "kimi-k3",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5175
+  },
+  {
+   "identity": "kimi-k3",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6427322658032106
+  },
+  {
+   "identity": "kimi-k3",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.6823765050153325
+  },
+  {
+   "identity": "kimi-k3",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.6896630859374999
+  },
+  {
+   "identity": "kimi-k3",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.69
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.5025000000000001
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.6241023450552916
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.6625974758844534
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.6696728515625
+  },
+  {
+   "identity": "gpt-5.6-luna",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.67
+  },
+  {
+   "identity": "gpt-5.5",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.5027454811919883
+  },
+  {
+   "identity": "gpt-5.5",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.6244072313987481
+  },
+  {
+   "identity": "gpt-5.5",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.662921167860948
+  },
+  {
+   "identity": "gpt-5.5",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.67
+  },
+  {
+   "identity": "gpt-5.5",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.6703273082559844
+  },
+  {
+   "identity": "grok-4.6",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.5027454811919883
+  },
+  {
+   "identity": "grok-4.6",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.6244072313987481
+  },
+  {
+   "identity": "grok-4.6",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.662921167860948
+  },
+  {
+   "identity": "grok-4.6",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.67
+  },
+  {
+   "identity": "grok-4.6",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.6703273082559844
+  },
+  {
+   "identity": "deepseek-v4-pro",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.47250000000000003
+  },
+  {
+   "identity": "deepseek-v4-pro",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.5868425035594532
+  },
+  {
+   "identity": "deepseek-v4-pro",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.623039417622695
+  },
+  {
+   "identity": "deepseek-v4-pro",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.6296923828125
+  },
+  {
+   "identity": "deepseek-v4-pro",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.63
+  },
+  {
+   "identity": "claude-opus-4.8",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.4425
+  },
+  {
+   "identity": "claude-opus-4.8",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.549582662063615
+  },
+  {
+   "identity": "claude-opus-4.8",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.5834813593609365
+  },
+  {
+   "identity": "claude-opus-4.8",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.5897119140625
+  },
+  {
+   "identity": "claude-opus-4.8",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.59
+  },
+  {
+   "identity": "qwen3.8-flash",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.44025
+  },
+  {
+   "identity": "qwen3.8-flash",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.5467881739514271
+  },
+  {
+   "identity": "qwen3.8-flash",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.5805145049913046
+  },
+  {
+   "identity": "qwen3.8-flash",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.58671337890625
+  },
+  {
+   "identity": "qwen3.8-flash",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.587
+  },
+  {
+   "identity": "qwen3.8-max",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.4277088422081094
+  },
+  {
+   "identity": "qwen3.8-max",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.5312121222347557
+  },
+  {
+   "identity": "qwen3.8-max",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.5639777099712542
+  },
+  {
+   "identity": "qwen3.8-max",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.57
+  },
+  {
+   "identity": "qwen3.8-max",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.5702784562774792
+  },
+  {
+   "identity": "muse-spark-1.2",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.4127015144113337
+  },
+  {
+   "identity": "muse-spark-1.2",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.5125731004019574
+  },
+  {
+   "identity": "muse-spark-1.2",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.5441890183933155
+  },
+  {
+   "identity": "muse-spark-1.2",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.55
+  },
+  {
+   "identity": "muse-spark-1.2",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.5502686858817782
+  },
+  {
+   "identity": "claude-sonnet-5",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.405
+  },
+  {
+   "identity": "claude-sonnet-5",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.5030078601938172
+  },
+  {
+   "identity": "claude-sonnet-5",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.5340337865337386
+  },
+  {
+   "identity": "claude-sonnet-5",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.539736328125
+  },
+  {
+   "identity": "claude-sonnet-5",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.54
+  },
+  {
+   "identity": "grok-4.5",
+   "anchorTier": "high",
+   "tier": "low",
+   "score": 0.4095246509018082
+  },
+  {
+   "identity": "grok-4.5",
+   "anchorTier": "high",
+   "tier": "medium",
+   "score": 0.5086274527079963
+  },
+  {
+   "identity": "grok-4.5",
+   "anchorTier": "high",
+   "tier": "high",
+   "score": 0.54
+  },
+  {
+   "identity": "grok-4.5",
+   "anchorTier": "high",
+   "tier": "xhigh",
+   "score": 0.5457662502578133
+  },
+  {
+   "identity": "grok-4.5",
+   "anchorTier": "high",
+   "tier": "max",
+   "score": 0.5460328678690776
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.3975
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.49369289981985753
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.5241442719682989
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.5297412109375
+  },
+  {
+   "identity": "deepseek-v4-flash",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.53
+  },
+  {
+   "identity": "muse-spark-1.1",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.3976941866145579
+  },
+  {
+   "identity": "muse-spark-1.1",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.4939340785691589
+  },
+  {
+   "identity": "muse-spark-1.1",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.5244003268153767
+  },
+  {
+   "identity": "muse-spark-1.1",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.53
+  },
+  {
+   "identity": "muse-spark-1.1",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.5302589154860772
+  },
+  {
+   "identity": "gpt-5.4",
+   "anchorTier": "xhigh",
+   "tier": "low",
+   "score": 0.39019052271617
+  },
+  {
+   "identity": "gpt-5.4",
+   "anchorTier": "xhigh",
+   "tier": "medium",
+   "score": 0.4846145676527597
+  },
+  {
+   "identity": "gpt-5.4",
+   "anchorTier": "xhigh",
+   "tier": "high",
+   "score": 0.5145059810264073
+  },
+  {
+   "identity": "gpt-5.4",
+   "anchorTier": "xhigh",
+   "tier": "xhigh",
+   "score": 0.52
+  },
+  {
+   "identity": "gpt-5.4",
+   "anchorTier": "xhigh",
+   "tier": "max",
+   "score": 0.5202540302882267
+  },
+  {
+   "identity": "gemini-3.6-flash",
+   "anchorTier": "high",
+   "tier": "low",
+   "score": 0.3716057017442333
+  },
+  {
+   "identity": "gemini-3.6-flash",
+   "anchorTier": "high",
+   "tier": "medium",
+   "score": 0.46153231819799656
+  },
+  {
+   "identity": "gemini-3.6-flash",
+   "anchorTier": "high",
+   "tier": "high",
+   "score": 0.49
+  },
+  {
+   "identity": "gemini-3.6-flash",
+   "anchorTier": "high",
+   "tier": "xhigh",
+   "score": 0.49523233819690465
+  },
+  {
+   "identity": "gemini-3.6-flash",
+   "anchorTier": "high",
+   "tier": "max",
+   "score": 0.49547426899231106
+  },
+  {
+   "identity": "glm-5.2",
+   "anchorTier": "max",
+   "tier": "low",
+   "score": 0.33
+  },
+  {
+   "identity": "glm-5.2",
+   "anchorTier": "max",
+   "tier": "medium",
+   "score": 0.4098582564542213
+  },
+  {
+   "identity": "glm-5.2",
+   "anchorTier": "max",
+   "tier": "high",
+   "score": 0.4351386408793425
+  },
+  {
+   "identity": "glm-5.2",
+   "anchorTier": "max",
+   "tier": "xhigh",
+   "score": 0.43978515625
+  },
+  {
+   "identity": "glm-5.2",
+   "anchorTier": "max",
+   "tier": "max",
+   "score": 0.44
+  },
+  {
+   "identity": "gemini-3.5-flash",
+   "anchorTier": "medium",
+   "tier": "low",
+   "score": 0.29790786955547843
+  },
+  {
+   "identity": "gemini-3.5-flash",
+   "anchorTier": "medium",
+   "tier": "medium",
+   "score": 0.37
+  },
+  {
+   "identity": "gemini-3.5-flash",
+   "anchorTier": "medium",
+   "tier": "high",
+   "score": 0.392821895350398
+  },
+  {
+   "identity": "gemini-3.5-flash",
+   "anchorTier": "medium",
+   "tier": "xhigh",
+   "score": 0.39701654230472944
+  },
+  {
+   "identity": "gemini-3.5-flash",
+   "anchorTier": "medium",
+   "tier": "max",
+   "score": 0.39721049274063797
+  },
+  {
+   "identity": "claude-sonnet-4.6",
+   "anchorTier": "high",
+   "tier": "low",
+   "score": 0.22751369494544896
+  },
+  {
+   "identity": "claude-sonnet-4.6",
+   "anchorTier": "high",
+   "tier": "medium",
+   "score": 0.2825708070599979
+  },
+  {
+   "identity": "claude-sonnet-4.6",
+   "anchorTier": "high",
+   "tier": "high",
+   "score": 0.3
+  },
+  {
+   "identity": "claude-sonnet-4.6",
+   "anchorTier": "high",
+   "tier": "xhigh",
+   "score": 0.3032034723654518
+  },
+  {
+   "identity": "claude-sonnet-4.6",
+   "anchorTier": "high",
+   "tier": "max",
+   "score": 0.30335159326059863
+  },
+  {
+   "identity": "gemini-3.1-pro",
+   "anchorTier": "high",
+   "tier": "low",
+   "score": 0.09100547797817958
+  },
+  {
+   "identity": "gemini-3.1-pro",
+   "anchorTier": "high",
+   "tier": "medium",
+   "score": 0.11302832282399915
+  },
+  {
+   "identity": "gemini-3.1-pro",
+   "anchorTier": "high",
+   "tier": "high",
+   "score": 0.12
+  },
+  {
+   "identity": "gemini-3.1-pro",
+   "anchorTier": "high",
+   "tier": "xhigh",
+   "score": 0.12128138894618072
+  },
+  {
+   "identity": "gemini-3.1-pro",
+   "anchorTier": "high",
+   "tier": "max",
+   "score": 0.12134063730423944
+  }
+ ]
+}
