@@ -193,6 +193,18 @@ const log = Log.create({ service: "session.prompt" })
 // long session bounded instead of materializing its whole history.
 const GOAL_KICK_WINDOW = 50
 
+// Injected into every turn of a `kind: "question"` side-channel fork. The
+// session exists to explain the selected answer, not to continue the parent
+// task; delegation tools are denied at creation (Session.fork), and this text
+// keeps the intent explicit when the model considers read-only verification.
+const QUESTION_CONTEXT = [
+  "## Question Side Channel",
+  "",
+  "This session is a question side channel forked from a parent session. The user selected part of an earlier answer and asked about it.",
+  "",
+  "Your job is to explain the selected content clearly: what it means, why it works that way, and any context needed to understand it. You may read files, search the codebase, and run read-only verification commands to check facts. Do not take over or advance the parent task, and do not make changes on its behalf — keep the work to explanation and verification.",
+].join("\n")
+
 type RuntimeContextSection = {
   key:
     | "workBrief"
@@ -203,6 +215,7 @@ type RuntimeContextSection = {
     | "backgroundTasks"
     | "sessionProcesses"
     | "revealedTools"
+    | "question"
   title: string
   content: string
   hash: string
@@ -569,6 +582,10 @@ export const layer = Layer.effect(
       session?: Session.Info
     }) {
       const session = input.session ?? (yield* sessions.get(input.sessionID).pipe(Effect.orDie))
+      // Question side-channel sessions explain selected content instead of
+      // advancing the parent task; the guidance rides the persisted runtime
+      // context so every turn of the fork sees it.
+      const questionSuffix = session.kind === "question" ? QUESTION_CONTEXT : undefined
       const signature = yield* runtimeContextStoreSignature(input.sessionID)
       const cached = runtimeContextStoreCache.get(input.sessionID)
       const store = cached?.signature === signature ? cached : undefined
@@ -661,6 +678,14 @@ export const layer = Layer.effect(
         ].join("\n")
       })
       return [
+        questionSuffix
+          ? {
+              key: "question" as const,
+              title: "Question Side Channel",
+              content: questionSuffix,
+              hash: hash(questionSuffix),
+            }
+          : undefined,
         workBriefSuffix
           ? {
               key: "workBrief" as const,

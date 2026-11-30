@@ -26,6 +26,9 @@ export const SessionTable = sqliteTable(
       .references(() => ProjectTable.id, { onDelete: "cascade" }),
     workspace_id: text().$type<WorkspaceID>(),
     parent_id: text().$type<SessionID>(),
+    // Optional session role. "question" marks a question side-channel fork
+    // (see src/session/session.ts fork/kind); every other session is NULL.
+    kind: text().$type<Session.SessionKind>(),
     slug: text().notNull(),
     directory: text().notNull(),
     path: text(),

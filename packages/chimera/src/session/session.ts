@@ -22,7 +22,7 @@ import { desc } from "drizzle-orm"
 import { like } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
-import { or } from "drizzle-orm"
+import { ne, or } from "drizzle-orm"
 import { SyncEvent } from "../sync"
 import type { SQL } from "drizzle-orm"
 import { MessageTable, PartTable, SessionTable } from "@/storage/tables/session.sql"
@@ -45,6 +45,7 @@ import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
 import { Global } from "@opencode-ai/core/global"
 import { copySessionState, deleteSessionMemory, ensureSessionState } from "@/memory/store"
+import { copy as copyWorkBrief } from "./work-brief"
 import { Effect, Layer, Option, Context, Schema, Semaphore, Types } from "effect"
 import { SessionStatus } from "./status"
 import { zod } from "@/util/effect-zod"
@@ -90,6 +91,7 @@ export function fromRow(row: SessionRow): Info {
     directory: row.directory,
     path: row.path ?? undefined,
     parentID: row.parent_id ?? undefined,
+    kind: row.kind ?? undefined,
     title: row.title,
     agent: row.agent ?? undefined,
     client: row.client ?? undefined,
@@ -121,6 +123,7 @@ export function toRow(info: Info) {
     project_id: info.projectID,
     workspace_id: info.workspaceID,
     parent_id: info.parentID,
+    kind: info.kind,
     slug: info.slug,
     directory: info.directory,
     path: info.path,
@@ -153,6 +156,15 @@ function getForkedTitle(title: string): string {
   }
   return `${title} (fork #1)`
 }
+
+// Question side-channel sessions explain selected content and must never take
+// over the parent task. Denying the delegation tools removes them from the
+// model's tool list (Permission.disabled), not merely blocks calls.
+const QUESTION_PERMISSION: Permission.Ruleset = [
+  { permission: "task", pattern: "*", action: "deny" },
+  { permission: "chimera_swarm", pattern: "*", action: "deny" },
+  { permission: "orchestrate", pattern: "*", action: "deny" },
+]
 
 function sessionPath(worktree: string, cwd: string) {
   return path.relative(path.resolve(worktree), cwd).replaceAll("\\", "/")
@@ -203,6 +215,11 @@ export function isClient(value: string | undefined): value is Client {
   return value !== undefined && Schema.is(Client)(value)
 }
 
+// Optional session role. `"question"` marks a question side-channel fork of a
+// parent session (see Session.fork); ordinary sessions have no kind.
+export const SessionKind = Schema.Literals(["question"])
+export type SessionKind = Types.DeepMutable<Schema.Schema.Type<typeof SessionKind>>
+
 const UsageCost = Schema.Struct({
   total: Schema.Finite,
   last: Schema.Finite,
@@ -247,6 +264,7 @@ export const Info = Schema.Struct({
   directory: Schema.String,
   path: optionalOmitUndefined(Schema.String),
   parentID: optionalOmitUndefined(SessionID),
+  kind: optionalOmitUndefined(SessionKind),
   summary: optionalOmitUndefined(Summary),
   share: optionalOmitUndefined(Share),
   title: Schema.String,
@@ -296,7 +314,19 @@ export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInpu
 export const ForkInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
+  // Optional target parent. Question side-channel forks point at the main
+  // session so they stay out of the subagent/children surface.
+  parentID: Schema.optional(SessionID),
+  // Copy the source session's work_brief row into the new session.
+  workbrief: Schema.optional(Schema.Boolean),
+  // Include the anchor message itself (default: messages strictly before it).
+  inclusive: Schema.optional(Schema.Boolean),
+  title: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.Struct({ providerID: ProviderID, modelID: ModelID })),
+  kind: Schema.optional(SessionKind),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
+export type ForkInput = Types.DeepMutable<Schema.Schema.Type<typeof ForkInput>>
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
 export const RemoveInput = SessionID
@@ -346,6 +376,8 @@ export type ListInput = {
   search?: string
   limit?: number
   archived?: boolean
+  kind?: SessionKind
+  parentID?: SessionID
 }
 
 export interface PruneInput {
@@ -616,7 +648,7 @@ export interface Interface {
     workspaceID?: WorkspaceID
     client?: Client
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: ForkInput) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
@@ -748,6 +780,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         path?: string
         permission?: Permission.Ruleset
         client?: Client
+        kind?: SessionKind
       }) {
         const ctx = yield* InstanceState.context
         // Freeze the owning client environment: an explicit value wins, a child
@@ -774,6 +807,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           path: input.path,
           workspaceID: input.workspaceID,
           parentID: input.parentID,
+          kind: input.kind,
           title: input.title ?? createDefaultTitle(!!input.parentID),
           agent: input.agent,
           client,
@@ -845,7 +879,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           d
             .select()
             .from(SessionTable)
-            .where(and(eq(SessionTable.parent_id, parentID)))
+            .where(and(eq(SessionTable.parent_id, parentID), or(isNull(SessionTable.kind), ne(SessionTable.kind, "question"))))
             .all(),
         )
         return rows.map(fromRow)
@@ -1314,22 +1348,26 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         })
       })
 
-      const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+      const fork = Effect.fn("Session.fork")(function* (input: ForkInput) {
         const ctx = yield* InstanceState.context
         const original = yield* get(input.sessionID)
-        const title = getForkedTitle(original.title)
         const session = yield* createNext({
           directory: ctx.directory,
           path: sessionPath(ctx.worktree, ctx.directory),
           workspaceID: original.workspaceID,
-          title,
+          parentID: input.parentID,
+          kind: input.kind,
+          title: input.title ?? getForkedTitle(original.title),
+          agent: input.agent,
+          model: input.model ? { id: input.model.modelID, providerID: input.model.providerID } : undefined,
+          permission: input.kind === "question" ? QUESTION_PERMISSION : undefined,
           client: original.client,
         })
         const msgs = yield* messages({ sessionID: input.sessionID })
         const idMap = new Map<string, MessageID>()
 
         for (const msg of msgs) {
-          if (input.messageID && msg.info.id >= input.messageID) break
+          if (input.messageID && (input.inclusive ? msg.info.id > input.messageID : msg.info.id >= input.messageID)) break
           const newID = MessageID.ascending()
           idMap.set(msg.info.id, newID)
 
@@ -1355,6 +1393,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }
         }
         copySessionState({ sourceSessionID: original.id, targetSessionID: session.id, watermark: session.time.updated })
+        if (input.workbrief) copyWorkBrief({ from: original.id, to: session.id })
         return session
       })
 
@@ -1727,6 +1766,12 @@ function* listByProject(
   }
   if (input.roots) {
     conditions.push(isNull(SessionTable.parent_id))
+  }
+  if (input.kind) {
+    conditions.push(eq(SessionTable.kind, input.kind))
+  }
+  if (input.parentID) {
+    conditions.push(eq(SessionTable.parent_id, input.parentID))
   }
   if (input.start) {
     conditions.push(gte(SessionTable.time_updated, input.start))

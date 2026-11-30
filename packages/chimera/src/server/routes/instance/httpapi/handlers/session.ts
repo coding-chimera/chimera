@@ -80,6 +80,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         start: ctx.query.start,
         cursor,
         search: ctx.query.search,
+        kind: ctx.query.kind,
+        parentID: ctx.query.parentID,
         limit: limit + 1,
       })
       const hasMore = sessions.length > limit
@@ -275,7 +277,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof ForkPayload.Type
     }) {
       return yield* SessionError.mapStorageNotFound(
-        session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload.messageID }),
+        session.fork({ ...ctx.payload, sessionID: ctx.params.sessionID }),
       )
     })
 

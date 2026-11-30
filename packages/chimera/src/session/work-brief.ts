@@ -153,4 +153,22 @@ export const layer = Layer.effect(
 
 export const defaultLayer = layer.pipe(Layer.provide(Bus.layer))
 
+/**
+ * Copy the source session's work brief row onto the target session. A fork
+ * that never recorded a brief copies nothing (no empty row is written).
+ * Standalone (not a service method) so Session.fork can snapshot the brief
+ * without taking a WorkBrief layer dependency.
+ */
+export function copy(input: { from: SessionID; to: SessionID }) {
+  return Database.transaction(
+    (tx) => {
+      const source = tx.select().from(WorkBriefTable).where(eq(WorkBriefTable.session_id, input.from)).get()
+      if (!source) return
+      tx.delete(WorkBriefTable).where(eq(WorkBriefTable.session_id, input.to)).run()
+      tx.insert(WorkBriefTable).values([{ session_id: input.to, data: source.data }]).run()
+    },
+    { behavior: "immediate" },
+  )
+}
+
 export * as WorkBrief from "./work-brief"

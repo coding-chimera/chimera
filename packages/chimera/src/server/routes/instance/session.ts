@@ -80,6 +80,11 @@ export const SessionRoutes = lazy(() =>
             .optional()
             .meta({ description: "Filter sessions updated on or after this timestamp (milliseconds since epoch)" }),
           search: z.string().optional().meta({ description: "Filter sessions by title (case-insensitive)" }),
+          kind: z
+            .enum(["question"])
+            .optional()
+            .meta({ description: "Filter sessions by kind (question side-channel sessions)" }),
+          parentID: z.string().optional().meta({ description: "Filter sessions by parent session id" }),
           cursor: z
             .string()
             .optional()
@@ -115,6 +120,8 @@ export const SessionRoutes = lazy(() =>
               start: query.start,
               cursor: query.cursor ? Session.listCursor.decode(query.cursor) : undefined,
               search: query.search,
+              kind: query.kind,
+              parentID: query.parentID ? SessionID.make(query.parentID) : undefined,
               limit: limit + 1,
             }),
           ),

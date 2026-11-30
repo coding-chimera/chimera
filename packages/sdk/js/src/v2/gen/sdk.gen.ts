@@ -4016,6 +4016,8 @@ export class Session2 extends HeyApiClient {
       archived?: boolean | "true" | "false"
       start?: number
       search?: string
+      kind?: "question"
+      parentID?: string
       cursor?: string
       limit?: number
     },
@@ -4034,6 +4036,8 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "archived" },
             { in: "query", key: "start" },
             { in: "query", key: "search" },
+            { in: "query", key: "kind" },
+            { in: "query", key: "parentID" },
             { in: "query", key: "cursor" },
             { in: "query", key: "limit" },
           ],
@@ -4691,6 +4695,16 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      parentID?: string
+      workbrief?: boolean
+      inclusive?: boolean
+      title?: string
+      agent?: string
+      model?: {
+        providerID: string
+        modelID: string
+      }
+      kind?: "question"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4703,6 +4717,13 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "parentID" },
+            { in: "body", key: "workbrief" },
+            { in: "body", key: "inclusive" },
+            { in: "body", key: "title" },
+            { in: "body", key: "agent" },
+            { in: "body", key: "model" },
+            { in: "body", key: "kind" },
           ],
         },
       ],

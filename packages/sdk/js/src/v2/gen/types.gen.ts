@@ -20,6 +20,7 @@ export type Event =
   | EventMessagePartDelta
   | EventPermissionAsked
   | EventPermissionReplied
+  | EventWorkBriefUpdated
   | EventSessionStatus
   | EventSessionIdle
   | EventSessionDiff
@@ -30,7 +31,6 @@ export type Event =
   | EventQuestionReplied
   | EventQuestionRejected
   | EventTodoUpdated
-  | EventWorkBriefUpdated
   | EventGoalUpdated
   | EventGoalCleared
   | EventMcpToolsChanged
@@ -137,6 +137,16 @@ export type PermissionRequest = {
     messageID: string
     callID: string
   }
+}
+
+export type WorkBrief = {
+  intent?: string
+  confirmedDecisions: Array<string>
+  constraints: Array<string>
+  acceptanceCriteria: Array<string>
+  openQuestions: Array<string>
+  relevantEvidence: Array<string>
+  closeout: Array<string>
 }
 
 export type SessionStatus =
@@ -291,16 +301,6 @@ export type Todo = {
    * Priority level of the task: high, medium, low
    */
   priority: string
-}
-
-export type WorkBrief = {
-  intent?: string
-  confirmedDecisions: Array<string>
-  constraints: Array<string>
-  acceptanceCriteria: Array<string>
-  openQuestions: Array<string>
-  relevantEvidence: Array<string>
-  closeout: Array<string>
 }
 
 export type GoalStatus = "active" | "paused" | "blocked" | "budget_limited" | "complete"
@@ -793,6 +793,7 @@ export type Session = {
   directory: string
   path?: string
   parentID?: string
+  kind?: "question"
   summary?: {
     additions: number
     deletions: number
@@ -888,6 +889,7 @@ export type GlobalEvent = {
     | EventMessagePartDelta
     | EventPermissionAsked
     | EventPermissionReplied
+    | EventWorkBriefUpdated
     | EventSessionStatus
     | EventSessionIdle
     | EventSessionDiff
@@ -898,7 +900,6 @@ export type GlobalEvent = {
     | EventQuestionReplied
     | EventQuestionRejected
     | EventTodoUpdated
-    | EventWorkBriefUpdated
     | EventGoalUpdated
     | EventGoalCleared
     | EventMcpToolsChanged
@@ -1943,6 +1944,7 @@ export type GlobalSession = {
   directory: string
   path?: string
   parentID?: string
+  kind?: "question"
   summary?: {
     additions: number
     deletions: number
@@ -3423,6 +3425,15 @@ export type EventPermissionReplied = {
   }
 }
 
+export type EventWorkBriefUpdated = {
+  id: string
+  type: "work_brief.updated"
+  properties: {
+    sessionID: string
+    brief: WorkBrief
+  }
+}
+
 export type EventSessionStatus = {
   id: string
   type: "session.status"
@@ -3505,15 +3516,6 @@ export type EventTodoUpdated = {
   properties: {
     sessionID: string
     todos: Array<Todo>
-  }
-}
-
-export type EventWorkBriefUpdated = {
-  id: string
-  type: "work_brief.updated"
-  properties: {
-    sessionID: string
-    brief: WorkBrief
   }
 }
 
@@ -7331,6 +7333,8 @@ export type SessionListData = {
     archived?: boolean | "true" | "false"
     start?: number
     search?: string
+    kind?: "question"
+    parentID?: string
     cursor?: string
     limit?: number
   }
@@ -7970,6 +7974,16 @@ export type SessionMessageResponse = SessionMessageResponses[keyof SessionMessag
 export type SessionForkData = {
   body?: {
     messageID?: string
+    parentID?: string
+    workbrief?: boolean
+    inclusive?: boolean
+    title?: string
+    agent?: string
+    model?: {
+      providerID: string
+      modelID: string
+    }
+    kind?: "question"
   }
   path: {
     sessionID: string

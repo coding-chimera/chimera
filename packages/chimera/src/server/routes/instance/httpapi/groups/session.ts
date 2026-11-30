@@ -35,6 +35,8 @@ export const ListQuery = Schema.Struct({
   archived: Schema.optional(QueryBoolean),
   start: Schema.optional(Schema.NumberFromString),
   search: Schema.optional(Schema.String),
+  kind: Schema.optional(Session.SessionKind),
+  parentID: Schema.optional(SessionID),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
 })
