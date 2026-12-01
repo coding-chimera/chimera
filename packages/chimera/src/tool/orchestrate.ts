@@ -14,14 +14,11 @@ import {
   type OrchestrationSettledEvent,
 } from "../orchestrate/host-bindings"
 import { OrchestrateRuntime, type ErrorKind, type Result } from "../orchestrate/runtime"
-import type { JsonValue } from "../orchestrate/protocol"
+import { DEFAULT_MAX_CONCURRENT, PROTOCOL_LIMITS, type JsonValue } from "../orchestrate/protocol"
 import { randomUUID } from "node:crypto"
 import { Cause, Effect, Fiber, Option, Queue, Schema, Scope } from "effect"
 
 const id = "orchestrate"
-
-const MAX_CONCURRENT = 16
-
 export const Parameters = Schema.Struct({
   code: Schema.String.annotate({
     description:
@@ -33,6 +30,10 @@ export const Parameters = Schema.Struct({
   maxTotalAgents: Schema.optional(Schema.Number).annotate({
     description:
       "Optional positive cap on total subagent dispatches across the whole program. Omit for unlimited; there is no built-in hard cap.",
+  }),
+  maxConcurrent: Schema.optional(Schema.Number).annotate({
+    description:
+      "Optional positive cap on concurrently running subagents within this program: the parallel/pipeline worker window, the program-wide dispatch queue, and the orche.batch concurrency ceiling. Omit for the default 16. Values above 128 are clamped to 128, the protocol pending-call hard ceiling. This caps how many workers run at once, not how many items you may submit; excess items queue automatically.",
   }),
   timeoutMs: Schema.optional(Schema.Number).annotate({
     description:
@@ -51,6 +52,11 @@ export const Parameters = Schema.Struct({
 function optionalPositiveLimit(value: number | undefined) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined
   return Math.max(1, Math.trunc(value))
+}
+
+/** Model-set concurrency window: default 16, silently clamped to the protocol pending-call ceiling. */
+export function resolveMaxConcurrent(value: number | undefined) {
+  return Math.min(optionalPositiveLimit(value) ?? DEFAULT_MAX_CONCURRENT, PROTOCOL_LIMITS.maxPendingCalls)
 }
 
 type AgentProgress = {
@@ -139,9 +145,7 @@ function renderBackgroundSummary(result: Result) {
 function resultSummary(result: JsonValue | undefined) {
   if (result === undefined || result === null) return undefined
   const text =
-    typeof result === "object" &&
-    !Array.isArray(result) &&
-    typeof (result as { text?: unknown }).text === "string"
+    typeof result === "object" && !Array.isArray(result) && typeof (result as { text?: unknown }).text === "string"
       ? (result as { text: string }).text
       : (JSON.stringify(result) ?? "")
   const summary = truncateText(text.replace(/<task_result>|<\/task_result>/g, "").trim(), 1000)
@@ -215,6 +219,7 @@ export const OrchestrateTool = Tool.define(
       })
 
       const maxTotalAgents = optionalPositiveLimit(params.maxTotalAgents)
+      const maxConcurrent = resolveMaxConcurrent(params.maxConcurrent)
 
       const progress = new Map<string, AgentProgress>()
       const logs: string[] = []
@@ -296,7 +301,7 @@ export const OrchestrateTool = Tool.define(
         dispatch,
         promptOps,
         host,
-        { ...(maxTotalAgents === undefined ? {} : { maxTotalAgents }), maxConcurrent: MAX_CONCURRENT },
+        { ...(maxTotalAgents === undefined ? {} : { maxTotalAgents }), maxConcurrent },
         { sessions, agents, scheduling },
       )
 
@@ -305,6 +310,7 @@ export const OrchestrateTool = Tool.define(
         const spec = yield* runtime.resolve({
           code: params.code,
           timeoutMs: params.timeoutMs,
+          maxConcurrent,
           signal,
           bindings: bindings.bindings,
           onLog,
@@ -316,7 +322,8 @@ export const OrchestrateTool = Tool.define(
         const jobs = background
         if (!jobs) return yield* Effect.fail(new Error("Background job service is not available in this runtime"))
         const jobId = `orchestrate-${randomUUID()}`
-        const started = yield* jobs.start({
+        const started = yield* jobs
+          .start({
             id: jobId,
             type: "orchestrate",
             title: params.description,
@@ -333,30 +340,26 @@ export const OrchestrateTool = Tool.define(
               ),
             ),
           })
-          .pipe(
-            Effect.catchTag("BackgroundJobLimitError", (error) => Effect.fail(new Error(error.message))),
-          )
-        yield* jobs
-          .wait({ id: jobId })
-          .pipe(
-            Effect.flatMap((waited) => {
-              const info = waited.info
-              if (!info || info.status === "cancelled") return Effect.void
-              const text =
-                info.status === "completed" ? (info.output ?? "") : (info.error ?? `orchestrate program ${info.status}`)
-              return (
-                promptOps.injectSynthetic?.({
-                  sessionID: ctx.sessionID,
-                  text: orchestrateResultText(jobId, info.status, text),
-                }) ?? Effect.void
-              )
-            }),
-            Effect.ignoreCause({ log: true }),
-            // Delivery is final only after injectSynthetic's woken turn completed;
-            // the generation binds the mark to this run.
-            Effect.ensuring(jobs.markDelivered(jobId, started.generation).pipe(Effect.ignore)),
-            Effect.forkIn(scope, { startImmediately: true }),
-          )
+          .pipe(Effect.catchTag("BackgroundJobLimitError", (error) => Effect.fail(new Error(error.message))))
+        yield* jobs.wait({ id: jobId }).pipe(
+          Effect.flatMap((waited) => {
+            const info = waited.info
+            if (!info || info.status === "cancelled") return Effect.void
+            const text =
+              info.status === "completed" ? (info.output ?? "") : (info.error ?? `orchestrate program ${info.status}`)
+            return (
+              promptOps.injectSynthetic?.({
+                sessionID: ctx.sessionID,
+                text: orchestrateResultText(jobId, info.status, text),
+              }) ?? Effect.void
+            )
+          }),
+          Effect.ignoreCause({ log: true }),
+          // Delivery is final only after injectSynthetic's woken turn completed;
+          // the generation binds the mark to this run.
+          Effect.ensuring(jobs.markDelivered(jobId, started.generation).pipe(Effect.ignore)),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
         return {
           title: params.description,
           metadata: { background: true, jobId },

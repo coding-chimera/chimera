@@ -237,20 +237,20 @@ describe("OrchestrateRuntime", () => {
   )
 
   it.live(
-"routes a host binding through the worker",
-() =>
-Effect.gen(function* () {
-const runtime = yield* OrchestrateRuntime.Service
-const spec = yield* runtime.resolve({
-code: "const ns = orche.echo; return await ns.echo({ value: 7 })",
-bindings: { echo: { echo: async (args) => args } },
-})
-const result = yield* runtime.run(spec)
-expect(result.error).toBeUndefined()
-expect(result.value).toEqual({ value: 7 })
-}),
-TIMEOUT,
-)
+    "routes a host binding through the worker",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* OrchestrateRuntime.Service
+        const spec = yield* runtime.resolve({
+          code: "const ns = orche.echo; return await ns.echo({ value: 7 })",
+          bindings: { echo: { echo: async (args) => args } },
+        })
+        const result = yield* runtime.run(spec)
+        expect(result.error).toBeUndefined()
+        expect(result.value).toEqual({ value: 7 })
+      }),
+    TIMEOUT,
+  )
 
   it.live(
     "reports a program exception as a result error",
@@ -375,6 +375,78 @@ describe("orchestrate worker pools", () => {
       }),
     TIMEOUT,
   )
+
+  it.live(
+    "uses the model-set maxConcurrent window when the protocol budget allows",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* OrchestrateRuntime.Service
+        const tracker = trackedBinding()
+        const spec = yield* runtime.resolve({
+          code: [
+            "const tasks = Array.from({ length: 300 }, (_, index) => () => orche.worker({ index }));",
+            "const results = await orche.parallel(tasks);",
+            "return results.length;",
+          ].join("\n"),
+          maxConcurrent: 32,
+          maxPending: 128,
+          bindings: { orche: { worker: tracker.binding } },
+        })
+        expect(spec.maxConcurrent).toBe(32)
+
+        const result = yield* runtime.run(spec)
+        expect(result.error).toBeUndefined()
+        expect(result.value).toBe(300)
+        expect(tracker.stats()).toEqual({ calls: 300, peak: 32 })
+      }),
+    TIMEOUT,
+  )
+
+  it.live(
+    "clamps a maxConcurrent above the protocol pending-call ceiling",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* OrchestrateRuntime.Service
+        const spec = yield* runtime.resolve({ code: "return 1", maxConcurrent: 200 })
+        expect(spec.maxConcurrent).toBe(128)
+      }),
+    TIMEOUT,
+  )
+
+  it.live(
+    "keeps the protocol pending budget as the tighter window",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* OrchestrateRuntime.Service
+        const tracker = trackedBinding()
+        const spec = yield* runtime.resolve({
+          code: [
+            "const results = await orche.parallel(Array.from({ length: 300 }, (_, index) => () => orche.worker({ index })));",
+            "return results.length;",
+          ].join("\n"),
+          maxConcurrent: 32,
+          maxPending: 8,
+          bindings: { orche: { worker: tracker.binding } },
+        })
+
+        const result = yield* runtime.run(spec)
+        expect(result.error).toBeUndefined()
+        expect(result.value).toBe(300)
+        expect(tracker.stats()).toEqual({ calls: 300, peak: 8 })
+      }),
+    TIMEOUT,
+  )
+
+  it.live(
+    "defaults maxConcurrent to 16 when the request omits it",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* OrchestrateRuntime.Service
+        const spec = yield* runtime.resolve({ code: "return 1" })
+        expect(spec.maxConcurrent).toBe(16)
+      }),
+    TIMEOUT,
+  )
 })
 
 describe("orchestrate timeout budgets", () => {
@@ -472,5 +544,43 @@ describe("orchestrate timeout budgets", () => {
     )
     expect(parsed.ok).toBe(true)
     if (parsed.ok && parsed.frame.type === "boot") expect(parsed.frame.budgets.timeoutMs).toBeUndefined()
+    if (parsed.ok && parsed.frame.type === "boot") expect(parsed.frame.budgets.maxConcurrent).toBeUndefined()
+  })
+
+  test("parses an optional boot maxConcurrent budget", () => {
+    const parsed = parseHostFrame(
+      JSON.stringify({
+        type: "boot",
+        program: "return 1",
+        namespaces: {},
+        budgets: {
+          maxPending: 16,
+          maxConcurrent: 32,
+          maxLogBytes: 1024,
+          maxResultBytes: 1024,
+          maxFrameBytes: 1024,
+        },
+      }),
+    )
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok && parsed.frame.type === "boot") expect(parsed.frame.budgets.maxConcurrent).toBe(32)
+  })
+
+  test("rejects a non-numeric boot maxConcurrent budget", () => {
+    const parsed = parseHostFrame(
+      JSON.stringify({
+        type: "boot",
+        program: "return 1",
+        namespaces: {},
+        budgets: {
+          maxPending: 16,
+          maxConcurrent: "lots",
+          maxLogBytes: 1024,
+          maxResultBytes: 1024,
+          maxFrameBytes: 1024,
+        },
+      }),
+    )
+    expect(parsed.ok).toBe(false)
   })
 })

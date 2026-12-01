@@ -1,6 +1,6 @@
 import { afterEach, describe, expect } from "bun:test"
 import path from "path"
-import { Cause, Effect, Exit, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { Auth } from "@/auth"
 import { Config } from "@/config/config"
@@ -360,6 +360,72 @@ describe("orchestrate orche.batch", () => {
       expect(entries[0]).toMatchObject({ item: "alpha", index: 1, status: "completed" })
       expect(entries[1]).toBeNull()
       expect(events.filter((event) => event.status === "failed")).toHaveLength(1)
+      yield* orche.disposeAll()
+    }),
+  )
+
+  it.instance("caps batch concurrency at the program window", () =>
+    Effect.gen(function* () {
+      const parent = yield* seed()
+      const release = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      let active = 0
+      let maxActive = 0
+
+      promptFn = (input) =>
+        Effect.gen(function* () {
+          active += 1
+          maxActive = Math.max(maxActive, active)
+          if (active === 4) yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+          active -= 1
+          return reply(input, "done")
+        })
+
+      const orche = yield* bind(parent, { maxTotalAgents: 40, maxConcurrent: 4 })
+      const fiber = yield* callBatch(orche.bindings.orche.batch, {
+        items: Array.from({ length: 8 }, (_, index) => `item-${index}`),
+        concurrency: 8,
+      }).pipe(Effect.forkChild)
+
+      yield* Deferred.await(started)
+      expect(maxActive).toBe(4)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(fiber)
+      expect(maxActive).toBe(4)
+      yield* orche.disposeAll()
+    }),
+  )
+
+  it.instance("lets batch concurrency use a wider program window", () =>
+    Effect.gen(function* () {
+      const parent = yield* seed()
+      const release = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      let active = 0
+      let maxActive = 0
+
+      promptFn = (input) =>
+        Effect.gen(function* () {
+          active += 1
+          maxActive = Math.max(maxActive, active)
+          if (active === 24) yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+          active -= 1
+          return reply(input, "done")
+        })
+
+      const orche = yield* bind(parent, { maxTotalAgents: 40, maxConcurrent: 32 })
+      const fiber = yield* callBatch(orche.bindings.orche.batch, {
+        items: Array.from({ length: 24 }, (_, index) => `item-${index}`),
+        concurrency: 24,
+      }).pipe(Effect.forkChild)
+
+      yield* Deferred.await(started)
+      expect(maxActive).toBe(24)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(fiber)
+      expect(maxActive).toBe(24)
       yield* orche.disposeAll()
     }),
   )

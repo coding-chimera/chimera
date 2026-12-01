@@ -15,7 +15,7 @@
  * - approval denial -> the binding rejects as well (the ask effect fails).
  *
  * Limits are enforced per binding instance: `maxTotalAgents` is an optional positive cap and
- * `maxConcurrent` is a FIFO slot queue that defaults to 16 (the swarm default).
+ * `maxConcurrent` is a FIFO slot queue that defaults to 16 and is settable by the tool caller.
  */
 
 import { BatchPreset, type ExplicitItem, type PresetName } from "@/agent/batch-preset"
@@ -33,7 +33,7 @@ import { Truncate } from "@/tool/truncate"
 import type { MessageID, SessionID } from "@/contracts/session-ids"
 import { MessageV2 } from "@/session/message-v2"
 import { Cause, Effect, Exit, Option, Schema } from "effect"
-import { checkLosslessJson, type JsonValue } from "@/orchestrate/protocol"
+import { DEFAULT_MAX_CONCURRENT, checkLosslessJson, type JsonValue } from "@/orchestrate/protocol"
 import type { Bindings } from "@/orchestrate/runtime"
 
 export interface OrchestrationAskInput {
@@ -88,11 +88,9 @@ export interface OrchestrationBindings {
 
 const AGENT_FIELDS = new Set(["prompt", "agent", "model", "variant", "workload", "label", "schema"])
 const DEFAULT_AGENT = "general"
-const DEFAULT_MAX_CONCURRENT = 16
 const BATCH_FIELDS = new Set(["items", "from", "preset", "concurrency", "scope"])
 const BATCH_SCOPE_FIELDS = new Set(["files", "file", "path", "target"])
 const DEFAULT_BATCH_CONCURRENCY = 16
-const MAX_BATCH_CONCURRENCY = 16
 const DEFAULT_SOURCE_LIMIT = 20
 /** Explicit items without a preset still get a numbered, swarm-style prompt. */
 const DEFAULT_BATCH_TEMPLATE = ["Item {{index}}/{{total}}:", "{{item}}"].join("\n")
@@ -203,7 +201,7 @@ function parseBatchScope(value: unknown): string[] {
   return files
 }
 
-function parseBatchRequest(args: JsonValue): BatchRequest {
+function parseBatchRequest(args: JsonValue, maxConcurrent: number): BatchRequest {
   const problem = checkLosslessJson(args)
   if (problem) throw new Error(`orche.batch arguments are not lossless JSON: ${problem}`)
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
@@ -239,15 +237,18 @@ function parseBatchRequest(args: JsonValue): BatchRequest {
     ...(args.items === undefined ? {} : { items: parseBatchItems(args.items) }),
     ...(from === undefined ? {} : { from }),
     ...(preset === undefined ? {} : { preset }),
-    concurrency:
-      typeof args.concurrency === "number"
-        ? Math.max(1, Math.min(MAX_BATCH_CONCURRENCY, Math.trunc(args.concurrency)))
-        : DEFAULT_BATCH_CONCURRENCY,
+    concurrency: Math.max(
+      1,
+      Math.min(
+        maxConcurrent,
+        Math.trunc(typeof args.concurrency === "number" ? args.concurrency : DEFAULT_BATCH_CONCURRENCY),
+      ),
+    ),
     scopeFiles: parseBatchScope(args.scope),
   }
 }
 
-/** FIFO slot queue for one batch's own concurrency window (the program window still applies). */
+/** FIFO slot queue for one batch's own concurrency window (capped by the program window). */
 function batchSlots(limit: number) {
   let active = 0
   const queue: Array<() => void> = []
@@ -425,9 +426,7 @@ export const makeOrchestrationBindingsFrom = (
         try {
           // Same pre-flight selector check as `task`/`chimera_swarm`: reject an
           // unsupported variant before any workload routing, approval, or child.
-          await bridge.promise(
-            validateSubagentModelSelection({ model: request.model, variant: request.variant }),
-          )
+          await bridge.promise(validateSubagentModelSelection({ model: request.model, variant: request.variant }))
           const workload =
             request.workload === undefined
               ? undefined
@@ -539,7 +538,7 @@ export const makeOrchestrationBindingsFrom = (
     }
 
     const batch = async (args: JsonValue): Promise<JsonValue> => {
-      const request = parseBatchRequest(args)
+      const request = parseBatchRequest(args, maxConcurrent)
       const sourceItems = request.from
         ? await bridge.promise(BatchSource.materializeSource(request.from, DEFAULT_SOURCE_LIMIT))
         : undefined

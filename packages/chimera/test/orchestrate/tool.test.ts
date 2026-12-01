@@ -6,7 +6,12 @@ import { Session } from "@/session/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { MessageV2 } from "../../src/session/message-v2"
 import { makePromptHarness, testProviderConfig } from "../fixture/prompt-harness"
-import { ORCHESTRATE_LOG_LIMIT, Parameters as OrchestrateParameters, appendOrchestrateLog } from "@/tool/orchestrate"
+import {
+  ORCHESTRATE_LOG_LIMIT,
+  Parameters as OrchestrateParameters,
+  appendOrchestrateLog,
+  resolveMaxConcurrent,
+} from "@/tool/orchestrate"
 import ORCHESTRATE_DESCRIPTION from "../../src/tool/orchestrate.txt"
 import { toJsonSchema } from "../../src/util/effect-zod"
 import { disposeAllInstances, provideTmpdirServer } from "../fixture/fixture"
@@ -54,9 +59,10 @@ function autoReply(permission: Permission.Interface, asked: string[], reply: (na
     const service = yield* bus
     yield* Effect.forkScoped(
       Stream.runForEach(service.subscribe(Permission.Event.Asked), (event) =>
-        permission
-          .reply({ requestID: event.properties.id, reply: reply(event.properties.permission) })
-          .pipe(Effect.tap(() => Effect.sync(() => asked.push(event.properties.permission))), Effect.ignore),
+        permission.reply({ requestID: event.properties.id, reply: reply(event.properties.permission) }).pipe(
+          Effect.tap(() => Effect.sync(() => asked.push(event.properties.permission))),
+          Effect.ignore,
+        ),
       ),
     )
   })
@@ -248,17 +254,62 @@ describe("orchestrate parameters", () => {
     expect(ORCHESTRATE_DESCRIPTION).not.toContain("default 64, hard cap 256")
   })
 
-  test("description routes single-layer work to task, homogeneous batches to chimera_swarm, and complex programs to orchestrate", () => {
-    expect(ORCHESTRATE_DESCRIPTION).toContain("single-layer one-off research, implementation, review, or verification axis")
+  test("routes single-layer work to task, homogeneous batches to chimera_swarm, and complex programs to orchestrate", () => {
+    expect(ORCHESTRATE_DESCRIPTION).toContain(
+      "single-layer one-off research, implementation, review, or verification axis",
+    )
     expect(ORCHESTRATE_DESCRIPTION).toContain("use `task`")
     expect(ORCHESTRATE_DESCRIPTION).toContain("homogeneous single-layer bounded fan-out over one prompt shape")
     expect(ORCHESTRATE_DESCRIPTION).toContain("use `chimera_swarm` with explicit `items` + `prompt_template`")
     expect(ORCHESTRATE_DESCRIPTION).toContain("multi-stage pipeline")
-    expect(ORCHESTRATE_DESCRIPTION).toContain("single-agent program is justified only when the program's own capabilities are needed")
+    expect(ORCHESTRATE_DESCRIPTION).toContain(
+      "single-agent program is justified only when the program's own capabilities are needed",
+    )
     expect(ORCHESTRATE_DESCRIPTION).toContain("plan the whole program up front")
     expect(ORCHESTRATE_DESCRIPTION).toContain("Prefer `background: true` for any program")
     expect(ORCHESTRATE_DESCRIPTION).toContain("Never block the session with sleep, polling, or busy-waiting")
     expect(ORCHESTRATE_DESCRIPTION).not.toContain("default execution surface")
     expect(ORCHESTRATE_DESCRIPTION).not.toContain("Every substantive task")
+  })
+
+  test("resolves maxConcurrent to the default 16 when omitted", () => {
+    expect(resolveMaxConcurrent(undefined)).toBe(16)
+  })
+
+  test("passes through a model-set maxConcurrent window", () => {
+    expect(resolveMaxConcurrent(32)).toBe(32)
+  })
+
+  test("clamps maxConcurrent to the protocol pending-call ceiling", () => {
+    expect(resolveMaxConcurrent(500)).toBe(128)
+  })
+
+  test("treats non-positive maxConcurrent as the default 16", () => {
+    expect(resolveMaxConcurrent(0)).toBe(16)
+    expect(resolveMaxConcurrent(-3)).toBe(16)
+  })
+
+  test("keeps maxConcurrent optional in the model-facing JSON schema", () => {
+    const schema = toJsonSchema(OrchestrateParameters) as {
+      properties?: Record<string, { type?: string; description?: string }>
+      required?: string[]
+    }
+    const description = schema.properties?.maxConcurrent?.description ?? ""
+    expect(schema.properties?.maxConcurrent?.type).toBe("number")
+    expect(description).toMatch(/default 16/i)
+    expect(description).toMatch(/clamped to 128/i)
+    expect(schema.required).not.toContain("maxConcurrent")
+
+    const omitted = Schema.decodeUnknownSync(OrchestrateParameters)({
+      code: "return 1",
+      description: "default window",
+    })
+    expect(omitted.maxConcurrent).toBeUndefined()
+    const custom = Schema.decodeUnknownSync(OrchestrateParameters)({
+      code: "return 1",
+      description: "custom window",
+      maxConcurrent: 32,
+    })
+    expect(custom.maxConcurrent).toBe(32)
   })
 })

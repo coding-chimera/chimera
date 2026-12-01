@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import {
+  DEFAULT_MAX_CONCURRENT,
   PROTOCOL_LIMITS,
   checkLosslessJson,
   encodeLosslessJson,
@@ -60,6 +61,7 @@ export interface Request {
   readonly cwd?: string
   readonly timeoutMs?: number
   readonly maxPending?: number
+  readonly maxConcurrent?: number
   readonly maxLogBytes?: number
   readonly maxResultBytes?: number
   readonly signal?: AbortSignal
@@ -73,6 +75,7 @@ export interface Spec {
   readonly cwd: string
   readonly timeoutMs?: number
   readonly maxPending: number
+  readonly maxConcurrent: number
   readonly maxLogBytes: number
   readonly maxResultBytes: number
   readonly signal?: AbortSignal
@@ -196,6 +199,7 @@ const resolve = Effect.fn("OrchestrateRuntime.resolve")(function* (request: Requ
     cwd: path.resolve(request.cwd ?? process.cwd()),
     timeoutMs: positiveMs(request.timeoutMs),
     maxPending: clamp(request.maxPending, PROTOCOL_LIMITS.maxPendingCalls, 1, PROTOCOL_LIMITS.maxPendingCalls),
+    maxConcurrent: clamp(request.maxConcurrent, DEFAULT_MAX_CONCURRENT, 1, PROTOCOL_LIMITS.maxPendingCalls),
     maxLogBytes: clamp(request.maxLogBytes, PROTOCOL_LIMITS.defaultLogBytes, 1, PROTOCOL_LIMITS.maxFrameBytes),
     maxResultBytes: clamp(request.maxResultBytes, PROTOCOL_LIMITS.defaultResultBytes, 1, PROTOCOL_LIMITS.maxFrameBytes),
     ...(request.signal ? { signal: request.signal } : {}),
@@ -270,6 +274,7 @@ const makeRun = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
                 budgets: {
                   ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
                   maxPending: spec.maxPending,
+                  maxConcurrent: spec.maxConcurrent,
                   maxLogBytes: spec.maxLogBytes,
                   maxResultBytes: spec.maxResultBytes,
                   maxFrameBytes: PROTOCOL_LIMITS.maxFrameBytes,

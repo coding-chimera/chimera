@@ -21,6 +21,9 @@ export const PROTOCOL_LIMITS = {
   maxStderrBytes: 8 * 1024,
 } as const
 
+/** Default program-wide concurrency window when the tool caller omits `maxConcurrent`. */
+export const DEFAULT_MAX_CONCURRENT = 16
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
 export interface Budgets {
@@ -30,6 +33,8 @@ export interface Budgets {
   readonly maxLogBytes: number
   readonly maxResultBytes: number
   readonly maxFrameBytes: number
+  /** Program-wide concurrency window; omitted by older hosts means the default. */
+  readonly maxConcurrent?: number
 }
 
 export interface ReadyFrame {
@@ -227,8 +232,12 @@ function parseBudgets(value: unknown): Budgets | undefined {
     return undefined
   const timeoutMs = input.timeoutMs
   if (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs))) return undefined
+  const maxConcurrent = input.maxConcurrent
+  if (maxConcurrent !== undefined && (typeof maxConcurrent !== "number" || !Number.isFinite(maxConcurrent)))
+    return undefined
   return {
     ...(timeoutMs === undefined ? {} : { timeoutMs: timeoutMs as number }),
+    ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }),
     maxPending: input.maxPending as number,
     maxLogBytes: input.maxLogBytes as number,
     maxResultBytes: input.maxResultBytes as number,

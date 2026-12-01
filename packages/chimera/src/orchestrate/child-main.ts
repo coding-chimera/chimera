@@ -17,6 +17,7 @@ import { inspect } from "node:util"
 
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
 const DEFAULT_MAX_PENDING = 128
+const DEFAULT_MAX_CONCURRENT = 16
 const DEFAULT_LOG_BYTES = 64 * 1024
 const DEFAULT_RESULT_BYTES = 1024 * 1024
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const
@@ -27,6 +28,7 @@ interface Boot {
   readonly program: string
   readonly namespaces: Record<string, readonly string[]>
   readonly maxPending: number
+  readonly maxConcurrent: number
   readonly maxLogBytes: number
   readonly maxResultBytes: number
 }
@@ -121,6 +123,7 @@ function parseBoot(line: string): Boot | undefined {
   const budgets = parsed.budgets
   if (!isRecord(budgets)) return undefined
   const maxPending = budgets.maxPending
+  const maxConcurrent = budgets.maxConcurrent
   const maxLogBytes = budgets.maxLogBytes
   const maxResultBytes = budgets.maxResultBytes
   return {
@@ -130,6 +133,10 @@ function parseBoot(line: string): Boot | undefined {
       typeof maxPending === "number" && Number.isFinite(maxPending)
         ? Math.max(1, Math.trunc(maxPending))
         : DEFAULT_MAX_PENDING,
+    maxConcurrent:
+      typeof maxConcurrent === "number" && Number.isFinite(maxConcurrent)
+        ? Math.max(1, Math.trunc(maxConcurrent))
+        : DEFAULT_MAX_CONCURRENT,
     maxLogBytes: typeof maxLogBytes === "number" && Number.isFinite(maxLogBytes) ? maxLogBytes : DEFAULT_LOG_BYTES,
     maxResultBytes:
       typeof maxResultBytes === "number" && Number.isFinite(maxResultBytes) ? maxResultBytes : DEFAULT_RESULT_BYTES,
@@ -272,7 +279,7 @@ async function main() {
       if (!Array.isArray(tasks)) throw bindingError("parallel", "orche.parallel expects an array")
       return workerPool(
         tasks,
-        Math.min(16, boot.maxPending),
+        Math.min(boot.maxConcurrent, boot.maxPending),
         async (task) => {
           if (typeof task === "function") return (task as () => unknown)()
           const settled = (await task) as PoolSettled
@@ -297,7 +304,7 @@ async function main() {
       if (!Array.isArray(stages)) throw bindingError("pipeline", "orche.pipeline expects an array of stages")
       return async (items: unknown) => {
         if (!Array.isArray(items)) throw bindingError("pipeline", "orche.pipeline(...) expects an array of items")
-        return workerPool(items, Math.min(16, boot.maxPending), async (item) => {
+        return workerPool(items, Math.min(boot.maxConcurrent, boot.maxPending), async (item) => {
           let value: unknown = item
           for (const stage of stages) {
             if (typeof stage !== "function") {
