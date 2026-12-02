@@ -1,3 +1,4 @@
+import { createHash } from "crypto"
 import { describe, expect, test } from "bun:test"
 import { PromptStats } from "../../src/session/prompt-stats"
 import type { Tool } from "ai"
@@ -135,5 +136,34 @@ describe("prompt stats", () => {
     const omitted = PromptStats.summarizePreparedRequest(base)
     const empty = PromptStats.summarizePreparedRequest({ ...base, memory: [] })
     expect({ ...omitted, createdAt: 0 }).toEqual({ ...empty, createdAt: 0 })
+  })
+  test("precomputed history matches self-computed serialization byte for byte", () => {
+    const history = [
+      { role: "user" as const, content: "old history" },
+      { role: "assistant" as const, content: "answer" },
+    ]
+    const base = {
+      sessionID: "ses_prompt_stats" as SessionID,
+      messageID: "msg_prompt_stats" as MessageID,
+      step: 2,
+      agent: "build",
+      providerID: "openai",
+      modelID: "gpt-5.5",
+      system: ["sys"],
+      history,
+      runtime: [] as never[],
+      current: [{ role: "user" as const, content: "c" }],
+      extra: [] as never[],
+      tools: {},
+    }
+    const text = JSON.stringify(history)
+    const hash = createHash("sha256").update(text).digest("hex").slice(0, 16)
+    const cached = PromptStats.summarizePreparedRequest({ ...base, precomputedHistory: { text, hash } })
+    const selfComputed = PromptStats.summarizePreparedRequest(base)
+
+    expect(cached.fingerprints.history).toBe(selfComputed.fingerprints.history)
+    expect(cached.fingerprints.request).toBe(selfComputed.fingerprints.request)
+    expect(cached.blocks).toEqual(selfComputed.blocks)
+    expect(cached.totals).toEqual(selfComputed.totals)
   })
 })

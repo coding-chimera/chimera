@@ -4,4 +4,4 @@ defaultTargets = ["PerfProofs"]
 
 [[lean_lib]]
 name = "PerfProofs"
-roots = ["Common", "Eviction", "Recompute", "Revert", "Solution"]
+roots = ["Common", "Eviction", "Recompute", "Revert", "SessionLoop", "Solution"]

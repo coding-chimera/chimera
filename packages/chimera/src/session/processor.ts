@@ -98,7 +98,15 @@ export function serializeLength(input: unknown): number {
   return JSON.stringify(input).length
 }
 
-function estimateInputTokens(input: Pick<LLM.StreamInput, "system" | "messages" | "tools">) {
+function estimateInputTokens(
+  input: Pick<LLM.StreamInput, "system" | "messages" | "tools">,
+  // Per-turn history prefix cache length (see prompt.ts historyPrefixCache).
+  // `historyLength` is serializeLength of the leading `historyCount` messages,
+  // so the remaining messages still serialize per element. Summing the same
+  // per-element lengths keeps the compaction-threshold estimate byte-identical
+  // to the uncached path while skipping the O(history) reserialization each step.
+  precomputed?: { historyLength: number; historyCount: number },
+) {
   // `Token.estimate` is a chars/4 heuristic; summing per-element serialized
   // lengths is equivalent to serializing the whole `{system,messages,tools}`
   // payload up to the structural JSON characters the composite wrapper and
@@ -107,7 +115,9 @@ function estimateInputTokens(input: Pick<LLM.StreamInput, "system" | "messages" 
   // giant string every step.
   const length =
     serializeLength(input.system) +
-    serializeLength(input.messages) +
+    (precomputed
+      ? precomputed.historyLength + serializeLength(input.messages.slice(precomputed.historyCount))
+      : serializeLength(input.messages)) +
     serializeLength(
       Object.entries(input.tools).map(([name, tool]) => ({
         name,
@@ -204,7 +214,10 @@ export interface Handle {
   ) => Effect.Effect<void>
   readonly failToolCall: (toolCallID: string, error: unknown, input?: unknown) => Effect.Effect<boolean>
   readonly terminated: boolean
-  readonly process: (streamInput: LLM.StreamInput) => Effect.Effect<Result>
+  readonly process: (
+    streamInput: LLM.StreamInput,
+    precomputed?: { historyLength: number; historyCount: number },
+  ) => Effect.Effect<Result>
 }
 
 type Input = {
@@ -1094,10 +1107,13 @@ export const layer: Layer.Layer<
         yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
-      const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+      const process = Effect.fn("SessionProcessor.process")(function* (
+        streamInput: LLM.StreamInput,
+        precomputed?: { historyLength: number; historyCount: number },
+      ) {
         slog.info("process")
         ctx.needsCompaction = false
-        ctx.estimatedInputTokens = estimateInputTokens(streamInput)
+        ctx.estimatedInputTokens = estimateInputTokens(streamInput, precomputed)
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
         ctx.terminated = false
 

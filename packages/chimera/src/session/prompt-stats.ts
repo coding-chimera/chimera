@@ -99,13 +99,18 @@ export function summarizePreparedRequest(input: {
   memory?: ModelMessage[]
   extra: ModelMessage[]
   tools: Record<string, Tool>
+  // Serialized history produced by the caller's per-turn prefix cache. When the
+  // caller already has `JSON.stringify(history)`, passing it avoids a second
+  // full serialization each step. The caller must guarantee `text` equals
+  // `serialize(history)` for the same history array (see prompt.ts historyPrefixCache).
+  precomputedHistory?: { text: string; hash: string }
 }): Info {
   const memory = input.memory ?? []
   // Serialize each input exactly once and reuse it for blocks, warnings and
   // fingerprints. The previous version re-serialized history three times and
   // rebuilt toolSummary four times per LLM step.
   const systemText = serialize(input.system)
-  const historyText = serialize(input.history)
+  const historyText = input.precomputedHistory?.text ?? serialize(input.history)
   const runtimeText = serialize(input.runtime)
   const memoryText = serialize(memory)
   const currentText = serialize(input.current)
@@ -141,7 +146,7 @@ export function summarizePreparedRequest(input: {
   ].filter((warning): warning is string => Boolean(warning))
   const fingerprints = {
     system: hash(systemText),
-    history: hash(historyText),
+    history: input.precomputedHistory?.hash ?? hash(historyText),
     runtime: hash(runtimeText),
     memory: hash(memoryText),
     current: hash(currentText),

@@ -232,6 +232,68 @@ function hash(input: string) {
   return createHash("sha256").update(input).digest("hex")
 }
 
+// Cheap, content-sensitive key for the per-turn history-prefix cache. It must
+// satisfy KeySound (equal key => equal history prefix content): message ids,
+// creation/completion times and a per-part id/type/text-length fingerprint all
+// change when compaction moves the boundary or a part is reconciled/edited, so
+// a stale prefix can never hit. It stays O(prefix) with no JSON serialization.
+function historyPrefixKey(input: {
+  prefix: MessageV2.WithParts[]
+  index: number
+  model: Provider.Model
+  remoteCompaction: MessageV2.RemoteCompactionReplay | undefined
+}) {
+  const parts = input.prefix
+    .map(
+      (m) =>
+        `${m.info.id}:${m.info.time.created}:${m.info.role === "assistant" ? (m.info.time.completed ?? "") : ""}:${m.parts
+          .map((p) => `${p.id}/${p.type}${p.type === "text" || p.type === "reasoning" ? `:${p.text.length}` : ""}`)
+          .join(",")}`,
+    )
+    .join("|")
+  return `${input.index}#${input.model.providerID}/${input.model.id}#${input.remoteCompaction ?? ""}#${parts}`
+}
+
+export type HistoryPrefixCache = {
+  key: string
+  modelMsgs: ModelMessage[]
+  text: string
+  hash: string
+  length: number
+}
+
+// Resolve the history prefix for one step. On a key hit the cached
+// ModelMessages are reused verbatim (no re-conversion, no re-serialization); on a
+// miss the caller-supplied `convert` thunk runs once and its result is cached.
+// `hit` lets callers/tests assert reuse without inspecting the cache object.
+export const resolveHistoryPrefix = Effect.fnUntraced(function* (input: {
+  cache: HistoryPrefixCache | undefined
+  prefix: MessageV2.WithParts[]
+  index: number
+  model: Provider.Model
+  remoteCompaction: MessageV2.RemoteCompactionReplay | undefined
+  convert: () => Effect.Effect<ModelMessage[]>
+}) {
+  const key = historyPrefixKey({
+    prefix: input.prefix,
+    index: input.index,
+    model: input.model,
+    remoteCompaction: input.remoteCompaction,
+  })
+  const hit = input.cache?.key === key ? input.cache : undefined
+  if (hit) return { history: hit.modelMsgs, cache: hit, hit: true as const }
+  const history = yield* input.convert()
+  const text = JSON.stringify(history)
+  const cache: HistoryPrefixCache = {
+    key,
+    modelMsgs: history,
+    text,
+    hash: createHash("sha256").update(text).digest("hex").slice(0, 16),
+    length: SessionProcessor.serializeLength(history),
+  }
+  return { history, cache, hit: false as const }
+})
+
 // Renders a descriptive model label for a background job's metadata.model
 // ({ providerID, modelID, variant? }) when present; undefined when missing or malformed.
 function backgroundJobModel(metadata?: Record<string, unknown>) {
@@ -3106,6 +3168,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // explicitly. Cache it like instructionsCache so a multi-step turn
         // resolves once instead of once per step.
         let remoteCompactionCache: { turnKey: string; value: MessageV2.RemoteCompactionReplay } | undefined
+        // (Tier2) History-prefix cache. Within one turn the history prefix
+        // (msgs.slice(0, currentUserIndex)) is immutable: insertReminders and the
+        // step>1 reminder wrapper only touch `current`, ensureRuntimeContext
+        // appends to the tail, and only compaction moves the boundary. Cache the
+        // converted ModelMessages plus their serialization/hash/length so steps
+        // 2..N skip re-converting and re-serializing the whole prefix. The key is
+        // content-sensitive (historyPrefixKey), so a compaction or part reconcile
+        // invalidates it. Incremental `current` caching is deliberately NOT
+        // attempted: provider grouping (convertToModelMessages) is not a
+        // homomorphism across the boundary (perf-proofs/SessionLoop.lean).
+        let historyPrefixCache: HistoryPrefixCache | undefined
 
         while (true) {
           yield* status.set(sessionID, { type: "busy" })
@@ -3386,20 +3459,38 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               if (currentUserIndex === -1) {
                 return {
                   history: [] as ModelMessage[],
+                  historyStats: undefined as { text: string; hash: string; length: number } | undefined,
                   runtime: [] as ModelMessage[],
                   memory: memoryContext ? [memoryContext.message] : [],
                   current: yield* MessageV2.toModelMessagesEffect(msgs, model, { remoteCompaction }),
                 }
               }
-              const [history, current] = yield* Effect.all([
-                MessageV2.toModelMessagesEffect(msgs.slice(0, currentUserIndex), model, { remoteCompaction }),
-                MessageV2.toModelMessagesEffect(msgs.slice(currentUserIndex), model, { remoteCompaction }),
-              ])
+              const prefix = msgs.slice(0, currentUserIndex)
+              // A plugin implementing the message-transform hook may rewrite a
+              // history text part in place (same id, same length), which the cheap
+              // content-length key cannot detect. Disable cross-step reuse whenever
+              // such a hook is registered: the per-step conversion and precomputed
+              // stats stay correct, only the reuse is skipped (Lean SessionLoop
+              // KeySound requires equal key → equal prefix content).
+              const historyMutable = (yield* plugin.list()).some(
+                (hook) =>
+                  typeof (hook as Record<string, unknown>)["experimental.chat.messages.transform"] === "function",
+              )
+              const resolved = yield* resolveHistoryPrefix({
+                cache: historyMutable ? undefined : historyPrefixCache,
+                prefix,
+                index: currentUserIndex,
+                model,
+                remoteCompaction,
+                convert: () => MessageV2.toModelMessagesEffect(prefix, model, { remoteCompaction }),
+              })
+              if (!historyMutable) historyPrefixCache = resolved.cache
               return {
-                history,
+                history: resolved.history,
+                historyStats: { text: resolved.cache.text, hash: resolved.cache.hash, length: resolved.cache.length },
                 runtime: [] as ModelMessage[],
                 memory: memoryContext ? [memoryContext.message] : [],
-                current,
+                current: yield* MessageV2.toModelMessagesEffect(msgs.slice(currentUserIndex), model, { remoteCompaction }),
               }
             })
             const modelMsgs = [...splitModelMsgs.history, ...splitModelMsgs.memory, ...splitModelMsgs.current]
@@ -3427,6 +3518,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 modelID: model.id,
                 system,
                 history: splitModelMsgs.history,
+                precomputedHistory: splitModelMsgs.historyStats,
                 runtime: splitModelMsgs.runtime,
                 memory: splitModelMsgs.memory,
                 current: splitModelMsgs.current,
@@ -3434,6 +3526,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 tools,
               }),
             )
+            const precomputedHistory = splitModelMsgs.historyStats
+              ? {
+                  historyLength: splitModelMsgs.historyStats.length,
+                  historyCount: splitModelMsgs.history.length,
+                }
+              : undefined
             const result = yield* handle.process({
               user: lastUser,
               agent,
@@ -3453,7 +3551,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // chat + alibailian sends no tool_choice at all (native
               // response_format).
               toolChoice: LLM.toolChoiceForFormat(format, model, tools, providerInfo?.wire_api),
-            })
+            }, precomputedHistory)
 
             if (structured !== undefined) {
               handle.message.structured = structured
