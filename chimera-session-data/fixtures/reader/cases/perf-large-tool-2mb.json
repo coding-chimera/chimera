@@ -1,0 +1,13 @@
+{
+  "id": "perf-large-tool-2mb",
+  "description": "2MB deterministic tool output for the object-vs-JSON.parse performance gate",
+  "golden": null,
+  "tool_output_bytes": 2097152,
+  "tool_output_sha256": "9e5c630590af086d064e518b3c1d1cf98e9f4bc9df4fa7cfa32879079a250f62",
+  "seed_recipe": {
+    "kind": "large-tool-output",
+    "builder": "largeToolOutput(bytes)",
+    "bytes": 2097152
+  },
+  "note": "Perf only: no golden and no committed seed. Rebuild with largeToolOutput(bytes) from reader-fixtures.ts."
+}

@@ -1,4 +1,4 @@
-mod history;
+pub mod history;
 mod spool;
 mod writer;
 
@@ -9,7 +9,7 @@ use writer::{
 
 use history::{
     CompactionView, HistoryCounts, HistoryMessageInput, HistoryPartInput, HistoryReplica,
-    HistoryView,
+    HistoryView, MediaBlob, ReaderPage, ReaderPageJson, ReaderPageOptions, ReaderParts,
 };
 
 use napi::bindgen_prelude::*;
@@ -129,6 +129,60 @@ pub fn history_compaction_view(
         .compaction_view(&mode, expected_history_hash.as_deref())
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
+
+#[napi]
+pub fn reader_page(id: u32, options: ReaderPageOptions) -> Result<ReaderPage> {
+history(id)?
+.lock()
+.map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
+.read_page(&options)
+.map_err(|error| Error::new(Status::GenericFailure, error))
+}
+
+#[napi]
+pub fn reader_page_json(id: u32, options: ReaderPageOptions) -> Result<ReaderPageJson> {
+    history(id)?
+        .lock()
+        .map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
+        .read_page_json(&options)
+        .map_err(|error| Error::new(Status::GenericFailure, error))
+}
+
+#[napi]
+pub fn reader_parts(id: u32, message_id: String, media: Option<String>) -> Result<ReaderParts> {
+    history(id)?
+        .lock()
+        .map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
+        .read_parts(&message_id, media.as_deref())
+        .map_err(|error| Error::new(Status::GenericFailure, error))
+}
+
+#[napi]
+pub fn reader_parts_tail(
+    id: u32,
+    message_id: String,
+    limit: u32,
+    media: Option<String>,
+) -> Result<ReaderParts> {
+    history(id)?
+        .lock()
+        .map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
+        .read_parts_tail(&message_id, limit, media.as_deref())
+        .map_err(|error| Error::new(Status::GenericFailure, error))
+}
+
+#[napi]
+pub fn reader_media_blob(
+    id: u32,
+    part_id: String,
+    attachment_index: Option<u32>,
+) -> Result<MediaBlob> {
+    history(id)?
+        .lock()
+        .map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
+        .read_media_blob(&part_id, attachment_index)
+        .map_err(|error| Error::new(Status::GenericFailure, error))
+}
 #[napi]
 pub fn history_drop(id: u32) -> Result<bool> {
     let removed = histories()
@@ -185,6 +239,10 @@ pub fn contract_info() -> ContractInfo {
             "tool-output.spool.v1".to_string(),
             "reader.history.v1".to_string(),
             "reader.compaction-view.v1".to_string(),
+            "reader.page.v1".to_string(),
+            "reader.page-json.v1".to_string(),
+            "reader.parts.v1".to_string(),
+            "reader.media.v1".to_string(),
             "writer.message.v1".to_string(),
             "writer.part.v1".to_string(),
             "writer.remove.v1".to_string(),

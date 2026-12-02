@@ -1,0 +1,200 @@
+{
+  "id": "parts-tail-over",
+  "description": "partsTail limit larger than the part count returns every part in ascending order",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_parts_tail",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 12001,
+        "time_updated": 12001,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 12001
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_a",
+        "message_id": "msg_test_0001",
+        "time_created": 12001,
+        "time_updated": 12001,
+        "data": {
+          "type": "text",
+          "text": "a"
+        }
+      },
+      {
+        "id": "prt_test_0001_b",
+        "message_id": "msg_test_0001",
+        "time_created": 12001,
+        "time_updated": 12001,
+        "data": {
+          "type": "text",
+          "text": "b"
+        }
+      },
+      {
+        "id": "prt_test_0001_c",
+        "message_id": "msg_test_0001",
+        "time_created": 12001,
+        "time_updated": 12001,
+        "data": {
+          "type": "text",
+          "text": "c"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "partsTail",
+      "messageID": "msg_test_0001",
+      "limit": 10,
+      "expected": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "a",
+            "id": "prt_test_0001_a",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "b",
+            "id": "prt_test_0001_b",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "id": "prt_test_0001_c",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "partsTail",
+      "messageID": "msg_test_0001",
+      "limit": 2,
+      "expected": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "b",
+            "id": "prt_test_0001_b",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "id": "prt_test_0001_c",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "parts",
+      "messageID": "msg_test_0001",
+      "expected": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "a",
+            "id": "prt_test_0001_a",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "b",
+            "id": "prt_test_0001_b",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "id": "prt_test_0001_c",
+            "sessionID": "ses_test_parts_tail",
+            "messageID": "msg_test_0001"
+          }
+        ]
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 12001
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_parts_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "a",
+          "id": "prt_test_0001_a",
+          "sessionID": "ses_test_parts_tail",
+          "messageID": "msg_test_0001"
+        },
+        {
+          "type": "text",
+          "text": "b",
+          "id": "prt_test_0001_b",
+          "sessionID": "ses_test_parts_tail",
+          "messageID": "msg_test_0001"
+        },
+        {
+          "type": "text",
+          "text": "c",
+          "id": "prt_test_0001_c",
+          "sessionID": "ses_test_parts_tail",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ]
+}

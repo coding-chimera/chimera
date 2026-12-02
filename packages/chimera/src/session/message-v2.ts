@@ -11,6 +11,8 @@ import { NotFoundError } from "@/storage/storage"
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm"
 import { MessageTable, PartTable, SessionTable } from "@/storage/tables/session.sql"
 import { SessionPartReconcile } from "./part-reconcile"
+import { SessionDataPlane } from "./data-plane"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import * as ProviderError from "@/provider/error"
 import { iife } from "@/util/iife"
 import { errorMessage } from "@/util/error"
@@ -1156,35 +1158,105 @@ export function toModelMessages(
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
 }
 
+/**
+ * Native reader gating (CONTRACT-reader.md §2.1/§2.6). The page/stream arms read
+ * the native replica's key set, which is only kept in sync while the writer path
+ * runs `recordNative*` for the session, so mirror those guards and never serve a
+ * read from a replica that may be stale. Parts/partsTail read SQLite directly
+ * over the replica's connection, so they only need the reader face and a real
+ * on-disk database. Returns undefined when native must not be used.
+ */
+function nativeReaderDbPath(requireWriterSync: boolean): string | undefined {
+  if (process.env.CHIMERA_SESSION_DATA_READER === "0") return
+  if (Database.Path === ":memory:" && !SessionDataPlane.isWriterDriverTestDouble()) return
+  if (!SessionDataPlane.getReaderDriver()) return
+  if (requireWriterSync) {
+    if (process.env.CHIMERA_SESSION_DATA_WRITER === "0") return
+    if (Flag.OPENCODE_EXPERIMENTAL_EVENT_SYSTEM || Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) return
+    if (!SessionDataPlane.getWriterDriver()) return
+  }
+  return Database.Path
+}
+
+/** Reconcile crash orphans before a native read, dropping a stale replica when
+ * a repair wrote rows (CONTRACT-reader.md §2.6). */
+function reconcileBeforeRead(sessionID: SessionID) {
+  if (SessionPartReconcile.ensureOrphansReconciledResult(sessionID))
+    SessionDataPlane.invalidateNativeHistory(Database.Path, sessionID)
+}
+
+function nativePageResult(sessionID: SessionID, limit: number, before: Cursor | undefined) {
+  const dbPath = nativeReaderDbPath(true)
+  if (!dbPath) return
+  const options = {
+    limit,
+    before: before ? { id: before.id, time: before.time } : undefined,
+    pruneCompacted: false,
+    media: "full" as const,
+    probeSession: true,
+  }
+  // Prefer the additive raw-passthrough json face (CONTRACT-reader.md §2.7):
+  // one JSON.parse instead of napi's per-value bridge. Falls back to the object
+  // face, then pageTs when neither native face is available.
+  const json = SessionDataPlane.readNativePageJson(dbPath, sessionID, options)
+  if (json) {
+    const items = JSON.parse(json.json) as WithParts[]
+    if (items.length === 0 && json.sessionExists === false)
+      throw new NotFoundError({ message: `Session not found: ${sessionID}` })
+    return {
+      items,
+      more: json.more,
+      cursor:
+        json.more && json.next
+          ? cursor.encode({ id: json.next.id as MessageID, time: json.next.time })
+          : undefined,
+    }
+  }
+  const native = SessionDataPlane.readNativePage(dbPath, sessionID, options)
+  if (!native) return
+  if (native.items.length === 0 && native.sessionExists === false)
+    throw new NotFoundError({ message: `Session not found: ${sessionID}` })
+  return {
+    items: native.items as unknown as WithParts[],
+    more: native.more,
+    cursor:
+      native.more && native.next
+        ? cursor.encode({ id: native.next.id as MessageID, time: native.next.time })
+        : undefined,
+  }
+}
+
 export function page(input: { sessionID: SessionID; limit: number; before?: string }) {
   ensureStoredSummariesTrimmed(input.sessionID)
-  SessionPartReconcile.ensureOrphansReconciled(input.sessionID)
+  reconcileBeforeRead(input.sessionID)
   const before = input.before ? cursor.decode(input.before) : undefined
-  const where = before
-    ? and(eq(MessageTable.session_id, input.sessionID), older(before))
-    : eq(MessageTable.session_id, input.sessionID)
+  return nativePageResult(input.sessionID, input.limit, before) ?? pageTs(input.sessionID, input.limit, before)
+}
+
+function pageTs(sessionID: SessionID, limit: number, before: Cursor | undefined) {
+  const where = before ? and(eq(MessageTable.session_id, sessionID), older(before)) : eq(MessageTable.session_id, sessionID)
   const rows = Database.use((db) =>
     db
       .select()
       .from(MessageTable)
       .where(where)
       .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
-      .limit(input.limit + 1)
+      .limit(limit + 1)
       .all(),
   )
   if (rows.length === 0) {
     const row = Database.use((db) =>
-      db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.id, input.sessionID)).get(),
+      db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.id, sessionID)).get(),
     )
-    if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+    if (!row) throw new NotFoundError({ message: `Session not found: ${sessionID}` })
     return {
       items: [] as WithParts[],
       more: false,
     }
   }
 
-  const more = rows.length > input.limit
-  const slice = more ? rows.slice(0, input.limit) : rows
+  const more = rows.length > limit
+  const slice = more ? rows.slice(0, limit) : rows
   const items = hydrate(slice)
   items.reverse()
   const tail = slice.at(-1)
@@ -1273,10 +1345,50 @@ function prunedPartRows(ids: MessageID[]) {
  */
 function* streamCompactionPruned(sessionID: SessionID): Generator<WithParts> {
   ensureStoredSummariesTrimmed(sessionID)
-  SessionPartReconcile.ensureOrphansReconciled(sessionID)
+  reconcileBeforeRead(sessionID)
+  const dbPath = nativeReaderDbPath(true)
+  if (dbPath) {
+    // Native hydrates a whole page at once (no intra-page 20-batching), so the
+    // page size is 20 to preserve the existing 20-message early-stop granularity.
+    let before: Cursor | undefined
+    let probed = false
+    while (true) {
+      const native = SessionDataPlane.readNativePage(dbPath, sessionID, {
+        limit: HYDRATE_BATCH,
+        before: before ? { id: before.id, time: before.time } : undefined,
+        pruneCompacted: true,
+        media: "full",
+        probeSession: !probed,
+      })
+      if (!native) break
+      if (native.items.length === 0) {
+        if (!probed && native.sessionExists === false)
+          throw new NotFoundError({ message: `Session not found: ${sessionID}` })
+        return
+      }
+      probed = true
+      const items = native.items as unknown as WithParts[]
+      // Native returns ascending; the compaction walk consumes newest-first.
+      for (let i = items.length - 1; i >= 0; i--) yield items[i]!
+      if (!native.more || !native.next) return
+      before = { id: native.next.id as MessageID, time: native.next.time }
+    }
+    // A native page failed mid-walk (fail-closed): continue with the TS arm from
+    // the last cursor so already-yielded messages are not repeated.
+    yield* streamCompactionPrunedTs(sessionID, before, probed)
+    return
+  }
+  yield* streamCompactionPrunedTs(sessionID, undefined, false)
+}
+
+function* streamCompactionPrunedTs(
+  sessionID: SessionID,
+  startBefore: Cursor | undefined,
+  startProbed: boolean,
+): Generator<WithParts> {
   const size = 50
-  let before: Cursor | undefined
-  let probed = false
+  let before = startBefore
+  let probed = startProbed
   while (true) {
     const rows = Database.use((db) =>
       db
@@ -1362,7 +1474,36 @@ export function tail(input: { sessionID: SessionID; stop: (msg: WithParts) => bo
   return collected.reverse()
 }
 
+function sessionIDForMessage(message_id: MessageID): SessionID | undefined {
+  return Database.use((db) =>
+    db.select({ session_id: MessageTable.session_id }).from(MessageTable).where(eq(MessageTable.id, message_id)).get(),
+  )?.session_id as SessionID | undefined
+}
+
+/**
+ * Native parts read (CONTRACT-reader.md §2.5). reader_parts/parts_tail project
+ * the message's sessionID from the replica handle, so resolve it from the message
+ * row first; parts themselves are read from SQLite directly, so this arm has no
+ * replica-staleness risk. Returns undefined to fall back to the TS arm.
+ */
+function nativeParts(message_id: MessageID, limit?: number): Part[] | undefined {
+  const dbPath = nativeReaderDbPath(false)
+  if (!dbPath) return
+  const sessionID = sessionIDForMessage(message_id)
+  if (!sessionID) return
+  const result =
+    limit === undefined
+      ? SessionDataPlane.readNativeParts(dbPath, sessionID, message_id)
+      : SessionDataPlane.readNativePartsTail(dbPath, sessionID, message_id, limit)
+  if (!result) return
+  return result.parts as Part[]
+}
+
 export function parts(message_id: MessageID) {
+  return nativeParts(message_id) ?? partsTs(message_id)
+}
+
+function partsTs(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
@@ -1386,6 +1527,10 @@ export function parts(message_id: MessageID) {
  * key-range scan plus reverse is the exact tail of parts().
  */
 export function partsTail(message_id: MessageID, limit: number) {
+  return nativeParts(message_id, limit) ?? partsTailTs(message_id, limit)
+}
+
+function partsTailTs(message_id: MessageID, limit: number) {
   const rows = Database.use((db) =>
     db
       .select()
@@ -1421,7 +1566,7 @@ export function get(input: { sessionID: SessionID; messageID: MessageID }): With
   if (!row) throw new NotFoundError({ message: `Message not found: ${input.messageID}` })
   return {
     info: info(row),
-    parts: parts(input.messageID),
+    parts: partsTs(input.messageID),
   }
 }
 

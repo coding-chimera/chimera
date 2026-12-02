@@ -1,0 +1,300 @@
+{
+  "id": "unicode",
+  "description": "CJK/emoji text and part ids; part order follows UTF-8 byte order",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_unicode",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 7001,
+        "time_updated": 7001,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 7001
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 7002,
+        "time_updated": 7002,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 7002
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_中文",
+        "message_id": "msg_test_0001",
+        "time_created": 7001,
+        "time_updated": 7001,
+        "data": {
+          "type": "text",
+          "text": "中文测试 😀 café"
+        }
+      },
+      {
+        "id": "prt_test_0001_😀",
+        "message_id": "msg_test_0001",
+        "time_created": 7001,
+        "time_updated": 7001,
+        "data": {
+          "type": "text",
+          "text": "emoji 😀😀"
+        }
+      },
+      {
+        "id": "prt_test_0001_ascii",
+        "message_id": "msg_test_0001",
+        "time_created": 7001,
+        "time_updated": 7001,
+        "data": {
+          "type": "text",
+          "text": "plain"
+        }
+      },
+      {
+        "id": "prt_test_0002_中文",
+        "message_id": "msg_test_0002",
+        "time_created": 7002,
+        "time_updated": 7002,
+        "data": {
+          "type": "text",
+          "text": "第二段"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "page",
+      "limit": 10,
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 7001
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_unicode"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "plain",
+                "id": "prt_test_0001_ascii",
+                "sessionID": "ses_test_unicode",
+                "messageID": "msg_test_0001"
+              },
+              {
+                "type": "text",
+                "text": "中文测试 😀 café",
+                "id": "prt_test_0001_中文",
+                "sessionID": "ses_test_unicode",
+                "messageID": "msg_test_0001"
+              },
+              {
+                "type": "text",
+                "text": "emoji 😀😀",
+                "id": "prt_test_0001_😀",
+                "sessionID": "ses_test_unicode",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 7002
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_unicode"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "第二段",
+                "id": "prt_test_0002_中文",
+                "sessionID": "ses_test_unicode",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          }
+        ],
+        "more": false,
+        "cursor": null,
+        "next": null
+      }
+    },
+    {
+      "kind": "parts",
+      "messageID": "msg_test_0001",
+      "expected": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "plain",
+            "id": "prt_test_0001_ascii",
+            "sessionID": "ses_test_unicode",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "中文测试 😀 café",
+            "id": "prt_test_0001_中文",
+            "sessionID": "ses_test_unicode",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "emoji 😀😀",
+            "id": "prt_test_0001_😀",
+            "sessionID": "ses_test_unicode",
+            "messageID": "msg_test_0001"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "partsTail",
+      "messageID": "msg_test_0001",
+      "limit": 2,
+      "expected": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "中文测试 😀 café",
+            "id": "prt_test_0001_中文",
+            "sessionID": "ses_test_unicode",
+            "messageID": "msg_test_0001"
+          },
+          {
+            "type": "text",
+            "text": "emoji 😀😀",
+            "id": "prt_test_0001_😀",
+            "sessionID": "ses_test_unicode",
+            "messageID": "msg_test_0001"
+          }
+        ]
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 7002
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_unicode"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "第二段",
+          "id": "prt_test_0002_中文",
+          "sessionID": "ses_test_unicode",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 7001
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_unicode"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "plain",
+          "id": "prt_test_0001_ascii",
+          "sessionID": "ses_test_unicode",
+          "messageID": "msg_test_0001"
+        },
+        {
+          "type": "text",
+          "text": "中文测试 😀 café",
+          "id": "prt_test_0001_中文",
+          "sessionID": "ses_test_unicode",
+          "messageID": "msg_test_0001"
+        },
+        {
+          "type": "text",
+          "text": "emoji 😀😀",
+          "id": "prt_test_0001_😀",
+          "sessionID": "ses_test_unicode",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Expected part order for msg_test_0001: ascii, 中文, 😀 (ASCII < U+4E2D < U+1F600 in UTF-8 bytes)."
+  ]
+}

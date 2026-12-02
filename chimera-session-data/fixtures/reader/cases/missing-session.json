@@ -1,0 +1,56 @@
+{
+  "id": "missing-session",
+  "description": "no session row: page/stream must throw NotFoundError (probe_session distinguishes it from empty)",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": null,
+    "messages": [],
+    "parts": []
+  },
+  "queries": [
+    {
+      "kind": "page",
+      "limit": 10,
+      "probe_session": true,
+      "expected": {
+        "error": {
+          "name": "NotFoundError",
+          "message": "NotFoundError"
+        }
+      }
+    },
+    {
+      "kind": "stream",
+      "expected": {
+        "error": {
+          "name": "NotFoundError",
+          "message": "NotFoundError"
+        }
+      }
+    },
+    {
+      "kind": "compaction",
+      "expected": {
+        "error": {
+          "name": "NotFoundError",
+          "message": "NotFoundError"
+        }
+      }
+    }
+  ],
+  "golden": null,
+  "golden_error": {
+    "name": "NotFoundError",
+    "message": "NotFoundError"
+  },
+  "notes": [
+    "Native reader must report session_exists=false for the probe page; TS maps it to NotFoundError."
+  ]
+}

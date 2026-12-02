@@ -1,0 +1,186 @@
+{
+  "id": "no-parts-message",
+  "description": "message with no part rows hydrates as parts=[]",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_no_parts",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 11001,
+        "time_updated": 11001,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 11001
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 11002,
+        "time_updated": 11002,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 11002
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0002_a",
+        "message_id": "msg_test_0002",
+        "time_created": 11002,
+        "time_updated": 11002,
+        "data": {
+          "type": "text",
+          "text": "only the second message has parts"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "page",
+      "limit": 10,
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 11001
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_no_parts"
+            },
+            "parts": []
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 11002
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_no_parts"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "only the second message has parts",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_no_parts",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          }
+        ],
+        "more": false,
+        "cursor": null,
+        "next": null
+      }
+    },
+    {
+      "kind": "parts",
+      "messageID": "msg_test_0001",
+      "expected": {
+        "parts": []
+      }
+    },
+    {
+      "kind": "partsTail",
+      "messageID": "msg_test_0001",
+      "limit": 5,
+      "expected": {
+        "parts": []
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 11002
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_no_parts"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "only the second message has parts",
+          "id": "prt_test_0002_a",
+          "sessionID": "ses_test_no_parts",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 11001
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_no_parts"
+      },
+      "parts": []
+    }
+  ]
+}

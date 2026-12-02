@@ -1,0 +1,56 @@
+{
+  "id": "empty-session",
+  "description": "session row exists with zero messages: page returns an empty page, not NotFound",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_empty",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [],
+    "parts": []
+  },
+  "queries": [
+    {
+      "kind": "page",
+      "limit": 10,
+      "probe_session": true,
+      "expected": {
+        "items": [],
+        "more": false,
+        "cursor": null,
+        "next": null
+      }
+    },
+    {
+      "kind": "stream",
+      "expected": {
+        "items": []
+      }
+    },
+    {
+      "kind": "recent",
+      "limit": 5,
+      "expected": {
+        "items": []
+      }
+    }
+  ],
+  "golden": [],
+  "notes": [
+    "Native reader must report session_exists=true for the probe page."
+  ]
+}

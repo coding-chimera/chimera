@@ -85,6 +85,70 @@ export interface HistoryDriver {
   historyDrop(id: number): boolean
 }
 
+export interface ReaderCursor {
+  id: string
+  time: number
+}
+
+export interface ReaderPageOptions {
+  limit: number
+  before?: ReaderCursor
+  pruneCompacted: boolean
+  media?: "full" | "omit"
+  probeSession: boolean
+  hydrateBatch?: number
+}
+
+export interface ReaderMediaOmission {
+  partId: string
+  attachmentIndex?: number
+  mime: string
+  bytes: number
+  filename?: string
+}
+
+export interface ReaderItem {
+  info: unknown
+  parts: unknown[]
+}
+
+export interface ReaderPage {
+  items: ReaderItem[]
+  more: boolean
+  next?: ReaderCursor
+  sessionExists?: boolean
+  media: ReaderMediaOmission[]
+}
+
+export interface ReaderPageJson {
+  json: string
+  more: boolean
+  next?: ReaderCursor
+  sessionExists?: boolean
+  media: ReaderMediaOmission[]
+}
+
+export interface ReaderParts {
+  parts: unknown[]
+  media: ReaderMediaOmission[]
+}
+
+export interface MediaBlob {
+  url: string
+  mime: string
+  bytes: number
+}
+
+export interface ReaderDriver {
+  readerPage(id: number, options: ReaderPageOptions): ReaderPage
+  /** Additive raw-passthrough face (CONTRACT-reader.md §2.7); optional so an
+   * older addon without it still serves the object face. */
+  readerPageJson?(id: number, options: ReaderPageOptions): ReaderPageJson
+  readerParts(id: number, messageID: string, media?: "full" | "omit"): ReaderParts
+  readerPartsTail(id: number, messageID: string, limit: number, media?: "full" | "omit"): ReaderParts
+  readerMediaBlob(id: number, partID: string, attachmentIndex?: number): MediaBlob
+}
+
 export interface SpoolDriver {
   contractInfo(): ContractInfo
   spoolStart(options: SpoolOptions): number
@@ -150,12 +214,16 @@ export interface WriterDriver {
   writerDrop(id: number): boolean
 }
 
-type NativeDriver = SpoolDriver & Partial<HistoryDriver & WriterDriver>
+type NativeDriver = SpoolDriver & Partial<HistoryDriver & WriterDriver & ReaderDriver>
 
 let spoolDriver: SpoolDriver | null | undefined
 let historyDriver: HistoryDriver | null | undefined
 let writerDriver: WriterDriver | null | undefined
+let readerDriver: ReaderDriver | null | undefined
 let writerTestDouble = false
+let readerTestDouble = false
+
+
 
 function artifacts(directory: string) {
   const library = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so"
@@ -251,6 +319,58 @@ export function isWriterDriverTestDouble() {
   return writerTestDouble
 }
 
+const READER_CAPABILITIES = ["reader.page.v1", "reader.parts.v1", "reader.media.v1"] as const
+const READER_METHODS = ["readerPage", "readerParts", "readerPartsTail", "readerMediaBlob"] as const
+
+/**
+ * Fail-closed reader selection (CONTRACT-reader.md §2.1/§2.6): a reader face is
+ * only used when the addon advertises every reader capability and exports every
+ * reader method. Missing ABI major is already rejected by load(); a missing
+ * capability or method means the TS reference arm serves that read.
+ */
+export function getReaderDriver() {
+  if (readerDriver === undefined) {
+    const loaded = load()
+    const capabilities = loaded?.contractInfo().capabilities ?? []
+    readerDriver =
+      loaded &&
+      READER_CAPABILITIES.every((capability) => capabilities.includes(capability)) &&
+      READER_METHODS.every((method) => typeof loaded[method] === "function")
+        ? (loaded as ReaderDriver)
+        : null
+  }
+  return readerDriver
+}
+
+export function setReaderDriverForTests(value: ReaderDriver | null | undefined) {
+  readerTestDouble = value !== undefined
+  readerDriver = value
+  readerJsonAvailable = undefined
+}
+
+export function isReaderDriverTestDouble() {
+  return readerTestDouble
+}
+
+let readerJsonAvailable: boolean | undefined
+
+/**
+ * Additive `format:json` face (CONTRACT-reader.md §2.7): reader.page-json.v1 is
+ * deliberately NOT part of READER_CAPABILITIES, so an older addon without the
+ * json export still serves the object face instead of failing the whole reader
+ * driver closed. Page reads prefer this face and fall back to the object face,
+ * then the TS reference arm.
+ */
+function readerJsonSupported(): boolean {
+  if (readerJsonAvailable !== undefined) return readerJsonAvailable
+  const loaded = load()
+  const capabilities = loaded?.contractInfo().capabilities ?? []
+  readerJsonAvailable =
+    loaded !== null && capabilities.includes("reader.page-json.v1") && typeof loaded.readerPageJson === "function"
+  return readerJsonAvailable
+}
+
+
 type HistoryEntry = {
   driver: HistoryDriver
   handle?: number
@@ -305,7 +425,13 @@ function useHistory<T>(entry: HistoryEntry, run: () => T): T {
   }
 }
 
-async function historyHandle(dbPath: string, sessionID: string) {
+// Synchronous handle acquisition for the reader face. The napi reader exports
+// are synchronous (CONTRACT-reader.md §2.2/§6.8), but building a replica goes
+// through the async `historyRebuild` (spawn_blocking). When no handle exists
+// yet, this read falls back to the TS arm while warming the replica in the
+// background; later reads then use the cached handle. Returns undefined when
+// blocked, unbuilt, or on a failed rebuild.
+function syncHistoryHandle(dbPath: string, sessionID: string) {
   const key = historyKey(dbPath, sessionID)
   if (blockedHistories.has(key)) return
   const driver = getHistoryDriver()
@@ -329,14 +455,27 @@ async function historyHandle(dbPath: string, sessionID: string) {
       created.rebuilding = undefined
       return handle
     })
+    // Fire-and-forget warmup must not surface an unhandled rejection.
+    created.rebuilding.catch(() => {
+      if (histories.get(key) === created) dropHistory(key)
+    })
   }
+  return
+}
+
+async function historyHandle(dbPath: string, sessionID: string) {
+  const key = historyKey(dbPath, sessionID)
+  const handle = syncHistoryHandle(dbPath, sessionID)
+  if (handle !== undefined) return handle
+  const entry = histories.get(key)
+  if (!entry) return
   const rebuilding = entry.rebuilding
+  if (!rebuilding) return
   try {
     return await rebuilding
   } catch {
-    // Drop only when this entry still carries the failed rebuild: a stale
-    // awaiter must not cascade away a newer rebuild on the same entry.
-    if (histories.get(key) === entry && entry.rebuilding === rebuilding) dropHistory(key)
+    // syncHistoryHandle already drops the failed entry; a stale awaiter must
+    // not cascade away a newer rebuild on the same entry.
     return
   }
 }
@@ -474,6 +613,145 @@ export async function readNativeCompaction(
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function isReaderItem(value: unknown): value is ReaderItem {
+  return isRecord(value) && isRecord(value.info) && Array.isArray(value.parts)
+}
+
+function isReaderMedia(value: unknown): value is ReaderMediaOmission {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.partId === "string" &&
+    (value.attachmentIndex === undefined || typeof value.attachmentIndex === "number") &&
+    typeof value.mime === "string" &&
+    typeof value.bytes === "number" &&
+    (value.filename === undefined || typeof value.filename === "string")
+  )
+}
+
+function isReaderPage(value: unknown): value is ReaderPage {
+  if (!isRecord(value)) return false
+  if (!Array.isArray(value.items) || !value.items.every(isReaderItem)) return false
+  if (typeof value.more !== "boolean") return false
+  if (
+    value.more &&
+    !(isRecord(value.next) && typeof value.next.id === "string" && typeof value.next.time === "number")
+  )
+    return false
+  if (value.sessionExists !== undefined && typeof value.sessionExists !== "boolean") return false
+  return Array.isArray(value.media) && value.media.every(isReaderMedia)
+}
+
+function isReaderPageJson(value: unknown): value is ReaderPageJson {
+  if (!isRecord(value)) return false
+  if (typeof value.json !== "string" || typeof value.more !== "boolean") return false
+  if (value.sessionExists !== undefined && typeof value.sessionExists !== "boolean") return false
+  return Array.isArray(value.media) && value.media.every(isReaderMedia)
+}
+
+function isReaderParts(value: unknown): value is ReaderParts {
+  if (!isRecord(value)) return false
+  return Array.isArray(value.parts) && Array.isArray(value.media) && value.media.every(isReaderMedia)
+}
+
+function isMediaBlob(value: unknown): value is MediaBlob {
+  return (
+    isRecord(value) &&
+    typeof value.url === "string" &&
+    typeof value.mime === "string" &&
+    typeof value.bytes === "number"
+  )
+}
+
+/**
+ * Shared fail-closed reader call (CONTRACT-reader.md §2.6): the reader kill
+ * switch short-circuits to the TS arm, capability selection is fail-closed via
+ * getReaderDriver, and any throw or non-conforming payload drops the handle and
+ * returns undefined so the caller serves the TS reference arm instead of handing
+ * an illegal result to consumers.
+ */
+function nativeReader<T>(
+  dbPath: string,
+  sessionID: string,
+  call: (driver: ReaderDriver, handle: number) => unknown,
+  valid: (value: unknown) => value is T,
+  guard?: () => boolean,
+): T | undefined {
+  if (process.env.CHIMERA_SESSION_DATA_READER === "0") return
+  if (guard && !guard()) return
+  const driver = getReaderDriver()
+  if (!driver) return
+  const key = historyKey(dbPath, sessionID)
+  const handle = syncHistoryHandle(dbPath, sessionID)
+  if (handle === undefined) return
+  const entry = currentHistory(key, handle)
+  if (!entry) return
+  try {
+    const result = useHistory(entry, () => call(driver, handle))
+    if (!valid(result)) {
+      dropHistory(key)
+      return
+    }
+    return result
+  } catch {
+    dropHistory(key)
+    return
+  }
+}
+
+export function readNativePage(dbPath: string, sessionID: string, options: ReaderPageOptions) {
+  return nativeReader(dbPath, sessionID, (driver, handle) => driver.readerPage(handle, options), isReaderPage)
+}
+
+/** Additive raw-passthrough page read (CONTRACT-reader.md §2.7). Gated on the
+ * reader.page-json.v1 capability via readerJsonSupported; a missing json face
+ * falls back to readNativePage, then the TS reference arm. */
+export function readNativePageJson(dbPath: string, sessionID: string, options: ReaderPageOptions) {
+  return nativeReader(
+    dbPath,
+    sessionID,
+    (driver, handle) => driver.readerPageJson!(handle, options),
+    isReaderPageJson,
+    readerJsonSupported,
+  )
+}
+
+export function readNativeParts(dbPath: string, sessionID: string, messageID: string, media?: "full" | "omit") {
+  return nativeReader(
+    dbPath,
+    sessionID,
+    (driver, handle) => driver.readerParts(handle, messageID, media),
+    isReaderParts,
+  )
+}
+
+export function readNativePartsTail(
+  dbPath: string,
+  sessionID: string,
+  messageID: string,
+  limit: number,
+  media?: "full" | "omit",
+) {
+  return nativeReader(
+    dbPath,
+    sessionID,
+    (driver, handle) => driver.readerPartsTail(handle, messageID, limit, media),
+    isReaderParts,
+  )
+}
+
+export function readNativeMediaBlob(dbPath: string, sessionID: string, partID: string, attachmentIndex?: number) {
+  return nativeReader(
+    dbPath,
+    sessionID,
+    (driver, handle) => driver.readerMediaBlob(handle, partID, attachmentIndex),
+    isMediaBlob,
+  )
+}
+
 export function disableNativeWriter(dbPath: string, sessionID: string) {
   blockedWriters.add(historyKey(dbPath, sessionID))
   disableNativeHistory(dbPath, sessionID)
@@ -526,3 +804,13 @@ export function stringChunks(text: string, chunkBytes = 64 * 1024): Iterable<Uin
 }
 
 export * as SessionDataPlane from "./data-plane"
+/**
+ * Await the reader replica build so the next synchronous read can use the
+ * native arm. Production warms the handle through the writer path; this is the
+ * explicit pre-warm used by parity tests and any caller that wants a sync read
+ * to hit native on the first call.
+ */
+export function warmNativeHistory(dbPath: string, sessionID: string) {
+  return historyHandle(dbPath, sessionID)
+}
+

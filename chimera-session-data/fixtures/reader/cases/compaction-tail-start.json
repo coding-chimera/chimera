@@ -1,0 +1,908 @@
+{
+  "id": "compaction-tail-start",
+  "description": "tail_start_id moves the retained tail ahead of the compaction boundary in the chronological view",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_compaction_tail",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 1,
+        "time_updated": 1,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 1
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 2,
+        "time_updated": 2,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 2,
+            "completed": 3
+          },
+          "parentID": "msg_test_0001",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "msg_test_0003",
+        "time_created": 3,
+        "time_updated": 3,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 3
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0004",
+        "time_created": 4,
+        "time_updated": 4,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 4,
+            "completed": 5
+          },
+          "parentID": "msg_test_0003",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "msg_test_0005",
+        "time_created": 5,
+        "time_updated": 5,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 5
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0006",
+        "time_created": 6,
+        "time_updated": 6,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 6,
+            "completed": 7
+          },
+          "parentID": "msg_test_0005",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "summary": true,
+          "finish": "stop"
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_a",
+        "message_id": "msg_test_0001",
+        "time_created": 1,
+        "time_updated": 1,
+        "data": {
+          "type": "text",
+          "text": "dropped history"
+        }
+      },
+      {
+        "id": "prt_test_0002_a",
+        "message_id": "msg_test_0002",
+        "time_created": 2,
+        "time_updated": 2,
+        "data": {
+          "type": "text",
+          "text": "dropped answer"
+        }
+      },
+      {
+        "id": "prt_test_0003_a",
+        "message_id": "msg_test_0003",
+        "time_created": 3,
+        "time_updated": 3,
+        "data": {
+          "type": "text",
+          "text": "retained question"
+        }
+      },
+      {
+        "id": "prt_test_0004_a",
+        "message_id": "msg_test_0004",
+        "time_created": 4,
+        "time_updated": 4,
+        "data": {
+          "type": "text",
+          "text": "retained answer"
+        }
+      },
+      {
+        "id": "prt_test_0005_compaction",
+        "message_id": "msg_test_0005",
+        "time_created": 5,
+        "time_updated": 5,
+        "data": {
+          "type": "compaction",
+          "auto": true,
+          "tail_start_id": "msg_test_0003"
+        }
+      },
+      {
+        "id": "prt_test_0006_summary",
+        "message_id": "msg_test_0006",
+        "time_created": 6,
+        "time_updated": 6,
+        "data": {
+          "type": "text",
+          "text": "tail summary"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "stream",
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "tail summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "tail_start_id": "msg_test_0003",
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained answer",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained question",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 2,
+                "completed": 3
+              },
+              "parentID": "msg_test_0001",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "dropped answer",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "dropped history",
+                "id": "prt_test_0001_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "compaction",
+      "expected": {
+        "messages": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "tail_start_id": "msg_test_0003",
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "tail summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained question",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained answer",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          }
+        ],
+        "raw": [
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "tail summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "tail_start_id": "msg_test_0003",
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained answer",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "retained question",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_tail",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          }
+        ],
+        "hasRemoteCompaction": false
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 6,
+          "completed": 7
+        },
+        "parentID": "msg_test_0005",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "summary": true,
+        "finish": "stop",
+        "id": "msg_test_0006",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "tail summary",
+          "id": "prt_test_0006_summary",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0006"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 5
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0005",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "compaction",
+          "auto": true,
+          "tail_start_id": "msg_test_0003",
+          "id": "prt_test_0005_compaction",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0005"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 4,
+          "completed": 5
+        },
+        "parentID": "msg_test_0003",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "id": "msg_test_0004",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "retained answer",
+          "id": "prt_test_0004_a",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0004"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 3
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0003",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "retained question",
+          "id": "prt_test_0003_a",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0003"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 2,
+          "completed": 3
+        },
+        "parentID": "msg_test_0001",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "dropped answer",
+          "id": "prt_test_0002_a",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_compaction_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "dropped history",
+          "id": "prt_test_0001_a",
+          "sessionID": "ses_test_compaction_tail",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ]
+}

@@ -2,9 +2,13 @@ use napi_derive::napi;
 use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Ref, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const CLEARED_TOOL_OUTPUT: &str = "[Old tool result content cleared]";
+/// Upper bound for `PRAGMA mmap_size` on the read-only reader connection; the
+/// kernel maps only as much of the database/WAL as actually exists.
+const MMAP_SIZE_BYTES: i64 = 256 * 1024 * 1024;
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -50,6 +54,85 @@ pub struct CompactionView {
     pub has_remote_compaction: bool,
 }
 
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderCursor {
+    pub id: String,
+    pub time: i64,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderPageOptions {
+    pub limit: u32,
+    pub before: Option<ReaderCursor>,
+    /// Mirror the compaction view prune semantics; page defaults to false.
+    pub prune_compacted: bool,
+    /// "full" | "omit"; None is equivalent to "full".
+    pub media: Option<String>,
+    /// Only the first page/first probe sets this: distinguish an empty session
+    /// from a session that does not exist when the result set is empty.
+    pub probe_session: bool,
+    /// Part query batch size by message id; None defaults to 20 (HYDRATE_BATCH).
+    pub hydrate_batch: Option<u32>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderItem {
+    pub info: Value,
+    pub parts: Vec<Value>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct MediaOmission {
+    pub part_id: String,
+    /// None = the FilePart's own url; Some(i) = ToolStateCompleted.attachments[i].
+    pub attachment_index: Option<u32>,
+    pub mime: String,
+    pub bytes: u32,
+    pub filename: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderPage {
+    pub items: Vec<ReaderItem>,
+    pub more: bool,
+    /// Present only when `more`; the TS side owns cursor string encoding.
+    pub next: Option<ReaderCursor>,
+    /// Present only when `probe_session` && items is empty.
+    pub session_exists: Option<bool>,
+    pub media: Vec<MediaOmission>,
+}
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderPageJson {
+    /// Projected `WithParts[]` page array as a JSON string; TS parses it once.
+    pub json: String,
+    pub more: bool,
+    /// Present only when `more`; the TS side owns cursor string encoding.
+    pub next: Option<ReaderCursor>,
+    /// Present only when `probe_session` && items is empty.
+    pub session_exists: Option<bool>,
+    pub media: Vec<MediaOmission>,
+}
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct ReaderParts {
+    pub parts: Vec<Value>,
+    pub media: Vec<MediaOmission>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct MediaBlob {
+    pub url: String,
+    pub mime: String,
+    pub bytes: u32,
+}
+
 #[derive(Clone, Debug)]
 struct MessageEntry {
     time_updated: i64,
@@ -69,6 +152,7 @@ struct PartEntry {
 pub struct HistoryReplica {
     session_id: String,
     database_path: Option<String>,
+    connection: RefCell<Option<Connection>>,
     messages: BTreeMap<(i64, String), MessageEntry>,
     parts: BTreeMap<(i64, String), PartEntry>,
 }
@@ -78,6 +162,7 @@ impl HistoryReplica {
         Self {
             session_id,
             database_path: None,
+            connection: RefCell::new(None),
             messages: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
@@ -222,6 +307,630 @@ impl HistoryReplica {
         })
     }
 
+    /// Generic paginated read: newest-first window of `(time_created, id)` keys
+    /// returned oldest-first, with parts hydrated in bounded batches.
+    pub fn read_page(&self, options: &ReaderPageOptions) -> Result<ReaderPage, String> {
+        let media = MediaMode::parse(options.media.as_deref())?;
+        let limit = options.limit as usize;
+        let hydrate_batch = options.hydrate_batch.unwrap_or(20).max(1) as usize;
+        let before = options.before.as_ref().map(|cursor| (cursor.time, cursor.id.clone()));
+        let keys = self
+            .messages
+            .keys()
+            .rev()
+            .filter(|key| before.as_ref().map_or(true, |cursor| **key < *cursor))
+            .take(limit.saturating_add(1))
+            .cloned()
+            .collect::<Vec<_>>();
+        let more = keys.len() > limit;
+        let slice = &keys[..keys.len().min(limit)];
+        let connection = self.connection()?;
+        let mut media_omissions = Vec::new();
+        let mut items = Vec::with_capacity(slice.len());
+        if !slice.is_empty() {
+            let (mut message_data, mut part_data) = self.load_page_rows(connection.as_deref(), slice, hydrate_batch)?;
+            for (_, message_id) in slice.iter().rev() {
+                let data = message_data
+                    .remove(message_id)
+                    .ok_or_else(|| format!("history message missing from SQLite: {message_id}"))?;
+                let info = row_value(
+                    data,
+                    &[
+                        ("id", message_id.as_str()),
+                        ("sessionID", self.session_id.as_str()),
+                    ],
+                )?;
+                let parts = self.project_parts(
+                    part_data.remove(message_id).unwrap_or_default(),
+                    message_id,
+                    options.prune_compacted,
+                    media,
+                    &mut media_omissions,
+                )?;
+                items.push(ReaderItem { info, parts });
+            }
+        }
+        let next = if more {
+            slice.last().map(|(time, id)| ReaderCursor {
+                id: id.clone(),
+                time: *time,
+            })
+        } else {
+            None
+        };
+        let session_exists = if options.probe_session && items.is_empty() {
+            Some(self.session_exists(connection.as_deref())?)
+        } else {
+            None
+        };
+        Ok(ReaderPage {
+            items,
+            more,
+            next,
+            session_exists,
+            media: media_omissions,
+        })
+}
+
+    /// Raw-passthrough page read for the `format:json` exit. Full-media,
+    /// unpruned reads splice ids onto the raw DB row bytes without serde
+    /// parsing the inner values; media-omit and pruned reads fall back to the
+    /// object face and serialize it once.
+    pub fn read_page_json(&self, options: &ReaderPageOptions) -> Result<ReaderPageJson, String> {
+        let media = MediaMode::parse(options.media.as_deref())?;
+        if media != MediaMode::Full || options.prune_compacted {
+            let page = self.read_page(options)?;
+            let items = page
+                .items
+                .into_iter()
+                .map(|item| {
+                    let mut object = serde_json::Map::new();
+                    object.insert("info".to_string(), item.info);
+                    object.insert("parts".to_string(), Value::Array(item.parts));
+                    Value::Object(object)
+                })
+                .collect::<Vec<_>>();
+            let json = serde_json::to_string(&items)
+                .map_err(|error| format!("failed to serialize reader page: {error}"))?;
+            return Ok(ReaderPageJson {
+                json,
+                more: page.more,
+                next: page.next,
+                session_exists: page.session_exists,
+                media: page.media,
+            });
+        }
+        let limit = options.limit as usize;
+        let hydrate_batch = options.hydrate_batch.unwrap_or(20).max(1) as usize;
+        let before = options.before.as_ref().map(|cursor| (cursor.time, cursor.id.clone()));
+        let keys = self
+            .messages
+            .keys()
+            .rev()
+            .filter(|key| before.as_ref().map_or(true, |cursor| **key < *cursor))
+            .take(limit.saturating_add(1))
+            .cloned()
+            .collect::<Vec<_>>();
+        let more = keys.len() > limit;
+        let slice = &keys[..keys.len().min(limit)];
+        let connection = self.connection()?;
+        let mut json = String::from("[");
+        if !slice.is_empty() {
+            let (mut message_data, mut part_data) =
+                self.load_page_rows_raw(connection.as_deref(), slice, hydrate_batch)?;
+            let cap = message_data.values().map(|data| data.len()).sum::<usize>()
+                + part_data
+                    .values()
+                    .map(|rows| rows.iter().map(|(_, data)| data.len()).sum::<usize>())
+                    .sum::<usize>()
+                + slice.len() * 96
+                + 64;
+            json.reserve(cap);
+            for (index, (_, message_id)) in slice.iter().rev().enumerate() {
+                if index > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"info\":");
+                let data = message_data
+                    .remove(message_id)
+                    .ok_or_else(|| format!("history message missing from SQLite: {message_id}"))?;
+                push_raw_object(
+                    &mut json,
+                    &data,
+                    &[
+                        ("id", message_id.as_str()),
+                        ("sessionID", self.session_id.as_str()),
+                    ],
+                )?;
+                json.push_str(",\"parts\":[");
+                let mut rows = part_data.remove(message_id).unwrap_or_default();
+                rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+                for (part_index, (part_id, data)) in rows.iter().enumerate() {
+                    if part_index > 0 {
+                        json.push(',');
+                    }
+                    push_raw_object(
+                        &mut json,
+                        data,
+                        &[
+                            ("id", part_id.as_str()),
+                            ("sessionID", self.session_id.as_str()),
+                            ("messageID", message_id.as_str()),
+                        ],
+                    )?;
+                }
+                json.push_str("]}");
+            }
+        }
+        json.push(']');
+        let next = if more {
+            slice.last().map(|(time, id)| ReaderCursor {
+                id: id.clone(),
+                time: *time,
+            })
+        } else {
+            None
+        };
+        let session_exists = if options.probe_session && slice.is_empty() {
+            Some(self.session_exists(connection.as_deref())?)
+        } else {
+            None
+        };
+        Ok(ReaderPageJson {
+            json,
+            more,
+            next,
+            session_exists,
+            media: Vec::new(),
+        })
+    }
+
+    /// Ascending part-id order for one message (never `time_updated`).
+    pub fn read_parts(&self, message_id: &str, media: Option<&str>) -> Result<ReaderParts, String> {
+        let media = MediaMode::parse(media)?;
+        let connection = self.connection()?;
+        let rows = self.part_rows(connection.as_deref(), message_id, None)?;
+        let mut media_omissions = Vec::new();
+        let parts = self.project_parts(rows, message_id, false, media, &mut media_omissions)?;
+        Ok(ReaderParts {
+            parts,
+            media: media_omissions,
+        })
+    }
+
+    /// The last `limit` parts of one message, still returned in ascending id order.
+    pub fn read_parts_tail(
+        &self,
+        message_id: &str,
+        limit: u32,
+        media: Option<&str>,
+    ) -> Result<ReaderParts, String> {
+        let media = MediaMode::parse(media)?;
+        let connection = self.connection()?;
+        let rows = self.part_rows(connection.as_deref(), message_id, Some(limit as usize))?;
+        let mut media_omissions = Vec::new();
+        let parts = self.project_parts(rows, message_id, false, media, &mut media_omissions)?;
+        Ok(ReaderParts {
+            parts,
+            media: media_omissions,
+        })
+    }
+
+    /// On-demand media read: return the original `data:` URL for a part (or one
+    /// of its tool attachments) without caching, writing, or touching history_hash.
+    pub fn read_media_blob(
+        &self,
+        part_id: &str,
+        attachment_index: Option<u32>,
+    ) -> Result<MediaBlob, String> {
+        let data = self.part_data_by_id(part_id)?;
+        let value: Value =
+            serde_json::from_str(&data).map_err(|error| format!("invalid history JSON: {error}"))?;
+        let (url, mime) = match attachment_index {
+            None => {
+                let url = value
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("part has no url: {part_id}"))?;
+                let mime = value
+                    .get("mime")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| data_url_mime(url))
+                    .ok_or_else(|| format!("part has no mime: {part_id}"))?;
+                (url.to_string(), mime)
+            }
+            Some(index) => {
+                let attachment = value
+                    .get("state")
+                    .and_then(|state| state.get("attachments"))
+                    .and_then(Value::as_array)
+                    .and_then(|attachments| attachments.get(index as usize))
+                    .ok_or_else(|| format!("attachment {index} missing on part: {part_id}"))?;
+                let url = attachment
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("attachment {index} has no url on part: {part_id}"))?;
+                let mime = attachment
+                    .get("mime")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| data_url_mime(url))
+                    .ok_or_else(|| format!("attachment {index} has no mime on part: {part_id}"))?;
+                (url.to_string(), mime)
+            }
+        };
+        Ok(MediaBlob {
+            bytes: url.len() as u32,
+            url,
+            mime,
+        })
+    }
+
+    /// Lazily open one read-only connection per replica and reuse it across
+    /// every reader call. The replica already lives behind a session lock, so
+    /// the connection is opened once instead of once per `read_page`/`read_parts`/
+    /// `read_parts_tail`/`read_media_blob` call.
+fn connection(&self) -> Result<Option<Ref<'_, Connection>>, String> {
+if self.database_path.is_none() {
+return Ok(None);
+}
+let needs_open = self.connection.borrow().is_none();
+if needs_open {
+let path = self.database_path.as_deref().unwrap_or_default();
+let opened = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| format!("failed to open history database: {error}"))?;
+            // Reader rows are TEXT blobs that can be many MB (tool outputs, base64
+            // media). Without mmap SQLite copies each value through its
+            // overflow-page loop and re-validates UTF-8, which dominated a 2MB
+            // page read (~0.44ms of ~0.85ms). Mapping the database/WAL lets the
+            // reader hand out page-backed slices instead; the pragma is
+            // best-effort and ignored where mmap is unavailable.
+            let _ = opened.pragma_update(None, "mmap_size", MMAP_SIZE_BYTES);
+*self.connection.borrow_mut() = Some(opened);
+}
+Ok(Some(Ref::map(self.connection.borrow(), |slot| {
+slot.as_ref().expect("history connection opened above")
+})))
+}
+
+    fn load_page_rows(
+        &self,
+        connection: Option<&Connection>,
+        ids: &[(i64, String)],
+        hydrate_batch: usize,
+    ) -> Result<(HashMap<String, Value>, HashMap<String, Vec<(String, Value)>>), String> {
+        match connection {
+            Some(connection) => {
+                let placeholders = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("?{}", index + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let message_parameters = || {
+                    let mut values = vec![SqlValue::Text(self.session_id.clone())];
+                    values.extend(ids.iter().map(|(_, id)| SqlValue::Text(id.clone())));
+                    values
+                };
+                let mut message_statement = connection
+                    .prepare_cached(&format!(
+                        "SELECT id, data FROM message WHERE session_id = ?1 AND id IN ({placeholders})"
+                    ))
+                    .map_err(|error| error.to_string())?;
+                let message_rows = message_statement
+                    .query_map(rusqlite::params_from_iter(message_parameters()), |row| {
+                        Ok((row.get::<_, String>(0)?, parse_row_json(row, 1)?))
+                    })
+                    .map_err(|error| error.to_string())?;
+                let mut message_data = HashMap::new();
+                for row in message_rows {
+                    let (id, data) = row.map_err(|error| error.to_string())?;
+                    message_data.insert(id, data);
+                }
+                let mut part_data: HashMap<String, Vec<(String, Value)>> = HashMap::new();
+                for chunk in ids.chunks(hydrate_batch) {
+                    let placeholders = chunk
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| format!("?{}", index + 2))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let parameters = || {
+                        let mut values = vec![SqlValue::Text(self.session_id.clone())];
+                        values.extend(chunk.iter().map(|(_, id)| SqlValue::Text(id.clone())));
+                        values
+                    };
+                    let mut part_statement = connection
+                        .prepare_cached(&format!(
+                            "SELECT id, message_id, data FROM part WHERE session_id = ?1 AND message_id IN ({placeholders}) ORDER BY message_id, id"
+                        ))
+                        .map_err(|error| error.to_string())?;
+                    let part_rows = part_statement
+                        .query_map(rusqlite::params_from_iter(parameters()), |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                parse_row_json(row, 2)?,
+                            ))
+                        })
+                        .map_err(|error| error.to_string())?;
+                    for row in part_rows {
+                        let (id, message_id, data) = row.map_err(|error| error.to_string())?;
+                        part_data.entry(message_id).or_default().push((id, data));
+                    }
+                }
+                Ok((message_data, part_data))
+            }
+            None => {
+                let mut message_data = HashMap::new();
+                for key in ids {
+                    let entry = self
+                        .messages
+                        .get(key)
+                        .ok_or_else(|| format!("history message missing from replica: {}", key.1))?;
+                    message_data.insert(key.1.clone(), parse_data(entry.data.as_deref().unwrap_or_default())?);
+                }
+                let wanted = ids
+                    .iter()
+                    .map(|(_, id)| id.as_str())
+                    .collect::<HashSet<_>>();
+                let mut part_data: HashMap<String, Vec<(String, Value)>> = HashMap::new();
+                for ((_, part_id), part) in &self.parts {
+                    if wanted.contains(part.message_id.as_str()) {
+                        part_data
+                            .entry(part.message_id.clone())
+                            .or_default()
+                            .push((
+                                part_id.clone(),
+                                parse_data(part.data.as_deref().unwrap_or_default())?,
+                            ));
+                    }
+                }
+                for entries in part_data.values_mut() {
+                    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                }
+                Ok((message_data, part_data))
+            }
+        }
+    }
+
+    /// Mirror of `load_page_rows` that keeps each `data` column as the raw
+    /// JSON string instead of parsing it, so the raw-passthrough path never
+    /// allocates a `Value` for multi-MB tool output or base64 media.
+    fn load_page_rows_raw(
+        &self,
+        connection: Option<&Connection>,
+        ids: &[(i64, String)],
+        hydrate_batch: usize,
+    ) -> Result<(HashMap<String, String>, HashMap<String, Vec<(String, String)>>), String> {
+        match connection {
+            Some(connection) => {
+                let placeholders = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("?{}", index + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let message_parameters = || {
+                    let mut values = vec![SqlValue::Text(self.session_id.clone())];
+                    values.extend(ids.iter().map(|(_, id)| SqlValue::Text(id.clone())));
+                    values
+                };
+                let mut message_statement = connection
+                    .prepare_cached(&format!(
+                        "SELECT id, data FROM message WHERE session_id = ?1 AND id IN ({placeholders})"
+                    ))
+                    .map_err(|error| error.to_string())?;
+                let message_rows = message_statement
+                    .query_map(rusqlite::params_from_iter(message_parameters()), |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|error| error.to_string())?;
+                let mut message_data = HashMap::new();
+                for row in message_rows {
+                    let (id, data) = row.map_err(|error| error.to_string())?;
+                    message_data.insert(id, data);
+                }
+                let mut part_data: HashMap<String, Vec<(String, String)>> = HashMap::new();
+                for chunk in ids.chunks(hydrate_batch) {
+                    let placeholders = chunk
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| format!("?{}", index + 2))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let parameters = || {
+                        let mut values = vec![SqlValue::Text(self.session_id.clone())];
+                        values.extend(chunk.iter().map(|(_, id)| SqlValue::Text(id.clone())));
+                        values
+                    };
+                    let mut part_statement = connection
+                        .prepare_cached(&format!(
+                            "SELECT id, message_id, data FROM part WHERE session_id = ?1 AND message_id IN ({placeholders}) ORDER BY message_id, id"
+                        ))
+                        .map_err(|error| error.to_string())?;
+                    let part_rows = part_statement
+                        .query_map(rusqlite::params_from_iter(parameters()), |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        })
+                        .map_err(|error| error.to_string())?;
+                    for row in part_rows {
+                        let (id, message_id, data) = row.map_err(|error| error.to_string())?;
+                        part_data.entry(message_id).or_default().push((id, data));
+                    }
+                }
+                Ok((message_data, part_data))
+            }
+            None => {
+                let mut message_data = HashMap::new();
+                for key in ids {
+                    let entry = self
+                        .messages
+                        .get(key)
+                        .ok_or_else(|| format!("history message missing from replica: {}", key.1))?;
+                    message_data.insert(key.1.clone(), entry.data.clone().unwrap_or_default());
+                }
+                let wanted = ids
+                    .iter()
+                    .map(|(_, id)| id.as_str())
+                    .collect::<HashSet<_>>();
+                let mut part_data: HashMap<String, Vec<(String, String)>> = HashMap::new();
+                for ((_, part_id), part) in &self.parts {
+                    if wanted.contains(part.message_id.as_str()) {
+                        part_data
+                            .entry(part.message_id.clone())
+                            .or_default()
+                            .push((part_id.clone(), part.data.clone().unwrap_or_default()));
+                    }
+                }
+                for entries in part_data.values_mut() {
+                    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                }
+                Ok((message_data, part_data))
+            }
+        }
+    }
+
+    fn project_parts(
+        &self,
+        rows: Vec<(String, Value)>,
+        message_id: &str,
+        prune_compacted: bool,
+        media: MediaMode,
+        media_omissions: &mut Vec<MediaOmission>,
+    ) -> Result<Vec<Value>, String> {
+        let mut parts = Vec::with_capacity(rows.len());
+        for (part_id, data) in rows {
+            let mut value = row_value(
+                data,
+                &[
+                    ("id", part_id.as_str()),
+                    ("sessionID", self.session_id.as_str()),
+                    ("messageID", message_id),
+                ],
+            )?;
+            if prune_compacted {
+                prune_compacted_part(&mut value);
+            }
+            if media == MediaMode::Omit {
+                omit_media(&mut value, &part_id, media_omissions);
+            }
+            parts.push(value);
+        }
+        Ok(parts)
+    }
+
+    fn part_rows(
+        &self,
+        connection: Option<&Connection>,
+        message_id: &str,
+        tail: Option<usize>,
+    ) -> Result<Vec<(String, Value)>, String> {
+        match connection {
+            Some(connection) => {
+                let (sql, parameters) = match tail {
+                    Some(limit) => (
+                        "SELECT id, data FROM part WHERE message_id = ?1 ORDER BY id DESC LIMIT ?2",
+                        vec![
+                            SqlValue::Text(message_id.to_string()),
+                            SqlValue::Integer(limit as i64),
+                        ],
+                    ),
+                    None => (
+                        "SELECT id, data FROM part WHERE message_id = ?1 ORDER BY id",
+                        vec![SqlValue::Text(message_id.to_string())],
+                    ),
+                };
+                let mut statement = connection
+                    .prepare(sql)
+                    .map_err(|error| error.to_string())?;
+                let rows = statement
+                    .query_map(rusqlite::params_from_iter(parameters), |row| {
+                        Ok((row.get::<_, String>(0)?, parse_row_json(row, 1)?))
+                    })
+                    .map_err(|error| error.to_string())?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row.map_err(|error| error.to_string())?);
+                }
+                if tail.is_some() {
+                    out.reverse();
+                }
+                Ok(out)
+            }
+            None => {
+                let mut rows = self
+                    .parts
+                    .iter()
+                    .filter(|(_, part)| part.message_id == message_id)
+                    .map(|((_, id), part)| {
+                        Ok((
+                            id.clone(),
+                            parse_data(part.data.as_deref().unwrap_or_default())?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+                if let Some(limit) = tail {
+                    if limit < rows.len() {
+                        rows = rows[rows.len() - limit..].to_vec();
+                    }
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    fn part_data_by_id(&self, part_id: &str) -> Result<String, String> {
+        match self.connection()? {
+            Some(connection) => {
+                let mut statement = connection
+                    .prepare(
+                        "SELECT part.data FROM part JOIN message ON part.message_id = message.id WHERE part.id = ?1 AND message.session_id = ?2",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let mut rows = statement
+                    .query(rusqlite::params_from_iter(vec![
+                        SqlValue::Text(part_id.to_string()),
+                        SqlValue::Text(self.session_id.clone()),
+                    ]))
+                    .map_err(|error| error.to_string())?;
+                match rows.next().map_err(|error| error.to_string())? {
+                    Some(row) => row.get::<_, String>(0).map_err(|error| error.to_string()),
+                    None => Err(format!("part not found: {part_id}")),
+                }
+            }
+            None => self
+                .parts
+                .iter()
+                .find(|((_, id), _)| id == part_id)
+                .map(|(_, part)| part.data.clone().unwrap_or_default())
+                .ok_or_else(|| format!("part not found: {part_id}")),
+        }
+    }
+
+    fn session_exists(&self, connection: Option<&Connection>) -> Result<bool, String> {
+        match connection {
+            Some(connection) => {
+                let mut statement = connection
+                    .prepare("SELECT 1 FROM session WHERE id = ?1 LIMIT 1")
+                    .map_err(|error| error.to_string())?;
+                let mut rows = statement
+                    .query(rusqlite::params_from_iter(vec![SqlValue::Text(
+                        self.session_id.clone(),
+                    )]))
+                    .map_err(|error| error.to_string())?;
+                Ok(rows.next().map_err(|error| error.to_string())?.is_some())
+            }
+            None => Ok(true),
+        }
+    }
+
     fn project(&self, prune_compacted: bool) -> Result<Vec<Value>, String> {
         if self.database_path.is_some() {
             return self.project_sparse(prune_compacted);
@@ -271,11 +980,9 @@ impl HistoryReplica {
     }
 
     fn project_sparse(&self, prune_compacted: bool) -> Result<Vec<Value>, String> {
-        let connection = Connection::open_with_flags(
-            self.database_path.as_deref().unwrap_or_default(),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|error| format!("failed to open history database: {error}"))?;
+        let connection = self
+            .connection()?
+            .ok_or_else(|| "history database path is missing".to_string())?;
         let ids = self.messages.keys().rev().cloned().collect::<Vec<_>>();
         let mut messages = Vec::with_capacity(ids.len());
         for page in ids.chunks(50) {
@@ -287,11 +994,9 @@ impl HistoryReplica {
     }
 
     fn project_sparse_compacted(&self, mode: &str) -> Result<(Vec<Value>, bool), String> {
-        let connection = Connection::open_with_flags(
-            self.database_path.as_deref().unwrap_or_default(),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|error| format!("failed to open history database: {error}"))?;
+        let connection = self
+            .connection()?
+            .ok_or_else(|| "history database path is missing".to_string())?;
         let ids = self.messages.keys().rev().cloned().collect::<Vec<_>>();
         let mut messages = Vec::with_capacity(ids.len());
         for page in ids.chunks(50) {
@@ -452,8 +1157,10 @@ fn data_hash(canonical: &str) -> String {
 }
 
 fn row_object(data: &str, ids: &[(&str, &str)]) -> Result<Value, String> {
-    let mut value: Value =
-        serde_json::from_str(data).map_err(|error| format!("invalid history JSON: {error}"))?;
+    row_value(parse_data(data)?, ids)
+}
+
+fn row_value(mut value: Value, ids: &[(&str, &str)]) -> Result<Value, String> {
     let object = value
         .as_object_mut()
         .ok_or_else(|| "history row data must be a JSON object".to_string())?;
@@ -461,6 +1168,57 @@ fn row_object(data: &str, ids: &[(&str, &str)]) -> Result<Value, String> {
         object.insert((*key).to_string(), Value::String((*id).to_string()));
     }
     Ok(value)
+}
+
+/// Splice `ids` onto the front of a raw JSON object string without parsing it.
+/// Everything after the leading `{` is preserved verbatim, so parity with the
+/// object face holds by construction (no number/unicode normalization).
+fn push_raw_object(out: &mut String, data: &str, ids: &[(&str, &str)]) -> Result<(), String> {
+    let trimmed = data.trim_start();
+    if !trimmed.starts_with('{') {
+        return Err("history row data must be a JSON object".to_string());
+    }
+    out.push('{');
+    for (key, id) in ids {
+        out.push_str(&serde_json::to_string(key).map_err(|error| error.to_string())?);
+        out.push(':');
+        out.push_str(&serde_json::to_string(id).map_err(|error| error.to_string())?);
+        out.push(',');
+    }
+    let rest = &trimmed[1..];
+    if rest.trim_start().starts_with('}') {
+        out.pop();
+    }
+    out.push_str(rest);
+    Ok(())
+}
+
+/// Test-only convenience wrapper: allocate a fresh string per object.
+/// Production paths write straight into the page buffer via [`push_raw_object`].
+#[cfg(test)]
+fn project_raw_object(data: &str, ids: &[(&str, &str)]) -> Result<String, String> {
+    let mut out = String::new();
+    push_raw_object(&mut out, data, ids)?;
+    Ok(out)
+}
+
+fn parse_data(data: &str) -> Result<Value, String> {
+    serde_json::from_str(data).map_err(|error| format!("invalid history JSON: {error}"))
+}
+
+/// Parse a JSON TEXT column from the borrowed row bytes. `row.get::<_, String>`
+/// copies the whole value into a fresh `String` (and validates UTF-8) before we
+/// hand it to `serde_json`; parsing from the borrowed slice skips that extra
+/// copy for multi-MB part rows.
+fn parse_row_json(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Value> {
+    let bytes = row.get_ref(index)?.as_bytes()?;
+    serde_json::from_slice(bytes).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
 
 fn prune_compacted_part(part: &mut Value) {
@@ -479,6 +1237,106 @@ fn prune_compacted_part(part: &mut Value) {
         Value::String(CLEARED_TOOL_OUTPUT.to_string()),
     );
     state.remove("attachments");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaMode {
+    Full,
+    Omit,
+}
+
+impl MediaMode {
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("full") => Ok(MediaMode::Full),
+            Some("omit") => Ok(MediaMode::Omit),
+            Some(other) => Err(format!("invalid media mode: {other}")),
+        }
+    }
+}
+
+/// MIME type from a `data:<mime>[;...],<payload>` URL, if it declares one.
+fn data_url_mime(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("data:")?;
+    let end = rest.find(|c| c == ';' || c == ',').unwrap_or(rest.len());
+    let mime = &rest[..end];
+    (!mime.is_empty()).then(|| mime.to_string())
+}
+
+/// Replace `data:` media URLs with stable placeholders and record the omitted
+/// bytes in the sidecar. Non-`data:` URLs are references already and stay put.
+fn omit_media(part: &mut Value, part_id: &str, media_omissions: &mut Vec<MediaOmission>) {
+    match part.get("type").and_then(Value::as_str) {
+        Some("file") => {
+            let Some(url) = part.get("url").and_then(Value::as_str) else {
+                return;
+            };
+            if !url.starts_with("data:") {
+                return;
+            }
+            let mime = part
+                .get("mime")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| data_url_mime(url))
+                .unwrap_or_default();
+            let filename = part.get("filename").and_then(Value::as_str).map(str::to_string);
+            let bytes = url.len() as u32;
+            let placeholder = format!("chimera-media://omitted/{part_id}/self");
+            if let Some(object) = part.as_object_mut() {
+                object.insert("url".to_string(), Value::String(placeholder));
+            }
+            media_omissions.push(MediaOmission {
+                part_id: part_id.to_string(),
+                attachment_index: None,
+                mime,
+                bytes,
+                filename,
+            });
+        }
+        Some("tool") => {
+            let Some(state) = part.get_mut("state").and_then(Value::as_object_mut) else {
+                return;
+            };
+            if state.get("status").and_then(Value::as_str) != Some("completed") {
+                return;
+            }
+            let Some(attachments) = state.get_mut("attachments").and_then(Value::as_array_mut) else {
+                return;
+            };
+            for (index, attachment) in attachments.iter_mut().enumerate() {
+                let Some(url) = attachment.get("url").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !url.starts_with("data:") {
+                    continue;
+                }
+                let mime = attachment
+                    .get("mime")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| data_url_mime(url))
+                    .unwrap_or_default();
+                let filename = attachment
+                    .get("filename")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let bytes = url.len() as u32;
+                let placeholder = format!("chimera-media://omitted/{part_id}/{index}");
+                if let Some(object) = attachment.as_object_mut() {
+                    object.insert("url".to_string(), Value::String(placeholder));
+                }
+                media_omissions.push(MediaOmission {
+                    part_id: part_id.to_string(),
+                    attachment_index: Some(index as u32),
+                    mime,
+                    bytes,
+                    filename,
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 fn truthy(value: &Value) -> bool {
@@ -1242,5 +2100,405 @@ mod tests {
         let view = history.compaction_view("local", None).unwrap();
         assert!(!view.has_remote_compaction);
         assert_eq!(ids(&view.json), vec!["msg_a", "msg_b", "msg_c"]);
+    }
+
+    fn reader_options(media: Option<&str>, prune_compacted: bool) -> ReaderPageOptions {
+        ReaderPageOptions {
+            limit: 50,
+            before: None,
+            prune_compacted,
+            media: media.map(str::to_string),
+            probe_session: false,
+            hydrate_batch: None,
+        }
+    }
+
+    fn media_history() -> HistoryReplica {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        history
+            .upsert_message(message("msg_a", 1, 1, r#"{"role":"user"}"#))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_file",
+                "msg_a",
+                2,
+                r#"{"type":"file","mime":"image/png","filename":"test.png","url":"data:image/png;base64,AAAA"}"#,
+            ))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_tool_compact",
+                "msg_a",
+                3,
+                r#"{"type":"tool","tool":"bash","state":{"status":"completed","output":"SECRET","input":{},"title":"t","metadata":{},"time":{"start":1,"end":2,"compacted":5},"attachments":[{"type":"file","mime":"image/png","url":"data:image/png;base64,AA=="}]}}"#,
+            ))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_tool_fresh",
+                "msg_a",
+                4,
+                r#"{"type":"tool","tool":"bash","state":{"status":"completed","output":"FRESH","input":{},"title":"t","metadata":{},"time":{"start":1,"end":2},"attachments":[{"type":"file","mime":"image/jpeg","url":"data:image/jpeg;base64,BB=="}]}}"#,
+            ))
+            .unwrap();
+        history
+    }
+
+    fn find_part<'a>(parts: &'a [Value], id: &str) -> &'a Value {
+        parts
+            .iter()
+            .find(|part| part["id"] == Value::String(id.to_string()))
+            .unwrap_or_else(|| panic!("missing part {id}"))
+    }
+
+    #[test]
+    fn reader_page_full_media_keeps_payload_and_prune_clears_compacted_tool() {
+        let history = media_history();
+        let page = history.read_page(&reader_options(None, false)).unwrap();
+        assert!(!page.more);
+        assert!(page.media.is_empty());
+        let parts = &page.items[0].parts;
+        assert_eq!(
+            find_part(parts, "prt_file")["url"],
+            "data:image/png;base64,AAAA"
+        );
+        let compacted = find_part(parts, "prt_tool_compact");
+        assert_eq!(compacted["state"]["output"], "SECRET");
+        assert!(compacted["state"].get("attachments").is_some());
+
+        let pruned = history.read_page(&reader_options(None, true)).unwrap();
+        assert!(pruned.media.is_empty());
+        let parts = &pruned.items[0].parts;
+        assert_eq!(
+            find_part(parts, "prt_file")["url"],
+            "data:image/png;base64,AAAA"
+        );
+        let compacted = find_part(parts, "prt_tool_compact");
+        assert_eq!(compacted["state"]["output"], CLEARED_TOOL_OUTPUT);
+        assert!(compacted["state"].get("attachments").is_none());
+        let fresh = find_part(parts, "prt_tool_fresh");
+        assert_eq!(fresh["state"]["output"], "FRESH");
+        assert!(fresh["state"].get("attachments").is_some());
+    }
+
+    #[test]
+    fn reader_page_omit_media_replaces_data_urls_and_reports_sidecar() {
+        let history = media_history();
+        let page = history.read_page(&reader_options(Some("omit"), false)).unwrap();
+        let parts = &page.items[0].parts;
+        assert_eq!(
+            find_part(parts, "prt_file")["url"],
+            "chimera-media://omitted/prt_file/self"
+        );
+        let compacted = find_part(parts, "prt_tool_compact");
+        assert_eq!(compacted["state"]["output"], "SECRET");
+        assert_eq!(
+            compacted["state"]["attachments"][0]["url"],
+            "chimera-media://omitted/prt_tool_compact/0"
+        );
+        let fresh = find_part(parts, "prt_tool_fresh");
+        assert_eq!(
+            fresh["state"]["attachments"][0]["url"],
+            "chimera-media://omitted/prt_tool_fresh/0"
+        );
+        assert_eq!(page.media.len(), 3);
+        let file = page
+            .media
+            .iter()
+            .find(|entry| entry.part_id == "prt_file")
+            .unwrap();
+        assert_eq!(file.attachment_index, None);
+        assert_eq!(file.mime, "image/png");
+        assert_eq!(file.filename.as_deref(), Some("test.png"));
+        assert_eq!(file.bytes, "data:image/png;base64,AAAA".len() as u32);
+        let attachment = page
+            .media
+            .iter()
+            .find(|entry| entry.part_id == "prt_tool_compact")
+            .unwrap();
+        assert_eq!(attachment.attachment_index, Some(0));
+        assert_eq!(attachment.mime, "image/png");
+    }
+
+    #[test]
+    fn reader_page_omit_with_prune_skips_removed_attachments() {
+        let history = media_history();
+        let page = history.read_page(&reader_options(Some("omit"), true)).unwrap();
+        let parts = &page.items[0].parts;
+        let compacted = find_part(parts, "prt_tool_compact");
+        assert_eq!(compacted["state"]["output"], CLEARED_TOOL_OUTPUT);
+        assert!(compacted["state"].get("attachments").is_none());
+        assert_eq!(page.media.len(), 2);
+        assert!(page.media.iter().all(|entry| entry.part_id != "prt_tool_compact"));
+    }
+
+    #[test]
+    fn reader_page_rejects_invalid_media_mode() {
+        let history = media_history();
+        let error = history
+            .read_page(&reader_options(Some("bogus"), false))
+            .unwrap_err();
+        assert!(error.contains("invalid media mode"));
+    }
+
+    #[test]
+    fn reader_parts_and_tail_use_ascending_id_order() {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        history
+            .upsert_message(message("msg_a", 1, 1, r#"{"role":"user"}"#))
+            .unwrap();
+        for (id, updated, text) in [
+            ("prt_b", 5, "b"),
+            ("prt_a", 9, "a"),
+            ("prt_c", 1, "c"),
+        ] {
+            history
+                .upsert_part(part(id, "msg_a", updated, &format!(r#"{{"type":"text","text":"{text}"}}"#)))
+                .unwrap();
+        }
+        let parts = history.read_parts("msg_a", None).unwrap();
+        let ids = parts
+            .parts
+            .iter()
+            .map(|part| part["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["prt_a", "prt_b", "prt_c"]);
+
+        let tail = history.read_parts_tail("msg_a", 2, None).unwrap();
+        let ids = tail
+            .parts
+            .iter()
+            .map(|part| part["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["prt_b", "prt_c"]);
+    }
+
+    #[test]
+    fn reader_media_blob_returns_original_url_without_pruning() {
+        let history = media_history();
+        let blob = history.read_media_blob("prt_file", None).unwrap();
+        assert_eq!(blob.url, "data:image/png;base64,AAAA");
+        assert_eq!(blob.mime, "image/png");
+        assert_eq!(blob.bytes, blob.url.len() as u32);
+
+        let attachment = history.read_media_blob("prt_tool_compact", Some(0)).unwrap();
+        assert_eq!(attachment.url, "data:image/png;base64,AA==");
+        assert_eq!(attachment.mime, "image/png");
+
+        assert!(history.read_media_blob("prt_missing", None).is_err());
+        assert!(history.read_media_blob("prt_tool_compact", Some(9)).is_err());
+    }
+
+    #[test]
+    fn project_raw_object_splices_keys_and_preserves_bytes() {
+        let empty = project_raw_object("{}", &[("id", "x"), ("sessionID", "y")]).unwrap();
+        let parsed: Value = serde_json::from_str(&empty).unwrap();
+        assert_eq!(parsed["id"], "x");
+        assert_eq!(parsed["sessionID"], "y");
+        assert_eq!(parsed.as_object().unwrap().len(), 2);
+
+        let non_empty =
+            project_raw_object(r#"{"role":"user"}"#, &[("id", "x"), ("sessionID", "y")])
+                .unwrap();
+        let parsed: Value = serde_json::from_str(&non_empty).unwrap();
+        assert_eq!(parsed["role"], "user");
+        assert_eq!(parsed["id"], "x");
+        assert_eq!(parsed["sessionID"], "y");
+
+        let spaced = project_raw_object(r#"  { "a":1 }"#, &[("id", "x")]).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&spaced).unwrap()["a"], 1);
+
+        let unicode = project_raw_object(r#"{"text":"ok"}"#, &[("id", "中文")]).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&unicode).unwrap()["id"], "中文");
+
+        let large = "x".repeat(2 * 1024 * 1024);
+        let data = format!(r#"{{"output":"{large}"}}"#);
+        let projected =
+            project_raw_object(&data, &[("id", "prt_big"), ("sessionID", "ses_test")])
+                .unwrap();
+        assert!(projected.contains(large.as_str()));
+        let parsed: Value = serde_json::from_str(&projected).unwrap();
+        assert_eq!(parsed["output"].as_str().unwrap().len(), large.len());
+
+        assert!(project_raw_object("[]", &[("id", "x")]).is_err());
+        assert!(project_raw_object("", &[("id", "x")]).is_err());
+    }
+
+    fn json_history() -> HistoryReplica {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        history
+            .upsert_message(message("msg_a", 1, 1, r#"{"role":"user"}"#))
+            .unwrap();
+        history
+            .upsert_part(part("prt_z", "msg_a", 5, r#"{"type":"text","text":"你好"}"#))
+            .unwrap();
+        history
+            .upsert_part(part("prt_a", "msg_a", 9, r#"{"type":"text","text":"a"}"#))
+            .unwrap();
+        let output = "y".repeat(64 * 1024);
+        history
+            .upsert_part(part(
+                "prt_tool",
+                "msg_a",
+                10,
+                &format!(
+                    r#"{{"type":"tool","tool":"bash","state":{{"status":"completed","output":"{output}","time":{{"start":1,"end":2}}}}}}"#
+                ),
+            ))
+            .unwrap();
+        history
+            .upsert_part(part(
+                "prt_file",
+                "msg_a",
+                11,
+                r#"{"type":"file","mime":"image/png","filename":"test.png","url":"data:image/png;base64,AAAA"}"#,
+            ))
+            .unwrap();
+        history
+            .upsert_message(message("msg_b", 2, 2, r#"{"role":"assistant"}"#))
+            .unwrap();
+        history
+            .upsert_part(part("prt_b", "msg_b", 3, r#"{"type":"text","text":"b"}"#))
+            .unwrap();
+        history
+    }
+
+    fn page_items_value(page: &ReaderPage) -> Value {
+        Value::Array(
+            page.items
+                .iter()
+                .map(|item| {
+                    let mut object = serde_json::Map::new();
+                    object.insert("info".to_string(), item.info.clone());
+                    object.insert("parts".to_string(), Value::Array(item.parts.clone()));
+                    Value::Object(object)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn read_page_json_raw_matches_object_face() {
+        let history = json_history();
+
+        let raw = history.read_page_json(&reader_options(None, false)).unwrap();
+        let parsed: Value = serde_json::from_str(&raw.json).unwrap();
+        let expected = page_items_value(&history.read_page(&reader_options(None, false)).unwrap());
+        assert_eq!(canonical_json(&parsed), canonical_json(&expected));
+        assert!(!raw.more);
+        assert!(raw.next.is_none());
+        assert!(raw.media.is_empty());
+
+        let omit = history.read_page_json(&reader_options(Some("omit"), false)).unwrap();
+        let omit_parsed: Value = serde_json::from_str(&omit.json).unwrap();
+        let omit_expected = history.read_page(&reader_options(Some("omit"), false)).unwrap();
+        assert_eq!(
+            canonical_json(&omit_parsed),
+            canonical_json(&page_items_value(&omit_expected))
+        );
+        assert_eq!(omit.media.len(), omit_expected.media.len());
+
+        let pruned = history.read_page_json(&reader_options(None, true)).unwrap();
+        let pruned_parsed: Value = serde_json::from_str(&pruned.json).unwrap();
+        let pruned_expected = history.read_page(&reader_options(None, true)).unwrap();
+        assert_eq!(
+            canonical_json(&pruned_parsed),
+            canonical_json(&page_items_value(&pruned_expected))
+        );
+    }
+
+    #[test]
+    fn read_page_json_single_buffer_matches_legacy_multicopy_bytes() {
+        let history = json_history();
+        let options = reader_options(None, false);
+        let single = history.read_page_json(&options).unwrap();
+
+        // Rebuild the same page with the pre-refactor multi-copy assembly
+        // (per-object String -> format! envelope -> join) and prove the
+        // single-buffer output is byte-identical.
+        let limit = options.limit as usize;
+        let hydrate_batch = options.hydrate_batch.unwrap_or(20).max(1) as usize;
+        let keys = history
+            .messages
+            .keys()
+            .rev()
+            .take(limit.saturating_add(1))
+            .cloned()
+            .collect::<Vec<_>>();
+        let slice = &keys[..keys.len().min(limit)];
+        let connection = history.connection().unwrap();
+        let (mut message_data, mut part_data) = history
+            .load_page_rows_raw(connection.as_deref(), slice, hydrate_batch)
+            .unwrap();
+        let mut items = Vec::new();
+        for (_, message_id) in slice.iter().rev() {
+            let data = message_data.remove(message_id).unwrap();
+            let info_raw = project_raw_object(
+                &data,
+                &[
+                    ("id", message_id.as_str()),
+                    ("sessionID", history.session_id.as_str()),
+                ],
+            )
+            .unwrap();
+            let mut rows = part_data.remove(message_id).unwrap_or_default();
+            rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+            let parts_raw = rows
+                .iter()
+                .map(|(part_id, data)| {
+                    project_raw_object(
+                        data,
+                        &[
+                            ("id", part_id.as_str()),
+                            ("sessionID", history.session_id.as_str()),
+                            ("messageID", message_id.as_str()),
+                        ],
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            items.push(format!(
+                "{{\"info\":{},\"parts\":[{}]}}",
+                info_raw,
+                parts_raw.join(",")
+            ));
+        }
+        let legacy = format!("[{}]", items.join(","));
+        assert_eq!(single.json, legacy);
+    }
+    #[test]
+    fn read_page_json_reports_more_next_and_session_exists() {
+        let mut history = HistoryReplica::new("ses_test".to_string());
+        for (id, time) in [("msg_a", 1), ("msg_b", 2), ("msg_c", 3)] {
+            history
+                .upsert_message(message(id, time, time, r#"{"role":"user"}"#))
+                .unwrap();
+        }
+        let mut options = reader_options(None, false);
+        options.limit = 2;
+        options.probe_session = true;
+        let page = history.read_page_json(&options).unwrap();
+        assert!(page.more);
+        assert_eq!(
+            page.next.as_ref().map(|cursor| (cursor.id.as_str(), cursor.time)),
+            Some(("msg_b", 2))
+        );
+        assert_eq!(page.session_exists, None);
+        let parsed: Value = serde_json::from_str(&page.json).unwrap();
+        let ids = parsed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["info"]["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["msg_b", "msg_c"]);
+
+        let empty = HistoryReplica::new("ses_test_empty".to_string());
+        let mut options = reader_options(None, false);
+        options.probe_session = true;
+        let page = empty.read_page_json(&options).unwrap();
+        assert_eq!(page.json, "[]");
+        assert_eq!(page.session_exists, Some(true));
     }
 }

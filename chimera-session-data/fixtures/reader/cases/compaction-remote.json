@@ -1,0 +1,1183 @@
+{
+  "id": "compaction-remote",
+  "description": "remote compaction part; remoteCompaction=text removes the remote pair from the view",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_compaction_remote",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 1,
+        "time_updated": 1,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 1
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 2,
+        "time_updated": 2,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 2,
+            "completed": 3
+          },
+          "parentID": "msg_test_0001",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "msg_test_0003",
+        "time_created": 3,
+        "time_updated": 3,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 3
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0004",
+        "time_created": 4,
+        "time_updated": 4,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 4,
+            "completed": 5
+          },
+          "parentID": "msg_test_0003",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "msg_test_0005",
+        "time_created": 5,
+        "time_updated": 5,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 5
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0006",
+        "time_created": 6,
+        "time_updated": 6,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 6,
+            "completed": 7
+          },
+          "parentID": "msg_test_0005",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "summary": true,
+          "finish": "stop"
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_a",
+        "message_id": "msg_test_0001",
+        "time_created": 1,
+        "time_updated": 1,
+        "data": {
+          "type": "text",
+          "text": "history one"
+        }
+      },
+      {
+        "id": "prt_test_0002_a",
+        "message_id": "msg_test_0002",
+        "time_created": 2,
+        "time_updated": 2,
+        "data": {
+          "type": "text",
+          "text": "answer one"
+        }
+      },
+      {
+        "id": "prt_test_0003_a",
+        "message_id": "msg_test_0003",
+        "time_created": 3,
+        "time_updated": 3,
+        "data": {
+          "type": "text",
+          "text": "history two"
+        }
+      },
+      {
+        "id": "prt_test_0004_a",
+        "message_id": "msg_test_0004",
+        "time_created": 4,
+        "time_updated": 4,
+        "data": {
+          "type": "text",
+          "text": "answer two"
+        }
+      },
+      {
+        "id": "prt_test_0005_compaction",
+        "message_id": "msg_test_0005",
+        "time_created": 5,
+        "time_updated": 5,
+        "data": {
+          "type": "compaction",
+          "auto": true,
+          "remote": {
+            "providerID": "openai",
+            "endpoint": "codex",
+            "implementation": "responses_compaction_v2",
+            "modelID": "test-model",
+            "output": [
+              {
+                "type": "compaction",
+                "encrypted_content": "encrypted-test"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "prt_test_0006_summary",
+        "message_id": "msg_test_0006",
+        "time_created": 6,
+        "time_updated": 6,
+        "data": {
+          "type": "text",
+          "text": "remote summary"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "stream",
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "remote summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "remote": {
+                  "providerID": "openai",
+                  "endpoint": "codex",
+                  "implementation": "responses_compaction_v2",
+                  "modelID": "test-model",
+                  "output": [
+                    {
+                      "type": "compaction",
+                      "encrypted_content": "encrypted-test"
+                    }
+                  ]
+                },
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer two",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history two",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 2,
+                "completed": 3
+              },
+              "parentID": "msg_test_0001",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer one",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history one",
+                "id": "prt_test_0001_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "compaction",
+      "expected": {
+        "messages": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "remote": {
+                  "providerID": "openai",
+                  "endpoint": "codex",
+                  "implementation": "responses_compaction_v2",
+                  "modelID": "test-model",
+                  "output": [
+                    {
+                      "type": "compaction",
+                      "encrypted_content": "encrypted-test"
+                    }
+                  ]
+                },
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "remote summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          }
+        ],
+        "raw": [
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "remote summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "remote": {
+                  "providerID": "openai",
+                  "endpoint": "codex",
+                  "implementation": "responses_compaction_v2",
+                  "modelID": "test-model",
+                  "output": [
+                    {
+                      "type": "compaction",
+                      "encrypted_content": "encrypted-test"
+                    }
+                  ]
+                },
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          }
+        ],
+        "hasRemoteCompaction": true
+      }
+    },
+    {
+      "kind": "compaction",
+      "remoteCompaction": "text",
+      "expected": {
+        "messages": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history one",
+                "id": "prt_test_0001_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 2,
+                "completed": 3
+              },
+              "parentID": "msg_test_0001",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer one",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history two",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer two",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          }
+        ],
+        "raw": [
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 6,
+                "completed": 7
+              },
+              "parentID": "msg_test_0005",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "summary": true,
+              "finish": "stop",
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "remote summary",
+                "id": "prt_test_0006_summary",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 5
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "compaction",
+                "auto": true,
+                "remote": {
+                  "providerID": "openai",
+                  "endpoint": "codex",
+                  "implementation": "responses_compaction_v2",
+                  "modelID": "test-model",
+                  "output": [
+                    {
+                      "type": "compaction",
+                      "encrypted_content": "encrypted-test"
+                    }
+                  ]
+                },
+                "id": "prt_test_0005_compaction",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 4,
+                "completed": 5
+              },
+              "parentID": "msg_test_0003",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer two",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 3
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history two",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 2,
+                "completed": 3
+              },
+              "parentID": "msg_test_0001",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "answer one",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_compaction_remote"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "history one",
+                "id": "prt_test_0001_a",
+                "sessionID": "ses_test_compaction_remote",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          }
+        ],
+        "hasRemoteCompaction": true
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 6,
+          "completed": 7
+        },
+        "parentID": "msg_test_0005",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "summary": true,
+        "finish": "stop",
+        "id": "msg_test_0006",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "remote summary",
+          "id": "prt_test_0006_summary",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0006"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 5
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0005",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "compaction",
+          "auto": true,
+          "remote": {
+            "providerID": "openai",
+            "endpoint": "codex",
+            "implementation": "responses_compaction_v2",
+            "modelID": "test-model",
+            "output": [
+              {
+                "type": "compaction",
+                "encrypted_content": "encrypted-test"
+              }
+            ]
+          },
+          "id": "prt_test_0005_compaction",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0005"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 4,
+          "completed": 5
+        },
+        "parentID": "msg_test_0003",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "id": "msg_test_0004",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "answer two",
+          "id": "prt_test_0004_a",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0004"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 3
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0003",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "history two",
+          "id": "prt_test_0003_a",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0003"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 2,
+          "completed": 3
+        },
+        "parentID": "msg_test_0001",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "answer one",
+          "id": "prt_test_0002_a",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_compaction_remote"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "history one",
+          "id": "prt_test_0001_a",
+          "sessionID": "ses_test_compaction_remote",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "remoteCompaction=text skips the remote compaction user message and its summary."
+  ]
+}

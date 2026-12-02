@@ -1,0 +1,1053 @@
+{
+  "id": "recent-tail",
+  "description": "recent(limit) returns the newest window oldest-first; tail stops at the id boundary",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_recent_tail",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 4001,
+        "time_updated": 4001,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4001
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 4002,
+        "time_updated": 4002,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4002
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0003",
+        "time_created": 4003,
+        "time_updated": 4003,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4003
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0004",
+        "time_created": 4004,
+        "time_updated": 4004,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4004
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0005",
+        "time_created": 4005,
+        "time_updated": 4005,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4005
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0006",
+        "time_created": 4006,
+        "time_updated": 4006,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4006
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0007",
+        "time_created": 4007,
+        "time_updated": 4007,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4007
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0008",
+        "time_created": 4008,
+        "time_updated": 4008,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4008
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0009",
+        "time_created": 4009,
+        "time_updated": 4009,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4009
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0010",
+        "time_created": 4010,
+        "time_updated": 4010,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 4010
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_a",
+        "message_id": "msg_test_0001",
+        "time_created": 4001,
+        "time_updated": 4001,
+        "data": {
+          "type": "text",
+          "text": "msg 0001"
+        }
+      },
+      {
+        "id": "prt_test_0002_a",
+        "message_id": "msg_test_0002",
+        "time_created": 4002,
+        "time_updated": 4002,
+        "data": {
+          "type": "text",
+          "text": "msg 0002"
+        }
+      },
+      {
+        "id": "prt_test_0003_a",
+        "message_id": "msg_test_0003",
+        "time_created": 4003,
+        "time_updated": 4003,
+        "data": {
+          "type": "text",
+          "text": "msg 0003"
+        }
+      },
+      {
+        "id": "prt_test_0004_a",
+        "message_id": "msg_test_0004",
+        "time_created": 4004,
+        "time_updated": 4004,
+        "data": {
+          "type": "text",
+          "text": "msg 0004"
+        }
+      },
+      {
+        "id": "prt_test_0005_a",
+        "message_id": "msg_test_0005",
+        "time_created": 4005,
+        "time_updated": 4005,
+        "data": {
+          "type": "text",
+          "text": "msg 0005"
+        }
+      },
+      {
+        "id": "prt_test_0006_a",
+        "message_id": "msg_test_0006",
+        "time_created": 4006,
+        "time_updated": 4006,
+        "data": {
+          "type": "text",
+          "text": "msg 0006"
+        }
+      },
+      {
+        "id": "prt_test_0007_a",
+        "message_id": "msg_test_0007",
+        "time_created": 4007,
+        "time_updated": 4007,
+        "data": {
+          "type": "text",
+          "text": "msg 0007"
+        }
+      },
+      {
+        "id": "prt_test_0008_a",
+        "message_id": "msg_test_0008",
+        "time_created": 4008,
+        "time_updated": 4008,
+        "data": {
+          "type": "text",
+          "text": "msg 0008"
+        }
+      },
+      {
+        "id": "prt_test_0009_a",
+        "message_id": "msg_test_0009",
+        "time_created": 4009,
+        "time_updated": 4009,
+        "data": {
+          "type": "text",
+          "text": "msg 0009"
+        }
+      },
+      {
+        "id": "prt_test_0010_a",
+        "message_id": "msg_test_0010",
+        "time_created": 4010,
+        "time_updated": 4010,
+        "data": {
+          "type": "text",
+          "text": "msg 0010"
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "recent",
+      "limit": 3,
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4008
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0008",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0008",
+                "id": "prt_test_0008_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0008"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4009
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0009",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0009",
+                "id": "prt_test_0009_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0009"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4010
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0010",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0010",
+                "id": "prt_test_0010_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0010"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "tail",
+      "stopMessageID": "msg_test_0005",
+      "stopMode": "id-lte",
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4005
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0005",
+                "id": "prt_test_0005_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4006
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0006",
+                "id": "prt_test_0006_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4007
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0007",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0007",
+                "id": "prt_test_0007_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0007"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4008
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0008",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0008",
+                "id": "prt_test_0008_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0008"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4009
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0009",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0009",
+                "id": "prt_test_0009_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0009"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4010
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0010",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0010",
+                "id": "prt_test_0010_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0010"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "tail",
+      "stopMessageID": "msg_test_0001",
+      "stopMode": "id-lte",
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4001
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0001",
+                "id": "prt_test_0001_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4002
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0002",
+                "id": "prt_test_0002_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4003
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0003",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0003",
+                "id": "prt_test_0003_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0003"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4004
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0004",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0004",
+                "id": "prt_test_0004_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0004"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4005
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0005",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0005",
+                "id": "prt_test_0005_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0005"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4006
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0006",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0006",
+                "id": "prt_test_0006_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0006"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4007
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0007",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0007",
+                "id": "prt_test_0007_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0007"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4008
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0008",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0008",
+                "id": "prt_test_0008_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0008"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4009
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0009",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0009",
+                "id": "prt_test_0009_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0009"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 4010
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0010",
+              "sessionID": "ses_test_recent_tail"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": "msg 0010",
+                "id": "prt_test_0010_a",
+                "sessionID": "ses_test_recent_tail",
+                "messageID": "msg_test_0010"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4010
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0010",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0010",
+          "id": "prt_test_0010_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0010"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4009
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0009",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0009",
+          "id": "prt_test_0009_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0009"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4008
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0008",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0008",
+          "id": "prt_test_0008_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0008"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4007
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0007",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0007",
+          "id": "prt_test_0007_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0007"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4006
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0006",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0006",
+          "id": "prt_test_0006_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0006"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4005
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0005",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0005",
+          "id": "prt_test_0005_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0005"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4004
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0004",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0004",
+          "id": "prt_test_0004_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0004"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4003
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0003",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0003",
+          "id": "prt_test_0003_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0003"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4002
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0002",
+          "id": "prt_test_0002_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 4001
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_recent_tail"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "msg 0001",
+          "id": "prt_test_0001_a",
+          "sessionID": "ses_test_recent_tail",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ]
+}

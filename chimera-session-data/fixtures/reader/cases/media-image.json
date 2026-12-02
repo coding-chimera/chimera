@@ -1,0 +1,383 @@
+{
+  "id": "media-image",
+  "description": "deterministic data:image/png URLs on FilePart.url and ToolStateCompleted.attachments; full and omit modes",
+  "golden_order": "stream_newest_first",
+  "seed": {
+    "project": {
+      "id": "proj_readerfixture",
+      "worktree": "/tmp/chimera-reader-fixture",
+      "sandboxes": [],
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "session": {
+      "id": "ses_test_media",
+      "project_id": "proj_readerfixture",
+      "slug": "reader-fixture",
+      "directory": "/tmp/chimera-reader-fixture",
+      "title": "Reader Fixture",
+      "version": "test",
+      "time_created": 1,
+      "time_updated": 1
+    },
+    "messages": [
+      {
+        "id": "msg_test_0001",
+        "time_created": 8001,
+        "time_updated": 8001,
+        "data": {
+          "role": "user",
+          "time": {
+            "created": 8001
+          },
+          "agent": "test-agent",
+          "model": {
+            "providerID": "test-provider",
+            "modelID": "test-model"
+          },
+          "tools": {}
+        }
+      },
+      {
+        "id": "msg_test_0002",
+        "time_created": 8002,
+        "time_updated": 8002,
+        "data": {
+          "role": "assistant",
+          "time": {
+            "created": 8002,
+            "completed": 8003
+          },
+          "parentID": "msg_test_0001",
+          "modelID": "test-model",
+          "providerID": "test-provider",
+          "mode": "",
+          "agent": "test-agent",
+          "path": {
+            "cwd": "/test/project",
+            "root": "/test/project"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      }
+    ],
+    "parts": [
+      {
+        "id": "prt_test_0001_file",
+        "message_id": "msg_test_0001",
+        "time_created": 8001,
+        "time_updated": 8001,
+        "data": {
+          "type": "file",
+          "mime": "image/png",
+          "filename": "pixel.png",
+          "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        }
+      },
+      {
+        "id": "prt_test_0002_tool",
+        "message_id": "msg_test_0002",
+        "time_created": 8002,
+        "time_updated": 8002,
+        "data": {
+          "type": "tool",
+          "callID": "call-media",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "test-command"
+            },
+            "output": "attachment captured",
+            "title": "test tool",
+            "metadata": {},
+            "time": {
+              "start": 8002,
+              "end": 8003
+            },
+            "attachments": [
+              {
+                "id": "prt_test_0002_att0",
+                "sessionID": "ses_test_media",
+                "messageID": "msg_test_0002",
+                "type": "file",
+                "mime": "image/png",
+                "filename": "attachment.png",
+                "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "queries": [
+    {
+      "kind": "page",
+      "limit": 10,
+      "media": "full",
+      "expected": {
+        "items": [
+          {
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 8001
+              },
+              "agent": "test-agent",
+              "model": {
+                "providerID": "test-provider",
+                "modelID": "test-model"
+              },
+              "tools": {},
+              "id": "msg_test_0001",
+              "sessionID": "ses_test_media"
+            },
+            "parts": [
+              {
+                "type": "file",
+                "mime": "image/png",
+                "filename": "pixel.png",
+                "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "id": "prt_test_0001_file",
+                "sessionID": "ses_test_media",
+                "messageID": "msg_test_0001"
+              }
+            ]
+          },
+          {
+            "info": {
+              "role": "assistant",
+              "time": {
+                "created": 8002,
+                "completed": 8003
+              },
+              "parentID": "msg_test_0001",
+              "modelID": "test-model",
+              "providerID": "test-provider",
+              "mode": "",
+              "agent": "test-agent",
+              "path": {
+                "cwd": "/test/project",
+                "root": "/test/project"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "id": "msg_test_0002",
+              "sessionID": "ses_test_media"
+            },
+            "parts": [
+              {
+                "type": "tool",
+                "callID": "call-media",
+                "tool": "read",
+                "state": {
+                  "status": "completed",
+                  "input": {
+                    "command": "test-command"
+                  },
+                  "output": "attachment captured",
+                  "title": "test tool",
+                  "metadata": {},
+                  "time": {
+                    "start": 8002,
+                    "end": 8003
+                  },
+                  "attachments": [
+                    {
+                      "id": "prt_test_0002_att0",
+                      "sessionID": "ses_test_media",
+                      "messageID": "msg_test_0002",
+                      "type": "file",
+                      "mime": "image/png",
+                      "filename": "attachment.png",
+                      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    }
+                  ]
+                },
+                "id": "prt_test_0002_tool",
+                "sessionID": "ses_test_media",
+                "messageID": "msg_test_0002"
+              }
+            ]
+          }
+        ],
+        "more": false,
+        "cursor": null,
+        "next": null
+      }
+    },
+    {
+      "kind": "parts",
+      "messageID": "msg_test_0002",
+      "media": "full",
+      "expected": {
+        "parts": [
+          {
+            "type": "tool",
+            "callID": "call-media",
+            "tool": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "test-command"
+              },
+              "output": "attachment captured",
+              "title": "test tool",
+              "metadata": {},
+              "time": {
+                "start": 8002,
+                "end": 8003
+              },
+              "attachments": [
+                {
+                  "id": "prt_test_0002_att0",
+                  "sessionID": "ses_test_media",
+                  "messageID": "msg_test_0002",
+                  "type": "file",
+                  "mime": "image/png",
+                  "filename": "attachment.png",
+                  "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                }
+              ]
+            },
+            "id": "prt_test_0002_tool",
+            "sessionID": "ses_test_media",
+            "messageID": "msg_test_0002"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "page",
+      "limit": 10,
+      "media": "omit",
+      "expected": null,
+      "deferred": true,
+      "expected_source": "stage2_dual_arm"
+    },
+    {
+      "kind": "parts",
+      "messageID": "msg_test_0002",
+      "media": "omit",
+      "expected": null,
+      "deferred": true,
+      "expected_source": "stage2_dual_arm"
+    }
+  ],
+  "golden": [
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 8002,
+          "completed": 8003
+        },
+        "parentID": "msg_test_0001",
+        "modelID": "test-model",
+        "providerID": "test-provider",
+        "mode": "",
+        "agent": "test-agent",
+        "path": {
+          "cwd": "/test/project",
+          "root": "/test/project"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "id": "msg_test_0002",
+        "sessionID": "ses_test_media"
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "callID": "call-media",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "test-command"
+            },
+            "output": "attachment captured",
+            "title": "test tool",
+            "metadata": {},
+            "time": {
+              "start": 8002,
+              "end": 8003
+            },
+            "attachments": [
+              {
+                "id": "prt_test_0002_att0",
+                "sessionID": "ses_test_media",
+                "messageID": "msg_test_0002",
+                "type": "file",
+                "mime": "image/png",
+                "filename": "attachment.png",
+                "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+              }
+            ]
+          },
+          "id": "prt_test_0002_tool",
+          "sessionID": "ses_test_media",
+          "messageID": "msg_test_0002"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 8001
+        },
+        "agent": "test-agent",
+        "model": {
+          "providerID": "test-provider",
+          "modelID": "test-model"
+        },
+        "tools": {},
+        "id": "msg_test_0001",
+        "sessionID": "ses_test_media"
+      },
+      "parts": [
+        {
+          "type": "file",
+          "mime": "image/png",
+          "filename": "pixel.png",
+          "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "id": "prt_test_0001_file",
+          "sessionID": "ses_test_media",
+          "messageID": "msg_test_0001"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "omit queries are deferred to stage2 dual-arm comparison: the live TS reader has no media option yet.",
+    "Expected omit placeholders (CONTRACT §2.4): FilePart -> chimera-media://omitted/prt_test_0001_file/self; attachment -> chimera-media://omitted/prt_test_0002_tool/0.",
+    "Sidecar MediaOmission.bytes counts UTF-8 bytes of the original data URL."
+  ]
+}

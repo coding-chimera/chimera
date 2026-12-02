@@ -32,6 +32,7 @@ afterEach(() => {
   SessionDataPlane.setSpoolDriverForTests(undefined)
   SessionDataPlane.setHistoryDriverForTests(undefined)
   SessionDataPlane.setWriterDriverForTests(undefined)
+  SessionDataPlane.setReaderDriverForTests(undefined)
   SessionDataPlane.resetNativeHistoriesForTests()
 })
 
@@ -702,6 +703,180 @@ describe("SessionDataPlane history LRU", () => {
       expect(fixture.dropped).toEqual([1, 100])
     } finally {
       restoreCap()
+    }
+  })
+})
+
+describe("SessionDataPlane reader face", () => {
+  const historyStub = (dropped: number[]): SessionDataPlane.HistoryDriver => ({
+    historyNew: () => 1,
+    historyRebuild: async () => 7,
+    historyUpsertMessage: () => true,
+    historyUpsertPart: () => true,
+    historyRemoveMessage: () => true,
+    historyRemovePart: () => true,
+    historyHash: () => "hh1:test",
+    historyCounts: () => ({ messages: 0, parts: 0 }),
+    historyView: () => ({ historyHash: "hh1:test", json: "[]" }),
+    historyCompactionView: () => ({ historyHash: "hh1:test", json: "[]", hasRemoteCompaction: false }),
+    historyDrop: (id) => {
+      dropped.push(id)
+      return true
+    },
+  })
+
+  const page = (ids: string[]): SessionDataPlane.ReaderPage => ({
+    items: ids.map((id) => ({ info: { id, role: "user" }, parts: [] })),
+    more: false,
+    media: [],
+  })
+
+  test("an explicitly injected reader driver is returned", () => {
+    const injected: SessionDataPlane.ReaderDriver = {
+      readerPage: () => page([]),
+      readerParts: () => ({ parts: [], media: [] }),
+      readerPartsTail: () => ({ parts: [], media: [] }),
+      readerMediaBlob: () => ({ url: "", mime: "", bytes: 0 }),
+    }
+    SessionDataPlane.setReaderDriverForTests(injected)
+    expect(SessionDataPlane.getReaderDriver()).toBe(injected)
+    expect(SessionDataPlane.isReaderDriverTestDouble()).toBe(true)
+  })
+
+  test("CHIMERA_SESSION_DATA_READER=0 short-circuits to the TS arm", async () => {
+    const dropped: number[] = []
+    let called = false
+    SessionDataPlane.setHistoryDriverForTests(historyStub(dropped))
+    SessionDataPlane.setReaderDriverForTests({
+      readerPage: () => {
+        called = true
+        return page(["msg_a"])
+      },
+      readerParts: () => ({ parts: [], media: [] }),
+      readerPartsTail: () => ({ parts: [], media: [] }),
+      readerMediaBlob: () => ({ url: "", mime: "", bytes: 0 }),
+    })
+    await SessionDataPlane.warmNativeHistory("/tmp/reader.db", "ses_x")
+    const previous = process.env.CHIMERA_SESSION_DATA_READER
+    process.env.CHIMERA_SESSION_DATA_READER = "0"
+    try {
+      expect(SessionDataPlane.readNativePage("/tmp/reader.db", "ses_x", readerOptions())).toBeUndefined()
+      expect(called).toBe(false)
+      expect(dropped).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.CHIMERA_SESSION_DATA_READER
+      else process.env.CHIMERA_SESSION_DATA_READER = previous
+    }
+  })
+
+  test("a non-conforming native page drops the handle and returns undefined", async () => {
+    const dropped: number[] = []
+    SessionDataPlane.setHistoryDriverForTests(historyStub(dropped))
+    SessionDataPlane.setReaderDriverForTests({
+      readerPage: () => ({ items: "not-an-array" }) as unknown as SessionDataPlane.ReaderPage,
+      readerParts: () => ({ parts: [], media: [] }),
+      readerPartsTail: () => ({ parts: [], media: [] }),
+      readerMediaBlob: () => ({ url: "", mime: "", bytes: 0 }),
+    })
+    await SessionDataPlane.warmNativeHistory("/tmp/reader.db", "ses_x")
+    expect(SessionDataPlane.readNativePage("/tmp/reader.db", "ses_x", readerOptions())).toBeUndefined()
+    expect(dropped).toEqual([7])
+  })
+
+  test("a native throw drops the handle and returns undefined", async () => {
+    const dropped: number[] = []
+    SessionDataPlane.setHistoryDriverForTests(historyStub(dropped))
+    SessionDataPlane.setReaderDriverForTests({
+      readerPage: () => {
+        throw new Error("boom")
+      },
+      readerParts: () => ({ parts: [], media: [] }),
+      readerPartsTail: () => ({ parts: [], media: [] }),
+      readerMediaBlob: () => ({ url: "", mime: "", bytes: 0 }),
+    })
+    await SessionDataPlane.warmNativeHistory("/tmp/reader.db", "ses_x")
+    expect(SessionDataPlane.readNativePage("/tmp/reader.db", "ses_x", readerOptions())).toBeUndefined()
+    expect(dropped).toEqual([7])
+  })
+
+  test("a conforming native page is returned as-is", async () => {
+    const dropped: number[] = []
+    SessionDataPlane.setHistoryDriverForTests(historyStub(dropped))
+    const result = page(["msg_a", "msg_b"])
+    SessionDataPlane.setReaderDriverForTests({
+      readerPage: () => result,
+      readerParts: () => ({ parts: [], media: [] }),
+      readerPartsTail: () => ({ parts: [], media: [] }),
+      readerMediaBlob: () => ({ url: "", mime: "", bytes: 0 }),
+    })
+    await SessionDataPlane.warmNativeHistory("/tmp/reader.db", "ses_x")
+    expect(SessionDataPlane.readNativePage("/tmp/reader.db", "ses_x", readerOptions())).toEqual(result)
+    expect(dropped).toEqual([])
+  })
+})
+
+function readerOptions(): SessionDataPlane.ReaderPageOptions {
+  return { limit: 2, pruneCompacted: false, probeSession: true, media: "full" }
+}
+
+describe("SessionDataPlane native reader parity", () => {
+  nativeTest("reads the same ascending page, cursor and parts as the SQL arm", async () => {
+    await using tmp = await tmpdir()
+    const dbPath = path.join(tmp.path, "reader.db")
+    const db = nativeDatabase(dbPath)
+    const sessionID = "ses_reader"
+    db.run("INSERT INTO session (id) VALUES (?)", [sessionID])
+    const message = (id: string, created: number, data: Record<string, unknown>) =>
+      db
+        .query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)")
+        .run(id, sessionID, created, created, JSON.stringify(data))
+    const part = (id: string, messageID: string, created: number, data: Record<string, unknown>) =>
+      db
+        .query(
+          "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, messageID, sessionID, created, created, JSON.stringify(data))
+    message("msg_a", 1, { role: "user", time: { created: 1 } })
+    message("msg_b", 2, { role: "assistant", time: { created: 2 } })
+    message("msg_c", 3, { role: "user", time: { created: 3 } })
+    part("prt_a2", "msg_b", 2, { type: "text", text: "2" })
+    part("prt_a1", "msg_b", 2, { type: "text", text: "1" })
+    part("prt_file", "msg_a", 1, {
+      type: "file",
+      mime: "image/png",
+      filename: "a.png",
+      url: "data:image/png;base64,AAAA",
+    })
+    try {
+      await SessionDataPlane.warmNativeHistory(dbPath, sessionID)
+      await SessionDataPlane.warmNativeHistory(dbPath, "ses_missing")
+      const page = await SessionDataPlane.readNativePage(dbPath, sessionID, {
+        limit: 2,
+        pruneCompacted: false,
+        probeSession: true,
+        media: "full",
+      })
+      expect(page).toBeDefined()
+      expect(page!.items.map((item) => (item.info as { id: string }).id)).toEqual(["msg_b", "msg_c"])
+      expect(page!.more).toBe(true)
+      expect(page!.next).toEqual({ id: "msg_b", time: 2 })
+      const parts = await SessionDataPlane.readNativeParts(dbPath, sessionID, "msg_b")
+      expect(parts!.parts.map((item) => (item as { id: string }).id)).toEqual(["prt_a1", "prt_a2"])
+      const tail = await SessionDataPlane.readNativePartsTail(dbPath, sessionID, "msg_b", 1)
+      expect(tail!.parts.map((item) => (item as { id: string }).id)).toEqual(["prt_a2"])
+      const blob = await SessionDataPlane.readNativeMediaBlob(dbPath, sessionID, "prt_file")
+      expect(blob).toEqual({ url: "data:image/png;base64,AAAA", mime: "image/png", bytes: 26 })
+      const missing = await SessionDataPlane.readNativePage(dbPath, "ses_missing", {
+        limit: 2,
+        pruneCompacted: false,
+        probeSession: true,
+        media: "full",
+      })
+      expect(missing!.items).toEqual([])
+      expect(missing!.sessionExists).toBe(false)
+    } finally {
+      SessionDataPlane.resetNativeHistoriesForTests()
+      db.close()
     }
   })
 })
