@@ -7,6 +7,10 @@ import { ConfigDelegation } from "@/config/delegation"
 import { Database } from "@/storage/db"
 import { InstanceState } from "@/effect/instance-state"
 import { BackgroundJobTable } from "./background-job.sql"
+import { MessageTable, PartTable, SessionTable } from "@/storage/tables/session.sql"
+import { MessageID, PartID, SessionID } from "@/contracts/session-ids"
+import { ModelID, ProviderID } from "@/provider/schema"
+import type { MessageV2 } from "@/session/message-v2"
 
 const log = Log.create({ service: "background-job" })
 
@@ -266,6 +270,93 @@ function pruneDurableJobs(directory: string) {
 }
 
 /**
+ * (S1/C1/T4) Durable owner notice for a running job terminated by instance
+ * dispose or process restart. The terminal transition itself is delivered
+ * (delivery: "delivered") so no park survives, but without this notice the
+ * owner session would never learn the job died — the orchestrate/background
+ * result was silently lost (delivered-but-lost). Persisting a synthetic user
+ * message into the owner's history (the shape injectSynthetic produces, minus
+ * the prompt/loop run) makes the interruption visible on the owner's next real
+ * turn; nothing here starts a turn during dispose/boot.
+ *
+ * Written directly through Database using the session projectors' message/part
+ * row shape instead of Session.updateMessage: session.ts imports this module
+ * (import cycle), and the dispose finalizer runs with only the logger provided,
+ * so no session service is reachable there. Best effort like persistJobInfo.
+ *
+ * Idempotent per (job id, generation): deterministic message/part ids with
+ * onConflictDoNothing, so the dispose finalizer, an interrupt-only settle, and
+ * open-time reconciliation can all fire for the same run without duplicating.
+ * Engine-level jobs (no ownerSessionId) and removed owner sessions are skipped.
+ */
+function persistInterruptNotice(info: Info, cause: string, partial?: string) {
+  if (!info.ownerSessionId) return
+  try {
+    const sessionID = SessionID.make(info.ownerSessionId)
+    const messageID = MessageID.make(`msg_bgjob_${info.id}_${info.generation}`)
+    const partID = PartID.make(`prt_bgjob_${info.id}_${info.generation}`)
+    const now = Date.now()
+    Database.transaction((db) => {
+      const session = db
+        .select({ agent: SessionTable.agent, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+      if (!session) return
+      // Mirror SessionPrompt.lastModel: the session's pinned model, else the
+      // newest user message's model, so the notice never shadows the model the
+      // owner's next turn would resolve. The placeholder only applies to a
+      // session that never ran a turn (engine-level oddity).
+      const prior = db
+        .select({ data: MessageTable.data })
+        .from(MessageTable)
+        .where(eq(MessageTable.session_id, sessionID))
+        .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+        .limit(20)
+        .all()
+        .flatMap((row) => {
+          // The stored row type collapses the message union (Omit over a union
+          // keeps only common keys), so read the user-model fields loosely.
+          const data = row.data as { role?: string; model?: { providerID: string; modelID: string; variant?: string } }
+          return data.role === "user" && data.model ? [data.model] : []
+        })
+        .at(0)
+      const model = session.model
+        ? { providerID: session.model.providerID, modelID: session.model.id, variant: session.model.variant }
+        : prior ?? { providerID: "chimera", modelID: "unknown" }
+      const detail = partial ?? info.error ?? info.output
+      const text = `Background job ${info.id}${info.title ? ` (${info.title})` : ""} was interrupted by ${cause}.${detail ? ` Partial result: ${detail}` : " No result was produced."}`
+      const message: MessageV2.User = {
+        id: messageID,
+        role: "user",
+        sessionID,
+        time: { created: now },
+        agent: session.agent ?? "build",
+        model: {
+          providerID: ProviderID.make(model.providerID),
+          modelID: ModelID.make(model.modelID),
+          ...(model.variant !== undefined ? { variant: model.variant } : {}),
+        },
+      }
+      const { id, sessionID: owner, ...rest } = message
+      db.insert(MessageTable)
+        .values({ id, session_id: owner, time_created: now, data: rest })
+        .onConflictDoNothing()
+        .run()
+      const part: MessageV2.TextPart = { id: partID, messageID, sessionID: owner, type: "text", synthetic: true, text }
+      const { id: storedPartID, messageID: storedMessageID, sessionID: storedSessionID, ...partRest } = part
+      db.insert(PartTable)
+        .values({ id: storedPartID, message_id: storedMessageID, session_id: storedSessionID, time_created: now, data: partRest })
+        .onConflictDoNothing()
+        .run()
+    })
+  } catch (error) {
+    log.warn("background job interrupt notice failed", { id: info.id, error })
+  }
+}
+
+
+/**
  * Makes one scoped registry for a single instance directory. The in-memory map
  * stays the authority for live work — fibers, Deferreds, and delivery state
  * cannot survive a restart by construction — but every transition is written
@@ -354,13 +445,17 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
     yield* Ref.set(durableIDs, new Set(opened.map((info) => info.id)))
     for (const info of opened) {
       if (info.status !== "running") continue
-      persistJobInfo(directory, {
+      const reconciled: Info = {
         ...info,
         status: "error",
         error: "host process restarted; background job interrupted",
         delivery: "delivered",
         completed_at: info.completed_at ?? reconciledAt,
-      })
+      }
+      persistJobInfo(directory, reconciled)
+      // (T4) The crashed process never delivered this job's result; persist the
+      // interruption into the owner's history so the next turn surfaces it.
+      persistInterruptNotice(reconciled, "process restart", info.output)
     }
     pruneDurableJobs(directory)
   }
@@ -439,6 +534,13 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
       yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
       yield* persist(result.info)
     }
+    // (T4) An interrupt-only settle that actually transitioned the entry means
+    // the run fiber was torn down by a scope close (instance dispose racing the
+    // registry finalizer). `done` distinguishes the real transition from the
+    // no-op settle after an explicit cancel(), which must not notify. Idempotent
+    // with the finalizer/boot notices via the deterministic message id.
+    if (result.info && result.done && result.info.status === "cancelled")
+      persistInterruptNotice(result.info, "instance dispose")
     if (result.onInterrupt) yield* result.onInterrupt.pipe(Effect.ignore)
     if (result.scope) {
       yield* Scope.close(result.scope, Exit.void).pipe(Effect.forkIn(state.scope, { startImmediately: true }))
@@ -823,6 +925,9 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
             if (result.info && result.done) {
               yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
               yield* persist(result.info)
+              // (T4) Persist the interruption into the owner's history; the
+              // cancelled+delivered row alone would be delivered-but-lost.
+              persistInterruptNotice(result.info, "instance dispose", job.output?.text)
             }
             if (result.onInterrupt) yield* result.onInterrupt.pipe(Effect.ignoreCause({ log: true }))
             // Delivery terminates only after the interrupt hook ran; a cancelled job

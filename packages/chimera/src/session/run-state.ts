@@ -3,7 +3,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { Runner } from "@/effect/runner"
 import { InstanceStore } from "@/project/instance-store"
 import { BackgroundJob } from "@/agent/background-job"
-import { Effect, Fiber, Latch, Layer, Option, Scope, Context } from "effect"
+import { Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context } from "effect"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { SessionID } from "@/contracts/session-ids"
@@ -90,8 +90,11 @@ export const layer = Layer.effect(
     // Pin reconciliation authority (W1): sweeps call this with the target instance's
     // InstanceRef provided as fiber context. Busy runners are the ground truth for live
     // pin holders (onBusy pins, onIdle releases); the session status storage count rides
-    // along as diagnostic context for dangling-pin warnings. `undefined` = state unknown
-    // (instance never ran a session or is being torn down) and skips correction.
+    // along as diagnostic context for dangling-pin warnings. `liveJobs` additionally
+    // reports running background jobs so disposeEntry's non-force guard can keep an
+    // idle-parent instance alive while a background/orchestrate dispatch is in flight
+    // (S1/C1/T4); it is independent of the pin-mismatch correction. `undefined` = state
+    // unknown (instance never ran a session or is being torn down) and skips correction.
     if (Option.isSome(store))
       yield* store.value.registerPinReconciler(() =>
         Effect.gen(function* () {
@@ -101,6 +104,10 @@ export const layer = Layer.effect(
           return {
             expectedPins: [...data.runners.values()].filter((runner) => runner.busy).length,
             busyStatuses: statuses.size,
+            liveJobs:
+              background._tag === "Some"
+                ? (yield* background.value.list()).filter((job) => job.status === "running").length
+                : 0,
           }
         }),
       )
@@ -116,6 +123,9 @@ export const layer = Layer.effect(
       if (!instance) return yield* Effect.die(new Error("Session runner requires an instance"))
       const leases: Array<InstanceStore.Lease | undefined> = []
       let renewFiber: Fiber.Fiber<never, never> | undefined
+      // Whether the current onBusy pushed an instance lease onto `leases`; the
+      // rollback pops exactly that entry so a later onIdle never shifts a stale one.
+      let pushed = false
       const next = Runner.make<MessageV2.WithParts>(data.scope, {
         onIdle: Effect.gen(function* () {
           SessionPartReconcile.markIdle(sessionID)
@@ -135,24 +145,65 @@ export const layer = Layer.effect(
           if (data.runners.get(sessionID) === next) data.runners.delete(sessionID)
           yield* status.set(sessionID, { type: "idle" })
         }),
-        onBusy: Effect.gen(function* () {
+        onBusy: Effect.acquireUseRelease(
           // Cross-process turn claim before any turn state is written: the
           // successful acquire proves no foreign live process holds this
           // session, and the runner's work (assistant message, tool parts)
-          // only starts after onBusy returns.
-          const claim = yield* Effect.sync(() => SessionTurnLease.acquire(sessionID))
-          if (!claim.acquired) throw new RemoteBusyError(sessionID, claim.holder)
-          // Turn-start orphan heal: forced (guard-free) reconciliation, so a
-          // long-lived process also cleans up after a sibling process crashed
-          // mid-turn — its stale boot marker would skip the lazy read path.
-          // The scan is incremental (durable watermark), so a normal turn start
-          // only re-reads the rows written since the previous turn.
-          yield* Effect.sync(() => SessionPartReconcile.reconcileOrphansNow(sessionID))
-          SessionPartReconcile.markBusy(sessionID)
-          renewFiber = yield* renewalLoop.pipe(Effect.forkIn(data.scope))
-          leases.push(store._tag === "Some" ? yield* store.value.pin(instance) : undefined)
-          yield* status.set(sessionID, { type: "busy" })
-        }),
+          // only starts after onBusy returns. A refused claim fails here
+          // without running the release below (nothing was acquired).
+          Effect.gen(function* () {
+            const claim = yield* Effect.sync(() => SessionTurnLease.acquire(sessionID))
+            if (!claim.acquired) throw new RemoteBusyError(sessionID, claim.holder)
+          }),
+          () => {
+            pushed = false
+            // The whole post-claim critical section runs under the directory's
+            // eviction mutex, serialized against disposeEntry (TsConcurrency
+            // NEW): a dispose can no longer swap the cached ctx inside pin's
+            // await window. store None keeps the designed degradation (no
+            // lock, no pin).
+            const critical = Effect.gen(function* () {
+              // Turn-start orphan heal: forced (guard-free) reconciliation, so a
+              // long-lived process also cleans up after a sibling process crashed
+              // mid-turn — its stale boot marker would skip the lazy read path.
+              // The scan is incremental (durable watermark), so a normal turn start
+              // only re-reads the rows written since the previous turn.
+              yield* Effect.sync(() => SessionPartReconcile.reconcileOrphansNow(sessionID))
+              SessionPartReconcile.markBusy(sessionID)
+              renewFiber = yield* renewalLoop.pipe(Effect.forkIn(data.scope))
+              const lease = store._tag === "Some" ? yield* store.value.pin(instance) : undefined
+              leases.push(lease)
+              pushed = true
+              yield* status.set(sessionID, { type: "busy" })
+            })
+            return store._tag === "Some" ? store.value.withEvictionLock(instance.directory, critical) : critical
+          },
+          // Rollback (TsConcurrency TS2/TS3/TS5): the generic runner wires
+          // onIdle only after a successful busy transition, so a failure or
+          // interrupt anywhere above must undo the claim itself — otherwise
+          // the acquired lease becomes a zombie that renewAll keeps immortal
+          // (boot-level renewal), and the forked renewal fiber leaks. Idempotent
+          // with onIdle: renewFiber is cleared before interrupt, the turn-lease
+          // release is owner-guarded, and only the lease this turn pushed is
+          // popped. Runs uninterruptibly as the acquireUseRelease release.
+          (_, exit) => {
+            if (Exit.isSuccess(exit)) return Effect.void
+            return Effect.gen(function* () {
+              SessionPartReconcile.markIdle(sessionID)
+              if (renewFiber) {
+                const fiber = renewFiber
+                renewFiber = undefined
+                yield* Fiber.interrupt(fiber)
+              }
+              yield* Effect.sync(() => SessionTurnLease.release(sessionID)).pipe(Effect.ignoreCause({ log: true }))
+              if (pushed) {
+                pushed = false
+                const lease = leases.pop()
+                if (lease) yield* lease.release
+              }
+            })
+          },
+        ),
         onInterrupt,
         busy: () => {
           throw new Session.BusyError(sessionID)

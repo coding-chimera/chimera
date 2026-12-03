@@ -942,7 +942,7 @@ describe("InstanceStore", () => {
             Effect.gen(function* () {
               const instance = yield* InstanceRef
               if (instance) reconciledDirectories.push(instance.directory)
-              return { expectedPins: 0, busyStatuses: 0 }
+              return { expectedPins: 0, busyStatuses: 0, liveJobs: 0 }
             }),
           )
           // Simulate a leaked session pin whose release never runs.

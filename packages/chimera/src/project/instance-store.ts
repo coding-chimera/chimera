@@ -3,7 +3,7 @@ import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
 import { disposeInstance as runDisposers } from "@/effect/instance-registry"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
-import { Context, Deferred, Duration, Effect, Exit, Layer, Schedule, Scope } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Layer, Schedule, Scope, Semaphore } from "effect"
 import { type InstanceContext } from "./instance-context"
 import { InstanceBootstrap } from "./bootstrap-service"
 import * as Project from "./project"
@@ -23,6 +23,13 @@ export interface Interface {
   readonly load: (input: LoadInput) => Effect.Effect<InstanceContext>
   readonly lease: (input: LoadInput) => Effect.Effect<Lease>
   readonly pin: (ctx: InstanceContext) => Effect.Effect<Lease>
+  /**
+   * Per-directory mutex shared with the eviction critical section: runs the
+   * effect serialized against `disposeEntry` for the same directory. `pin`
+   * takes no lock internally, so callers pin inside this lock; the wrapped
+   * effect must not wait on a dispose that itself needs the lock.
+   */
+  readonly withEvictionLock: <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext>
   readonly dispose: (ctx: InstanceContext) => Effect.Effect<void>
   readonly disposeAll: () => Effect.Effect<void>
@@ -41,6 +48,10 @@ export interface PinReconciliation {
   readonly expectedPins: number
   /** Non-idle sessions in session status storage; diagnostic context for mismatch warnings. */
   readonly busyStatuses: number
+  /** Running background jobs in this instance. A live job is a consumer even when its owner's
+   * runner is idle, so non-force disposal skips the instance while this is > 0 (S1/C1/T4).
+   * Independent of the pin-mismatch correction: it never participates in two-strike logic. */
+  readonly liveJobs: number
 }
 
 /**
@@ -168,6 +179,20 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const bootstrap = yield* InstanceBootstrap.Service
     const scope = yield* Scope.Scope
     const cache = new Map<string, Entry>()
+    // Per-directory eviction mutex (TsConcurrency NEW): turn-start pins and
+    // disposeEntry's critical section serialize here, so a dispose cannot swap
+    // the cached ctx inside pin's await window. Queued takes are interruptible
+    // and withPermits returns the permit on failure/interrupt, so a cancelled
+    // turn start or dispose can never strand the lock.
+    const evictionLocks = new Map<string, Semaphore.Semaphore>()
+    const lockFor = (directory: string) => {
+      const key = AppFileSystem.resolve(directory)
+      const existing = evictionLocks.get(key)
+      if (existing) return existing
+      const lock = Semaphore.makeUnsafe(1)
+      evictionLocks.set(key, lock)
+      return lock
+    }
     const options = settings()
     // Last effective budget the per-instance floor forced above the configured value; used to log the raise once per change.
     let floorRaisedBudgetMb: number | undefined
@@ -255,27 +280,48 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       reason: string,
       options: { force?: boolean } = {},
     ) {
-      if (cache.get(directory) !== entry) return false
-      if (entry.disposing) {
-        yield* Deferred.await(entry.disposed).pipe(Effect.ignore)
-        return false
-      }
-      if (!options.force && entry.active > 0) {
-        // (R1 B1) This return used to be completely silent: a directory that can never
-        // be evicted (leaked lease/pin) was invisible until RSS tripped the budget.
-        // Log it so sweeps leave a trace; return-value semantics are unchanged.
-        yield* Effect.logWarning("instance dispose skipped: entry still has active consumers").pipe(
-          Effect.annotateLogs({ directory, reason, active: entry.active, pins: entry.pins }),
-        )
-        return false
-      }
-      entry.disposing = true
-      yield* Effect.gen(function* () {
-        yield* disposeContext(entry.ctx, reason)
-        lastDisposedAt.set(directory, Date.now())
-        if (cache.get(directory) === entry) cache.delete(directory)
-      }).pipe(Effect.ensuring(Deferred.succeed(entry.disposed, undefined).pipe(Effect.ignore)))
-      return true
+      // The whole critical section runs under the eviction mutex, serialized
+      // with turn-start pinning (TsConcurrency NEW). Force still bypasses the
+      // active-consumer guard, but never the lock.
+      return yield* lockFor(directory).withPermits(1)(
+        Effect.gen(function* () {
+          if (cache.get(directory) !== entry) return false
+          if (entry.disposing) {
+            yield* Deferred.await(entry.disposed).pipe(Effect.ignore)
+            return false
+          }
+          if (!options.force && entry.active > 0) {
+            // (R1 B1) This return used to be completely silent: a directory that can never
+            // be evicted (leaked lease/pin) was invisible until RSS tripped the budget.
+            // Log it so sweeps leave a trace; return-value semantics are unchanged.
+            yield* Effect.logWarning("instance dispose skipped: entry still has active consumers").pipe(
+              Effect.annotateLogs({ directory, reason, active: entry.active, pins: entry.pins }),
+            )
+            return false
+          }
+          if (!options.force && pinReconciler) {
+            // (S1/C1) Fresh in-lock consult: a running background job is a live consumer
+            // even when its parent runner is idle, so an idle-parent instance must not be
+            // swept out from under an in-flight background/orchestrate dispatch. Failure
+            // or undefined (state unknown) degrades to skipping this guard; force paths
+            // (explicit dispose / disposeAll / reload) bypass it entirely.
+            const exit = yield* pinReconciler().pipe(Effect.provideService(InstanceRef, entry.ctx), Effect.exit)
+            if (Exit.isSuccess(exit) && exit.value !== undefined && exit.value.liveJobs > 0) {
+              yield* Effect.logWarning("instance dispose skipped: instance still has live background jobs").pipe(
+                Effect.annotateLogs({ directory, reason, liveJobs: exit.value.liveJobs }),
+              )
+              return false
+            }
+          }
+          entry.disposing = true
+          yield* Effect.gen(function* () {
+            yield* disposeContext(entry.ctx, reason)
+            lastDisposedAt.set(directory, Date.now())
+            if (cache.get(directory) === entry) cache.delete(directory)
+          }).pipe(Effect.ensuring(Deferred.succeed(entry.disposed, undefined).pipe(Effect.ignore)))
+          return true
+        }),
+      )
     })
 
     const readyEntries = () =>
@@ -604,6 +650,9 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         return acquireEntry({ directory, entry: entry as ReadyEntry }, "pin")
       })
 
+    const withEvictionLock = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      lockFor(directory).withPermits(1)(effect)
+
     // WebUI presence heartbeat (W1): each report extends `pinnedUntil` for already-loaded
     // directories, protecting them from idle-TTL and pressure eviction while the UI is open.
     // Directories without a live entry are ignored — presence must never boot an instance.
@@ -715,6 +764,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       load,
       lease,
       pin,
+      withEvictionLock,
       reload,
       dispose,
       disposeAll,
