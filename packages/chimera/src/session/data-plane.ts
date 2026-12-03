@@ -403,17 +403,48 @@ function dropHistory(key: string) {
 
 // LRU cap for the process-wide replica map. Entries with an in-flight rebuild
 // or a native call still holding the handle are never evicted; keepKey is the
-// entry the caller just created.
-function evictHistories(keepKey: string) {
-  const cap = historyCap()
-  if (histories.size <= cap) return
+// entry the caller just created. Returns the number of handles dropped.
+function evictHistories(keepKey: string, capOverride?: number) {
+  const cap = capOverride ?? historyCap()
+  if (histories.size <= cap) return 0
   const candidates = [...histories.entries()]
     .filter(([key, entry]) => key !== keepKey && entry.active === 0 && entry.rebuilding === undefined)
     .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+  let dropped = 0
   for (const [key] of candidates) {
-    if (histories.size <= cap) return
+    if (histories.size <= cap) break
     dropHistory(key)
+    dropped += 1
   }
+  return dropped
+}
+
+/**
+ * Pressure trim (L2): evict cold replica handles down to an aggressive cap with no
+ * keepKey. Same active/rebuilding guards as the LRU cap; each drop releases the
+ * native handle (ReturnToOS via the existing release_unused_memory side effect).
+ * Returns the number of handles dropped.
+ */
+export function reclaimColdHistories(cap: number) {
+  return evictHistories("", Math.max(0, cap))
+}
+
+/**
+ * Instance-dispose reverse lookup: the replica map is process-wide and keyed by
+ * dbPath+sessionID, so disposing a directory must drop the handles of its sessions.
+ * Entries with an in-flight rebuild or an active native call are skipped. Returns
+ * the number of handles dropped.
+ */
+export function dropHistoriesForSessions(dbPath: string, sessionIDs: readonly string[]) {
+  let dropped = 0
+  for (const sessionID of sessionIDs) {
+    const key = historyKey(dbPath, sessionID)
+    const entry = histories.get(key)
+    if (!entry || entry.active > 0 || entry.rebuilding !== undefined) continue
+    dropHistory(key)
+    dropped += 1
+  }
+  return dropped
 }
 
 function useHistory<T>(entry: HistoryEntry, run: () => T): T {

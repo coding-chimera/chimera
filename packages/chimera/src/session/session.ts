@@ -53,6 +53,9 @@ import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schem
 import { SessionDataPlane } from "./data-plane"
 import { EventID } from "@/sync/schema"
 import { toPartialRow } from "./session-patch"
+import { InstanceStore } from "@/project/instance-store"
+import { registerDisposer } from "@/effect/instance-registry"
+import { Heap } from "@/cli/heap"
 
 const log = Log.create({ service: "session" })
 
@@ -1186,25 +1189,37 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       // Idle-aware cap: only evicts writers whose session reports idle and
       // whose lock is free, oldest last-use first. A session mid-turn keeps its
-      // writer even when the map is over cap; the next acquire retries.
-      const enforceWriterCap = Effect.fnUntraced(function* (currentKey: string) {
-        const cap = writerCap()
+      // writer even when the map is over cap; the next acquire retries. The
+      // optional capOverride is the memory-pressure trim path (L2): a lower cap
+      // reclaims idle writers without disposing instances. Returns the number of
+      // writers evicted.
+      const enforceWriterCap = Effect.fnUntraced(function* (currentKey: string, capOverride?: number) {
+        const cap = capOverride ?? writerCap()
         const live = liveWriters()
-        if (live.length <= cap) return
+        if (live.length <= cap) return 0
         const candidates = live
           .filter((state) => state.key !== currentKey && !activeWriterKeys.has(state.key))
           .sort((a, b) => a.lastUsed - b.lastUsed)
+        let evicted = 0
         for (const state of candidates) {
-          if (liveWriters().length <= cap) return
+          if (liveWriters().length <= cap) break
           if (status) {
+            // SessionStatus is instance-scoped: the pressure trim runs in the
+            // store's sweep fiber without an instance context, so a failed read
+            // degrades to idle. Eviction never poisons the session (the next write
+            // rebuilds through writerNew) and activeWriterKeys still protects
+            // in-flight native writes.
             const current = yield* status.get(SessionID.make(state.sessionID))
+              .pipe(Effect.catchCause(() => Effect.succeed({ type: "idle" as const })))
             if (current.type !== "idle") continue
           }
           // Synchronous recheck after the status await: another fiber may have
           // started a write on this key, or dropped/rebuilt the writer, meanwhile.
           if (activeWriterKeys.has(state.key) || writers.get(state.key) !== state) continue
           evictWriter(state)
+          evicted += 1
         }
+        return evicted
       })
 
       function acquireWriter(sessionID: SessionID) {
@@ -1258,6 +1273,87 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           writers.set(key, null)
           return
         }
+      }
+
+      // ---- Memory-pressure reclaim (EvictionRedesign L1/L2) ----
+      // The writers map and the data-plane replica map are process-wide (keyed by
+      // dbPath+sessionID), so instance disposal alone never released them. Two
+      // hooks fix that: a directory disposer reverse-looks-up the directory's
+      // sessions and drops their handles (each native drop returns memory to the
+      // OS via the existing release_unused_memory side effect), and the
+      // InstanceStore pressure sweep runs a trim pass before any disposal.
+      const pressureHistoryCap = () => {
+        const parsed = Number.parseInt(process.env.CHIMERA_SESSION_HISTORY_PRESSURE_CAP ?? "", 10)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 8
+      }
+      const pressureWriterCap = () => {
+        const parsed = Number.parseInt(process.env.CHIMERA_SESSION_WRITER_PRESSURE_CAP ?? "", 10)
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 4
+      }
+
+      // Reclaimable-byte attribution proxy (L1): the same per-session
+      // length(message.data)+length(part.data) sum Session.prune reports,
+      // aggregated per directory. Cached with a TTL so pressure sweeps never run
+      // the correlated subqueries per instance on every tick.
+      const footprintCache = new Map<string, { bytes: number; at: number }>()
+      const FOOTPRINT_TTL_MS = 30_000
+      const footprintProbe = Effect.fnUntraced(function* (directories: readonly string[]) {
+        const now = Date.now()
+        const stale = directories.filter((directory) => now - (footprintCache.get(directory)?.at ?? 0) >= FOOTPRINT_TTL_MS)
+        if (stale.length > 0) {
+          const rows = yield* db((d) =>
+            d
+              .select({
+                directory: SessionTable.directory,
+                bytes: sql<number>`(select coalesce(sum(length("message"."data")), 0) from ${MessageTable} where "message"."session_id" = "session"."id") + (select coalesce(sum(length("part"."data")), 0) from ${PartTable} where "part"."session_id" = "session"."id")`,
+              })
+              .from(SessionTable)
+              .where(inArray(SessionTable.directory, stale))
+              .all(),
+          )
+          const sums = new Map<string, number>()
+          for (const row of rows) sums.set(row.directory, (sums.get(row.directory) ?? 0) + row.bytes)
+          for (const directory of stale) footprintCache.set(directory, { bytes: sums.get(directory) ?? 0, at: now })
+        }
+        return Object.fromEntries(directories.map((directory) => [directory, footprintCache.get(directory)?.bytes ?? 0]))
+      })
+
+      const offPlaneDisposer = registerDisposer(async (directory) => {
+        const ids = Database.use((d) =>
+          d.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.directory, directory)).all(),
+        ).map((row) => row.id)
+        if (ids.length === 0) return
+        for (const id of ids) {
+          const key = `${Database.Path}\0${id}`
+          // An in-flight native write owns its handle until the writer lock releases.
+          if (activeWriterKeys.has(key)) continue
+          const state = writers.get(key)
+          if (state) evictWriter(state)
+        }
+        SessionDataPlane.dropHistoriesForSessions(Database.Path, ids)
+      }, "session-data-plane")
+      yield* Effect.addFinalizer(() => Effect.sync(offPlaneDisposer))
+
+      // InstanceStore is intentionally not in this layer's own provide chain: it
+      // reaches construction through the app compositions' root-level
+      // provideMerge(InstanceLayer.layer) (the run-state.ts pattern); compositions
+      // without it degrade by design to no trim pass / no footprint attribution.
+      // Self-providing InstanceStore.defaultLayer would drag in the
+      // InstanceBootstrap layer and cycle project bootstrap.
+      // service-wiring: optional root provideMerge wiring + designed degradation (see above)
+      const instanceStore = Option.getOrUndefined(yield* Effect.serviceOption(InstanceStore.Service))
+      if (instanceStore) {
+        yield* instanceStore.registerMemoryReclaimer(() =>
+          Effect.gen(function* () {
+            const droppedHistories = SessionDataPlane.reclaimColdHistories(pressureHistoryCap())
+            const droppedWriters = yield* enforceWriterCap("", pressureWriterCap())
+            // Opt-in forced GC only (CHIMERA_HEAP_SOFT_CAP_MB), sharing the heap
+            // collector's cooldown so trim passes never spam full-GC pauses.
+            Heap.collectIfDue()
+            return droppedHistories + droppedWriters
+          }),
+        )
+        yield* instanceStore.registerFootprintProbe(footprintProbe)
       }
 
       async function writeNative<I>(

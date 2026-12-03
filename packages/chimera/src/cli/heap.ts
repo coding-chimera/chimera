@@ -71,6 +71,20 @@ function collect() {
   Bun.gc(true)
 }
 
+/**
+ * Pressure-trim entry (EvictionRedesign L2): opt-in forced collection sharing the
+ * periodic collector's cooldown state, so a trim pass and the timer never
+ * double-fire. Returns whether a collection ran.
+ */
+export function collectIfDue(now = Date.now()) {
+  const cap = softCapBytes()
+  if (!shouldCollect({ heapUsed: process.memoryUsage().heapUsed, cap, now, lastCollectedAt, cooldownMs: gcCooldownMs() }))
+    return false
+  lastCollectedAt = now
+  collect()
+  return true
+}
+
 function startSnapshot() {
   if (!Flag.OPENCODE_AUTO_HEAP_SNAPSHOT) return
   if (timer) return

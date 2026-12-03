@@ -38,6 +38,12 @@ export interface Interface {
   readonly presence: (directories: readonly string[]) => Effect.Effect<void>
   /** Registers the session-side authority used by sweeps to reconcile dangling pins. */
   readonly registerPinReconciler: (reconciler: PinReconciler) => Effect.Effect<void>
+  /** Registers the process-wide trim pass (L2) run before any pressure disposal; see {@link MemoryReclaimer}. */
+  readonly registerMemoryReclaimer: (reclaimer: MemoryReclaimer) => Effect.Effect<void>
+  /** Registers per-directory reclaimable-byte attribution (L1) for pressure victim ordering; see {@link FootprintProbe}. */
+  readonly registerFootprintProbe: (probe: FootprintProbe) => Effect.Effect<void>
+  /** Runs one memory-pressure sweep immediately (test/ops seam); the periodic sweeper uses the same path. */
+  readonly sweepMemoryPressureNow: () => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/InstanceStore") {}
@@ -59,6 +65,23 @@ export interface PinReconciliation {
  * Returning `undefined` means "unknown" and skips correction for that directory.
  */
 export type PinReconciler = () => Effect.Effect<PinReconciliation | undefined>
+
+/**
+ * One process-wide trim pass (L2): drops cold replica handles, idle writers, and other
+ * reclaimable process-level caches WITHOUT disposing instances. Returns the number of
+ * handles dropped (0 = nothing reclaimable). Registered by the session side; the store
+ * runs it before any pressure disposal and re-measures RSS afterwards. A trim that
+ * brings RSS back under the exit watermark cancels the disposal pass entirely.
+ */
+export type MemoryReclaimer = () => Effect.Effect<number, unknown>
+
+/**
+ * Per-directory reclaimable-byte attribution (L1) used to order pressure victims
+ * (reclaimable bytes × coldness, largest-reclaimable first). Batch over the candidate
+ * directories; the implementer caches/rate-limits the underlying query. Directories
+ * missing from the result read as 0 bytes. A failed probe degrades to coldest-first.
+ */
+export type FootprintProbe = (directories: readonly string[]) => Effect.Effect<Readonly<Record<string, number>>, unknown>
 
 interface Entry {
   readonly deferred: Deferred.Deferred<InstanceContext>
@@ -88,8 +111,14 @@ const DEFAULT_MEMORY_BUDGET_MB = 1024
 const DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB = 128
 /** User-approved acceptable maximum for the RSS budget (2026-09-17); above this is not recommended. */
 const MAX_RECOMMENDED_MEMORY_BUDGET_MB = 2048
-/** Pressure eviction stops once RSS is back at or below this fraction of the budget. */
-const MEMORY_PRESSURE_WATERMARK = 0.8
+/** Dual-watermark hysteresis (L3): pressure arms above enter×budget with a rising trend (or above the hard ceiling). */
+const MEMORY_PRESSURE_ENTER_FRACTION = 0.85
+/** Pressure actions stand down only below exit×budget; the band between holds state without disposing. */
+const MEMORY_PRESSURE_EXIT_FRACTION = 0.75
+/** RSS trend ring capacity: one sample per memory-pressure sweep. */
+const RSS_RING_CAPACITY = 16
+/** Minimum spacing between trim passes; a post-reboot drain forces a fresh trim regardless. */
+const DEFAULT_TRIM_COOLDOWN_MS = 15 * 1000
 /** Defensive cap on one presence heartbeat payload so a huge array cannot block the event loop. */
 const MAX_PRESENCE_DIRECTORIES = 512
 
@@ -126,10 +155,37 @@ export function setInstanceMemoryRssProbe(probe: (() => number) | undefined) {
 let memoryPressureMisses = 0
 let memoryPressureSweeps = 0
 
-/** Test seam: resets the memory-pressure convergence backoff. */
+/**
+ * Dual-watermark hysteresis state (L3) over the process-wide RSS trend. The ring holds
+ * the last {@link RSS_RING_CAPACITY} sweep samples; `pressureState` persists across sweeps
+ * so a transient spike above the enter watermark cannot escalate to disposals while RSS
+ * stays under the hard ceiling, and recovery must cross the lower exit watermark before
+ * pressure actions arm again. Process-wide because the RSS signal is.
+ */
+let rssRing: { t: number; rss: number }[] = []
+let pressureState: "normal" | "pressured" = "normal"
+let lastTrimAt = 0
+/** Set when a disposed instance re-boots inside the oscillation window: the next drain must re-trim first (⑤). */
+let lastRebootAt = 0
+
+/** Least-squares RSS trend over the ring, bytes per millisecond; 0 with <2 samples or a zero time span. */
+function rssSlopeBytesPerMs(samples: readonly { t: number; rss: number }[]) {
+  if (samples.length < 2) return 0
+  const meanT = samples.reduce((sum, sample) => sum + sample.t, 0) / samples.length
+  const meanRss = samples.reduce((sum, sample) => sum + sample.rss, 0) / samples.length
+  const denominator = samples.reduce((sum, sample) => sum + (sample.t - meanT) ** 2, 0)
+  if (denominator === 0) return 0
+  return samples.reduce((sum, sample) => sum + (sample.t - meanT) * (sample.rss - meanRss), 0) / denominator
+}
+
+/** Test seam: resets the memory-pressure convergence backoff, RSS trend ring, and hysteresis state. */
 export function resetInstanceMemoryPressureBackoff() {
   memoryPressureMisses = 0
   memoryPressureSweeps = 0
+  rssRing = []
+  pressureState = "normal"
+  lastTrimAt = 0
+  lastRebootAt = 0
 }
 
 function settings() {
@@ -146,6 +202,7 @@ function settings() {
       ["CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB"],
       DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB,
     ),
+    trimCooldownMs: envPositiveNumber(["CHIMERA_INSTANCE_TRIM_COOLDOWN_MS"], DEFAULT_TRIM_COOLDOWN_MS),
     // Retired knob (W1): default 0 = no count cap. An explicit positive value keeps the legacy
     // overflow-eviction semantics as an opt-in safety valve.
     maxActiveInstances: Math.max(
@@ -199,6 +256,8 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const lastDisposedAt = new Map<string, number>()
     const pinnedUntil = new Map<string, number>()
     let pinReconciler: PinReconciler | undefined
+    let memoryReclaimer: MemoryReclaimer | undefined
+    let footprintProbe: FootprintProbe | undefined
     // Two-strike confirmation for pin reconciliation: a mismatch must be observed by two
     // consecutive sweeps before correction, because a pin acquired mid-transition (onBusy
     // between the store-side counter bump and the session-side bookkeeping) is a false positive.
@@ -366,10 +425,25 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       return [...idle, ...overflow]
     }
 
-    const collectPressureCandidates = (now: number) =>
-      readyEntries()
-        .filter((item) => isEvictable(item, now))
-        .toSorted((a, b) => a.entry.lastUsedAt - b.entry.lastUsedAt)
+    // L1 victim ordering: footprint-attributed reclaimable bytes × coldness,
+    // largest-reclaimable first; pure coldest-first is the fallback when no probe
+    // is registered or the probe fails. The `isEvictable` guards are unchanged.
+    const collectPressureCandidates = Effect.fnUntraced(function* (now: number) {
+      const evictable = readyEntries().filter((item) => isEvictable(item, now))
+      const coldestFirst = () => evictable.toSorted((a, b) => a.entry.lastUsedAt - b.entry.lastUsedAt)
+      if (!footprintProbe || evictable.length === 0) return coldestFirst()
+      const exit = yield* footprintProbe(evictable.map((item) => item.directory)).pipe(Effect.exit)
+      if (Exit.isFailure(exit)) {
+        yield* Effect.logWarning("footprint probe failed; falling back to coldest-first pressure ordering").pipe(
+          Effect.annotateLogs({ cause: exit.cause }),
+        )
+        return coldestFirst()
+      }
+      const bytes = exit.value
+      const score = (item: { directory: string; entry: ReadyEntry }) =>
+        (bytes[item.directory] ?? 0) * (now - item.entry.lastUsedAt)
+      return evictable.toSorted((a, b) => score(b) - score(a) || a.entry.lastUsedAt - b.entry.lastUsedAt)
+    })
 
     // Exact complement of the pressure candidate set (`isEvictable`): live consumers, pins,
     // unexpired boot grace, and in-flight disposals all keep an instance resident right now;
@@ -418,9 +492,11 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       }
     })
 
-    // Pressure reclamation: only when the process RSS exceeds the budget, evict zero-consumer
-    // instances coldest-first until RSS is back at the watermark (or candidates run out).
-    // Presence-pinned and freshly booted instances are protected by `isEvictable`.
+    // Pressure reclamation (EvictionRedesign L1/L2/L3): a dual-watermark hysteresis
+    // over the sampled RSS trend decides WHEN to act, a trim pass runs BEFORE any
+    // instance disposal (① trimInsufficient), and footprint-attributed ordering
+    // decides WHICH instance to dispose. Presence-pinned and freshly booted
+    // instances are protected by `isEvictable`.
     //
     // Convergence-aware warning backoff: eviction cannot shrink resident memory that no
     // evictable instance holds (e.g. a JSC heap ratchet), so an always-over-budget process used
@@ -448,27 +524,77 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         floorRaisedBudgetMb = undefined
       }
       const budgetBytes = effectiveBudgetMb * 1024 * 1024
+      const enterBytes = Math.floor(budgetBytes * MEMORY_PRESSURE_ENTER_FRACTION)
+      const exitBytes = Math.floor(budgetBytes * MEMORY_PRESSURE_EXIT_FRACTION)
+      const toMB = (bytes: number) => Math.round(bytes / 1024 / 1024)
       const initialRss = memoryRssBytes()
-      if (initialRss <= budgetBytes) {
+      rssRing.push({ t: now, rss: initialRss })
+      if (rssRing.length > RSS_RING_CAPACITY) rssRing.shift()
+      const slope = rssSlopeBytesPerMs(rssRing)
+      // L3 hysteresis: enter only above the enter watermark with a rising trend
+      // (or above the hard ceiling regardless of trend); exit only below the exit
+      // watermark. The band between holds the state without disposing.
+      if (pressureState === "normal") {
+        if (!(initialRss > enterBytes && (slope > 0 || initialRss > budgetBytes))) {
+          memoryPressureMisses = 0
+          memoryPressureSweeps = 0
+          return
+        }
+        pressureState = "pressured"
+      }
+      if (initialRss < exitBytes) {
+        pressureState = "normal"
         memoryPressureMisses = 0
         memoryPressureSweeps = 0
         return
       }
-      const watermarkBytes = Math.floor(budgetBytes * MEMORY_PRESSURE_WATERMARK)
-      const toMB = (bytes: number) => Math.round(bytes / 1024 / 1024)
+      // L2 trim-first: reclaim cold process-level handles before considering any
+      // instance disposal. Rate-limited by the trim cooldown; a reboot inside the
+      // oscillation window forces a fresh trim before the next drain (⑤).
       const priorMisses = memoryPressureMisses
-      const candidates = collectPressureCandidates(now)
+      let reclaimed = 0
+      if (lastTrimAt <= lastRebootAt || now - lastTrimAt >= options.trimCooldownMs) {
+        if (memoryReclaimer) {
+          const exit = yield* memoryReclaimer().pipe(Effect.exit)
+          if (Exit.isSuccess(exit)) reclaimed = exit.value
+          else
+            yield* Effect.logWarning("memory reclaim pass failed").pipe(Effect.annotateLogs({ cause: exit.cause }))
+        }
+        lastTrimAt = Date.now()
+        if (memoryRssBytes() <= exitBytes) {
+          pressureState = "normal"
+          memoryPressureMisses = 0
+          memoryPressureSweeps = 0
+          if (reclaimed > 0)
+            yield* Effect.logInfo("memory trim converged without instance disposal").pipe(
+              Effect.annotateLogs({ reclaimed, rssMB: toMB(memoryRssBytes()), budgetMB: effectiveBudgetMb }),
+            )
+          return
+        }
+      }
+      const trimmedRss = memoryRssBytes()
+      if (trimmedRss <= budgetBytes) {
+        // Hysteresis band: stay pressured, hold disposals, and reset the WARN
+        // backoff exactly like the legacy below-budget path.
+        memoryPressureMisses = 0
+        memoryPressureSweeps = 0
+        return
+      }
+      // Hard ceiling exceeded and trim was insufficient (①): dispose footprint-
+      // ordered consumer-free instances until RSS is back at the exit watermark.
+      const candidates = yield* collectPressureCandidates(now)
       const emptyCandidates = candidates.length === 0
       let evicted = 0
       for (const item of candidates) {
-        if (memoryRssBytes() <= watermarkBytes) break
+        if (memoryRssBytes() <= exitBytes) break
         if (yield* disposeEntry(item.directory, item.entry, "memory-pressure")) evicted++
       }
       const finalRss = memoryRssBytes()
-      const converged = finalRss <= watermarkBytes
-      // A successful eviction that actually lowered RSS counts as progress even while the
-      // process is still above the watermark; only no-progress sweeps feed the backoff.
-      const relieved = evicted > 0 && finalRss < initialRss
+      const converged = finalRss <= exitBytes
+      // A successful eviction (or trim) that actually lowered RSS counts as progress
+      // even while the process is still above the watermark; only no-progress sweeps
+      // feed the backoff.
+      const relieved = (evicted > 0 || reclaimed > 0) && finalRss < initialRss
       const misses = converged || relieved ? 0 : priorMisses + 1
       const backingOff = !converged && !relieved && priorMisses >= 3
       memoryPressureSweeps += 1
@@ -485,7 +611,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
             rssMB: toMB(finalRss),
             budgetMB: effectiveBudgetMb,
             configuredBudgetMB: options.memoryBudgetMb,
-            watermarkMB: toMB(watermarkBytes),
+            watermarkMB: toMB(exitBytes),
             evicted,
             consecutiveMisses: misses,
           }),
@@ -497,6 +623,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       } else {
         memoryPressureMisses = misses
       }
+      if (converged) pressureState = "normal"
       if (evicted > 0)
         yield* Effect.logInfo("memory-pressure eviction finished").pipe(
           Effect.annotateLogs({
@@ -577,6 +704,8 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           const lastDispose = lastDisposedAt.get(directory)
           if (lastDispose !== undefined && now - lastDispose <= options.oscillationWindowMs) {
             pinnedUntil.set(directory, now + options.oscillationPinMs)
+            // ⑤: the next pressure drain must be preceded by a fresh trim pass.
+            lastRebootAt = now
             yield* Effect.logWarning("instance re-booted shortly after LRU dispose; pinning to break oscillation").pipe(
               Effect.annotateLogs({ directory, oscillationPinMs: options.oscillationPinMs }),
             )
@@ -672,6 +801,18 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const registerPinReconciler = Effect.fn("InstanceStore.registerPinReconciler")(function* (reconciler: PinReconciler) {
       yield* Effect.sync(() => {
         pinReconciler = reconciler
+      })
+    })
+
+    const registerMemoryReclaimer = Effect.fn("InstanceStore.registerMemoryReclaimer")(function* (reclaimer: MemoryReclaimer) {
+      yield* Effect.sync(() => {
+        memoryReclaimer = reclaimer
+      })
+    })
+
+    const registerFootprintProbe = Effect.fn("InstanceStore.registerFootprintProbe")(function* (probe: FootprintProbe) {
+      yield* Effect.sync(() => {
+        footprintProbe = probe
       })
     })
 
@@ -771,6 +912,9 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       provide,
       presence,
       registerPinReconciler,
+      registerMemoryReclaimer,
+      registerFootprintProbe,
+      sweepMemoryPressureNow: sweepMemoryPressure,
     })
   }),
 )
