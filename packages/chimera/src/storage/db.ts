@@ -223,6 +223,87 @@ const ctx = LocalContext.create<{
   effects: (() => void | Promise<void>)[]
 }>("database")
 
+// (P0) Bounded synchronous retry for transient write-lock contention on the
+// main db. With 64 concurrent processes racing the single WAL writer lock, a
+// writer can outlast the connection's `busy_timeout = 5000`; deferred
+// transactions that read then write can also fail with
+// SQLITE_BUSY_SNAPSHOT when their read snapshot is stale. Both are transient:
+// retrying the WHOLE top-level transaction starts a fresh deferred BEGIN, takes
+// a fresh snapshot, and re-attempts the upgrade. drizzle rolls the failed unit
+// back before the error surfaces, so a replay can never double-apply a
+// partially committed write. Anything that is not BUSY/LOCKED keeps the old
+// fail-fast behavior exactly — schema/constraint/logic errors are real bugs and
+// must not be masked by retries.
+const DEFAULT_BUSY_RETRY_DELAYS_MS = [50, 150, 400] as const
+
+/** Transient SQLITE_BUSY / SQLITE_LOCKED (including extended codes) detector. */
+export function isTransientBusyError(error: unknown): boolean {
+  const record = error && typeof error === "object" ? (error as { code?: unknown; errno?: unknown; message?: unknown }) : undefined
+  if (typeof record?.code === "string" && /SQLITE_(BUSY|LOCKED)/.test(record.code)) return true
+  // SQLITE_BUSY = 5, SQLITE_LOCKED = 6; extended codes share the low byte, so
+  // SQLITE_BUSY_SNAPSHOT = 517 (517 & 0xff = 5) also matches.
+  if (typeof record?.errno === "number" && [5, 6].includes(record.errno & 0xff)) return true
+  const message = error instanceof Error ? error.message : typeof record?.message === "string" ? record.message : ""
+  return /SQLITE_(BUSY|LOCKED)|database (table )?is locked/i.test(message)
+}
+
+/**
+ * Backoff schedule (ms) for transient retries. Overridable for tests/operators:
+ * `CHIMERA_SQLITE_BUSY_RETRY_DELAYS` is a comma-separated list (retry count =
+ * its length), and `CHIMERA_SQLITE_BUSY_RETRIES` sets only the count against
+ * the default schedule.
+ */
+export function busyRetryDelays(): number[] {
+  const rawDelays = process.env.CHIMERA_SQLITE_BUSY_RETRY_DELAYS
+  if (rawDelays !== undefined && rawDelays !== "") {
+    const parsed = rawDelays
+      .split(",")
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value) && value >= 0)
+    if (parsed.length > 0) return parsed
+  }
+  const rawRetries = process.env.CHIMERA_SQLITE_BUSY_RETRIES
+  if (rawRetries !== undefined && rawRetries !== "") {
+    const count = Number(rawRetries)
+    if (Number.isFinite(count) && count >= 0)
+      return Array.from({ length: Math.floor(count) }, (_, index) =>
+        DEFAULT_BUSY_RETRY_DELAYS_MS[Math.min(index, DEFAULT_BUSY_RETRY_DELAYS_MS.length - 1)],
+      )
+  }
+  return [...DEFAULT_BUSY_RETRY_DELAYS_MS]
+}
+
+function sleepSync(ms: number) {
+  if (ms <= 0) return
+  // Bun supports Atomics.wait on the main thread, so this blocks the thread
+  // without spinning. If a runtime ever rejected it we fall through to an
+  // immediate retry — the connection's busy_timeout still absorbs the wait.
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    // best-effort backoff only
+  }
+}
+
+/**
+ * Run `fn` synchronously, retrying only transient BUSY/LOCKED failures with a
+ * bounded backoff. `delays` is injectable so tests can run with zero waits.
+ * A non-transient error, or an exhausted retry budget, rethrows the last error.
+ */
+export function retryOnBusy<T>(fn: () => T, options?: { delays?: readonly number[] }): T {
+  const delays = options?.delays ?? busyRetryDelays()
+  let attempt = 0
+  while (true) {
+    try {
+      return fn()
+    } catch (error) {
+      if (!isTransientBusyError(error) || attempt >= delays.length) throw error
+      sleepSync(delays[attempt])
+      attempt++
+    }
+  }
+}
+
 export function use<T>(callback: (trx: TxOrDb) => T): T {
   try {
     return callback(ctx.use().tx)
@@ -258,11 +339,16 @@ export function transaction<T>(
     return callback(ctx.use().tx)
   } catch (err) {
     if (err instanceof LocalContext.NotFound) {
-      const effects: (() => void | Promise<void>)[] = []
-      const txCallback = InstanceState.bind((tx: TxOrDb) => ctx.provide({ tx, effects }, () => callback(tx)))
-      const result = Client().transaction(txCallback, { behavior: options?.behavior })
+      // Retry only the top-level unit. Each attempt gets a fresh `effects` array
+      // and a fresh txCallback closure; a failed attempt's deferred effects are
+      // discarded with it and never run. Effects run once, after the commit.
+      const { result, effects } = retryOnBusy(() => {
+        const effects: (() => void | Promise<void>)[] = []
+        const txCallback = InstanceState.bind((tx: TxOrDb) => ctx.provide({ tx, effects }, () => callback(tx)))
+        return { result: Client().transaction(txCallback, { behavior: options?.behavior }) as NotPromise<T>, effects }
+      })
       for (const effect of effects) effect()
-      return result as NotPromise<T>
+      return result
     }
     throw err
   }
