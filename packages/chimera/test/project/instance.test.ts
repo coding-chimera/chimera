@@ -571,6 +571,7 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "160",
     })
     const disposed: string[] = []
@@ -622,6 +623,7 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
       CHIMERA_INSTANCE_PRESENCE_TTL_MS: "60000",
       // Disable the per-instance floor so the pressure path still runs for this fixture.
@@ -665,6 +667,7 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
     })
     // Far over the 1MB budget with no loaded instances: pressure runs, nothing is evictable.
@@ -716,12 +719,13 @@ describe("InstanceStore", () => {
     }
   })
 
-  test("memory pressure warnings back off while eviction cannot converge and resume after recovery", async () => {
+  test("memory pressure warnings stop while eviction stands down and resume after recovery", async () => {
     const restore = withInstanceStoreEnv({
       CHIMERA_INSTANCE_IDLE_TTL_MS: "600000",
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
     })
     let rss = 512 * 1024 * 1024
@@ -737,23 +741,26 @@ describe("InstanceStore", () => {
         Effect.gen(function* () {
           yield* InstanceStore.Service
           // Sweep cadence follows wall-clock timers, which can slip under suite
-          // load; wait for the backoff to reach three warnings instead of
-          // assuming it happens within 200ms.
-          for (let attempt = 0; attempt < 200 && warnings.length < 3; attempt++) {
+          // load; wait for the first non-converging warning instead of assuming
+          // it happens within a fixed window, then verify cooldown stands down.
+          for (let attempt = 0; attempt < 200 && warnings.length < 1; attempt++) {
             yield* Effect.sleep("25 millis")
           }
-          expect(warnings).toHaveLength(3)
+          yield* Effect.sleep("200 millis")
+          // The first non-converging sweep warns once, then stands down destructive
+          // eviction; later sweeps inside the cooldown early-return without a WARN.
+          expect(warnings).toHaveLength(1)
           expect(warnings.some((message) => message.includes("eviction not converging"))).toBe(false)
-          // A sweep below the budget resets the backoff...
+          // A sweep at/below the budget resets misses and clears the stand-down...
           rss = 1024 * 1024
           yield* Effect.sleep("200 millis")
-          expect(warnings).toHaveLength(3)
-          // ...so the next pressure sweep warns immediately again.
+          expect(warnings).toHaveLength(1)
+          // ...so the next pressure sweep warns again before standing down once more.
           rss = 512 * 1024 * 1024
-          for (let attempt = 0; attempt < 200 && warnings.length <= 3; attempt++) {
+          for (let attempt = 0; attempt < 200 && warnings.length <= 1; attempt++) {
             yield* Effect.sleep("25 millis")
           }
-          expect(warnings.length).toBeGreaterThan(3)
+          expect(warnings).toHaveLength(2)
           expect(warnings.at(-1)).not.toContain("eviction not converging")
         }).pipe(
           Effect.scoped,
@@ -774,6 +781,7 @@ describe("InstanceStore", () => {
       // Long boot grace protects instances during the load->pin window; the pins themselves then raise the floor.
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "60000",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
       CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "300",
     })
@@ -835,6 +843,7 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "60000",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
       CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "0",
     })
@@ -883,6 +892,7 @@ describe("InstanceStore", () => {
       CHIMERA_INSTANCE_IDLE_SWEEP_MS: "10",
       CHIMERA_INSTANCE_BOOT_GRACE_MS: "0",
       CHIMERA_INSTANCE_SWEEP_DEBOUNCE_MS: "5",
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "1",
       CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB: "0",
     })

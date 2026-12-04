@@ -33,8 +33,9 @@ export function shouldSnapshot(stat: Pick<NodeJS.MemoryUsage, "rss">, limit = sn
 // Soft ceiling on `heapUsed` for long-running processes. Proactive collection is
 // OPT-IN: it is disabled unless `CHIMERA_HEAP_SOFT_CAP_MB` is set to a positive
 // number (unset, empty, invalid, or `0` all disable it). Default-off is deliberate:
-// a measured RSS benefit was not reproducible while full-GC pauses (59-226ms) were
-// real, so the mechanism only runs when an operator opts in.
+// a measured RSS benefit was not reproducible. Collection uses Bun.gc(false)
+// (asynchronous, non-blocking) so an opt-in trim never stalls the event loop with
+// a synchronous full-GC pause (Bun.gc(true) measured 59-226ms).
 export function softCapBytes(env: Record<string, string | undefined> = process.env): number | undefined {
   const raw = env.CHIMERA_HEAP_SOFT_CAP_MB
   if (raw === undefined || raw === "") return undefined
@@ -68,7 +69,9 @@ export function shouldCollect(input: {
 
 function collect() {
   if (typeof Bun === "undefined" || typeof Bun.gc !== "function") return
-  Bun.gc(true)
+  // Asynchronous, non-blocking GC: schedules collection without a stop-the-world
+  // pause on the event loop (Bun.gc(true) is the synchronous full-GC variant).
+  Bun.gc(false)
 }
 
 /**

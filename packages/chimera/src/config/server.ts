@@ -20,7 +20,7 @@ export const Server = Schema.Struct({
   }),
   instanceMemoryBudgetMb: Schema.optional(PositiveInt).annotate({
     description:
-      "Process RSS budget in megabytes above which memory-pressure eviction disposes consumer-free project instances, coldest first, until RSS is back at 80% of the budget (default: 1024; acceptable maximum: 2048 — values above 2048 are not recommended because the server shares the machine with agent sessions, compilers, and other workloads). Can also be set via CHIMERA_INSTANCE_MEMORY_BUDGET_MB, which takes precedence.",
+      "Process RSS budget in megabytes above which memory-pressure eviction disposes consumer-free project instances, coldest first, until RSS is back at 75% of the budget. Default is machine-aware: 50% of physical RAM clamped to 2048–8192MB (e.g. 8192MB on a 16GB machine). The non-violent kernel (trim-first plus a non-convergence stand-down that pauses destructive eviction when RSS is not reclaimable) makes a higher trigger threshold safe, so values above 8192 are still accepted but not recommended. Can also be set via CHIMERA_INSTANCE_MEMORY_BUDGET_MB, which takes precedence.",
   }),
 })
   .annotate({ identifier: "ServerConfig" })

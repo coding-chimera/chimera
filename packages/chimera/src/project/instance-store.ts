@@ -1,3 +1,4 @@
+import os from "node:os"
 import { GlobalBus } from "@/bus/global"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
@@ -106,11 +107,22 @@ const DEFAULT_SWEEP_DEBOUNCE_MS = 5 * 1000
 const DEFAULT_OSCILLATION_WINDOW_MS = 30 * 1000
 const DEFAULT_OSCILLATION_PIN_MS = 2 * 60 * 1000
 const DEFAULT_PRESENCE_TTL_MS = 90 * 1000
-const DEFAULT_MEMORY_BUDGET_MB = 1024
+/**
+ * Machine-aware default RSS budget: 50% of physical RAM, clamped to [2048, 8192]MB.
+ * A fixed 1024MB sat far below the real multi-session working set (runtime + graph +
+ * live session history), which kept pressure permanently armed and drove destructive
+ * eviction of a working set that eviction cannot reclaim.
+ */
+const DEFAULT_MEMORY_BUDGET_MB = Math.min(8192, Math.max(2048, Math.round((os.totalmem() / 1024 / 1024) * 0.5)))
 /** Estimated idle footprint per loaded instance; the effective budget never sits below non-evictable instances × this. */
 const DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB = 128
-/** User-approved acceptable maximum for the RSS budget (2026-09-17); above this is not recommended. */
-const MAX_RECOMMENDED_MEMORY_BUDGET_MB = 2048
+/**
+ * Above this is still warned about, but the 2026-09-17 ceiling of 2048MB is superseded:
+ * the non-violent kernel (trim-first + non-convergence stand-down) makes a higher trigger
+ * threshold safe because eviction only runs when it can actually reclaim. Explicit config
+ * only — the machine-aware default never exceeds 8192.
+ */
+const MAX_RECOMMENDED_MEMORY_BUDGET_MB = 8192
 /** Dual-watermark hysteresis (L3): pressure arms above enter×budget with a rising trend (or above the hard ceiling). */
 const MEMORY_PRESSURE_ENTER_FRACTION = 0.85
 /** Pressure actions stand down only below exit×budget; the band between holds state without disposing. */
@@ -119,6 +131,14 @@ const MEMORY_PRESSURE_EXIT_FRACTION = 0.75
 const RSS_RING_CAPACITY = 16
 /** Minimum spacing between trim passes; a post-reboot drain forces a fresh trim regardless. */
 const DEFAULT_TRIM_COOLDOWN_MS = 15 * 1000
+/** L2 non-convergence stand-down: after this many consecutive no-progress sweeps, pause destructive eviction. */
+const STAND_DOWN_AFTER_MISSES = 3
+/** Base cooldown for the stand-down; doubles per extra miss up to {@link STAND_DOWN_MAX_EXP}. */
+const STAND_DOWN_BASE_MS = 60_000
+/** Exponent cap for the stand-down backoff (2^8 × 60s ≈ 4.3h). */
+const STAND_DOWN_MAX_EXP = 8
+/** Exponent cap for the escalating oscillation pin (2^4 × base ≈ 32min). */
+const OSCILLATION_PIN_MAX_EXP = 4
 /** Defensive cap on one presence heartbeat payload so a huge array cannot block the event loop. */
 const MAX_PRESENCE_DIRECTORIES = 512
 
@@ -167,6 +187,12 @@ let pressureState: "normal" | "pressured" = "normal"
 let lastTrimAt = 0
 /** Set when a disposed instance re-boots inside the oscillation window: the next drain must re-trim first (⑤). */
 let lastRebootAt = 0
+/**
+ * L2 stand-down deadline: while `Date.now() < pressureStandDownUntil`, memory-pressure
+ * sweeps still run the non-destructive trim pass but skip the destructive disposal pass.
+ * Armed when eviction cannot reduce RSS because the resident working set is not reclaimable.
+ */
+let pressureStandDownUntil = 0
 
 /** Least-squares RSS trend over the ring, bytes per millisecond; 0 with <2 samples or a zero time span. */
 function rssSlopeBytesPerMs(samples: readonly { t: number; rss: number }[]) {
@@ -186,6 +212,7 @@ export function resetInstanceMemoryPressureBackoff() {
   pressureState = "normal"
   lastTrimAt = 0
   lastRebootAt = 0
+  pressureStandDownUntil = 0
 }
 
 function settings() {
@@ -198,6 +225,9 @@ function settings() {
     oscillationPinMs: envPositiveNumber(["CHIMERA_INSTANCE_OSCILLATION_PIN_MS"], DEFAULT_OSCILLATION_PIN_MS),
     presenceTtlMs: envPositiveNumber(["CHIMERA_INSTANCE_PRESENCE_TTL_MS"], DEFAULT_PRESENCE_TTL_MS),
     memoryBudgetMb: envPositiveNumber(["CHIMERA_INSTANCE_MEMORY_BUDGET_MB"], configDefaults.memoryBudgetMb ?? DEFAULT_MEMORY_BUDGET_MB),
+    // Retired default: trim-only. A positive value re-enables destructive RSS-budget
+    // disposal of live instances (the legacy pressure path) as an explicit opt-in.
+    pressureDisposal: envPositiveNumber(["CHIMERA_INSTANCE_PRESSURE_DISPOSE"], 0) > 0,
     perInstanceFloorMb: envPositiveNumber(
       ["CHIMERA_INSTANCE_PER_INSTANCE_FLOOR_MB"],
       DEFAULT_INSTANCE_PER_INSTANCE_FLOOR_MB,
@@ -254,6 +284,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     // Last effective budget the per-instance floor forced above the configured value; used to log the raise once per change.
     let floorRaisedBudgetMb: number | undefined
     const lastDisposedAt = new Map<string, number>()
+    const oscillationCount = new Map<string, number>()
     const pinnedUntil = new Map<string, number>()
     let pinReconciler: PinReconciler | undefined
     let memoryReclaimer: MemoryReclaimer | undefined
@@ -498,11 +529,13 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     // decides WHICH instance to dispose. Presence-pinned and freshly booted
     // instances are protected by `isEvictable`.
     //
-    // Convergence-aware warning backoff: eviction cannot shrink resident memory that no
-    // evictable instance holds (e.g. a JSC heap ratchet), so an always-over-budget process used
-    // to emit one WARN per sweep forever. After three consecutive non-converging sweeps the
-    // warning drops to one per 2^min(misses-2, 8) sweeps (at most ~256 sweeps, ~4.3h at the
-    // default 60s cadence). Eviction itself still runs on every sweep; only WARN is throttled.
+    // Non-convergence stand-down (L2): eviction cannot shrink resident memory that no
+    // evictable instance holds (e.g. a JSC heap ratchet or the live multi-session working
+    // set). After STAND_DOWN_AFTER_MISSES consecutive no-progress sweeps (or immediately
+    // when nothing is evictable), destructive disposal pauses for an exponentially growing
+    // cooldown (STAND_DOWN_BASE_MS × 2^min(misses-3, 8), ≈4.3h cap); the non-destructive
+    // trim pass still runs each sweep. Any natural convergence resets the stand-down. The
+    // WARN is additionally throttled to one per 2^min(misses-2, 8) sweeps while pressured.
     const sweepMemoryPressure = Effect.fnUntraced(function* () {
       if (options.memoryBudgetMb <= 0) return
       const now = Date.now()
@@ -546,6 +579,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         pressureState = "normal"
         memoryPressureMisses = 0
         memoryPressureSweeps = 0
+        pressureStandDownUntil = 0
         return
       }
       // L2 trim-first: reclaim cold process-level handles before considering any
@@ -565,6 +599,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           pressureState = "normal"
           memoryPressureMisses = 0
           memoryPressureSweeps = 0
+          pressureStandDownUntil = 0
           if (reclaimed > 0)
             yield* Effect.logInfo("memory trim converged without instance disposal").pipe(
               Effect.annotateLogs({ reclaimed, rssMB: toMB(memoryRssBytes()), budgetMB: effectiveBudgetMb }),
@@ -578,8 +613,29 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         // backoff exactly like the legacy below-budget path.
         memoryPressureMisses = 0
         memoryPressureSweeps = 0
+        pressureStandDownUntil = 0
         return
       }
+      // Trim-only default: never dispose live instances to meet an RSS budget.
+      // The resident working set (active sessions + graph + runtime) is not
+      // reclaimable by eviction; disposing it only thrashes dispose->reboot.
+      // Cold caches were reclaimed by the trim pass above; accept the rest.
+      // Genuinely abandoned instances are reclaimed by the idle-TTL sweep.
+      if (!options.pressureDisposal) {
+        memoryPressureMisses += 1
+        memoryPressureSweeps += 1
+        if (memoryPressureSweeps >= 2 ** Math.min(Math.max(memoryPressureMisses - 1, 0), 8)) {
+          memoryPressureSweeps = 0
+          yield* Effect.logWarning(
+            "instance memory budget exceeded; trim-only mode retains the resident working set (pressure disposal disabled)",
+          ).pipe(Effect.annotateLogs({ rssMB: toMB(trimmedRss), budgetMB: effectiveBudgetMb, reclaimed, consecutiveMisses: memoryPressureMisses }))
+        }
+        return
+      }
+      // L2 non-convergence stand-down: the resident working set is not reclaimable by
+      // eviction, so pause destructive disposal and back off. Trim (non-destructive) has
+      // already run above; freeze misses and hold pressureState until the cooldown expires.
+      if (now < pressureStandDownUntil) return
       // Hard ceiling exceeded and trim was insufficient (①): dispose footprint-
       // ordered consumer-free instances until RSS is back at the exit watermark.
       const candidates = yield* collectPressureCandidates(now)
@@ -596,6 +652,23 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       // feed the backoff.
       const relieved = (evicted > 0 || reclaimed > 0) && finalRss < initialRss
       const misses = converged || relieved ? 0 : priorMisses + 1
+      if (converged || relieved) {
+        pressureStandDownUntil = 0
+      } else if (emptyCandidates || misses >= STAND_DOWN_AFTER_MISSES) {
+        const exp = Math.min(Math.max(misses - STAND_DOWN_AFTER_MISSES, 0), STAND_DOWN_MAX_EXP)
+        const cooldownMs = STAND_DOWN_BASE_MS * 2 ** exp
+        pressureStandDownUntil = now + cooldownMs
+        yield* Effect.logInfo(
+          "memory-pressure eviction standing down; resident memory is not reclaimable by eviction",
+        ).pipe(
+          Effect.annotateLogs({
+            rssMB: toMB(finalRss),
+            budgetMB: effectiveBudgetMb,
+            cooldownMs,
+            consecutiveMisses: misses,
+          }),
+        )
+      }
       const backingOff = !converged && !relieved && priorMisses >= 3
       memoryPressureSweeps += 1
       if (memoryPressureSweeps >= (backingOff ? 2 ** Math.min(priorMisses - 2, 8) : 1)) {
@@ -637,7 +710,11 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     const sweepIdle = Effect.fn("InstanceStore.sweepIdle")(function* (reason: string) {
       const now = Date.now()
       for (const [directory, until] of pinnedUntil) if (until <= now) pinnedUntil.delete(directory)
-      for (const [directory, at] of lastDisposedAt) if (now - at > options.oscillationWindowMs) lastDisposedAt.delete(directory)
+      for (const [directory, at] of lastDisposedAt)
+        if (now - at > options.oscillationWindowMs) {
+          lastDisposedAt.delete(directory)
+          oscillationCount.delete(directory)
+        }
       yield* reconcilePins()
       const candidates = collectIdleCandidates(Date.now())
       if (candidates.length > 0) {
@@ -703,11 +780,14 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
           entry.lastUsedAt = now
           const lastDispose = lastDisposedAt.get(directory)
           if (lastDispose !== undefined && now - lastDispose <= options.oscillationWindowMs) {
-            pinnedUntil.set(directory, now + options.oscillationPinMs)
+            const count = (oscillationCount.get(directory) ?? 0) + 1
+            oscillationCount.set(directory, count)
+            const pinMs = options.oscillationPinMs * 2 ** Math.min(count - 1, OSCILLATION_PIN_MAX_EXP)
+            pinnedUntil.set(directory, now + pinMs)
             // ⑤: the next pressure drain must be preceded by a fresh trim pass.
             lastRebootAt = now
             yield* Effect.logWarning("instance re-booted shortly after LRU dispose; pinning to break oscillation").pipe(
-              Effect.annotateLogs({ directory, oscillationPinMs: options.oscillationPinMs }),
+              Effect.annotateLogs({ directory, oscillationPinMs: pinMs, oscillationCount: count }),
             )
           }
         }

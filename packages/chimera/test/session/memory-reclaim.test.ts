@@ -291,6 +291,7 @@ describe("Session pressure-sweep integration", () => {
   test("the footprint probe aggregates real session bytes per directory for victim ordering", async () => {
     const restore = withEnv({
       ...deterministicStoreEnv,
+      CHIMERA_INSTANCE_PRESSURE_DISPOSE: "1",
       CHIMERA_INSTANCE_MEMORY_BUDGET_MB: "100",
       // TS reference arm: messages land in the DB so the byte proxy has rows.
       CHIMERA_SESSION_DATA_WRITER: "0",
