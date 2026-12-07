@@ -95,7 +95,7 @@ import { Memory } from "@/memory/memory"
 import { HarnessMM } from "./harnessmm/service"
 import { HarnessMMAnchor } from "./harnessmm/anchor"
 import { compile } from "./harnessmm/compiler"
-import { augmentPlanSchema, isCarrierTool, readPlan, routeHash, stripPlan } from "./harnessmm/contracts"
+import { augmentPlanSchema, hashJson, isCarrierTool, readPlan, routeHash, stripPlan } from "./harnessmm/contracts"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -1349,9 +1349,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           variant: processor.message.variant,
         })
         const epoch = yield* harnessmm.epochFor({ sessionID: session.id, routeHash: rh })
+        const turnKey = processor.message.parentID
+        // A bank belongs to one (session, turn, route, epoch). Hashing the
+        // plan identity into that tuple keeps the same plan reusable in a
+        // later turn without sharing node state across turns.
+        const bankHash = hashJson({
+          graphHash: compiled.value.graphHash,
+          sessionID: session.id,
+          turnKey,
+          routeHash: rh,
+          epoch,
+        })
         yield* harnessmm.admit({
-          bank: { ...compiled.value, epoch, anchor },
-          key: { sessionID: session.id, turnKey: processor.message.parentID, routeHash: rh },
+          bank: { ...compiled.value, graphHash: bankHash, epoch, anchor },
+          key: { sessionID: session.id, turnKey, routeHash: rh },
         })
       })
 
