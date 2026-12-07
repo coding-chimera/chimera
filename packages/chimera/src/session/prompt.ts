@@ -1360,7 +1360,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal ? AbortSignal.any([input.abort, options.abortSignal]) : input.abort,
         messageID: processor.message.id,
         callID: options.toolCallId,
-        extra: { model, bypassAgentCheck, promptOps, readDedupMessages: messages, chimeraPredesignAvailable, harnessmm: mm.enabled },
+        extra: {
+          model,
+          bypassAgentCheck,
+          promptOps,
+          readDedupMessages: messages,
+          chimeraPredesignAvailable,
+          ...(mm.enabled ? { harnessmm: true } : {}),
+        },
         agent: agent.name,
         messages: contextMessages,
         metadata: (val) =>
