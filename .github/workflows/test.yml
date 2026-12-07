@@ -65,6 +65,20 @@ jobs:
         env:
           MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
 
+      - name: Setup Rust (session-data addon for native-face tests)
+        if: runner.os == 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache session-data cargo
+        if: runner.os == 'Linux'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chimera-session-data -> target
+
+      - name: Build session-data addon
+        if: runner.os == 'Linux'
+        run: ./packages/chimera/script/build-session-data.sh
+
       - name: Run unit tests
         run: bun turbo test:ci --continue=dependencies-successful --log-order=stream
         env:
@@ -234,4 +248,30 @@ jobs:
 
       - name: Run transport tests
         working-directory: chimera-transport
+        run: cargo test --locked
+
+  # Rust session-data (chimera-session-data) coverage: the napi cdylib carrying
+  # the single-engine SQLite bridge + per-session writers/readers. The bridge
+  # unit tests drive BridgeConn directly (napi-free), so Linux is sufficient;
+  # Windows only needs the release prebuild leg (publish.yml session-data-prebuild).
+  session-data-rust:
+    name: session-data-rust
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chimera-session-data -> target
+
+      - name: Run session-data tests
+        working-directory: chimera-session-data
         run: cargo test --locked

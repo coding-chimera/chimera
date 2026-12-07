@@ -1,5 +1,4 @@
-import { createRequire } from "module"
-import path from "path"
+import { SessionAddon } from "@/storage/session-addon"
 
 export interface ContractInfo {
   abiMajor: number
@@ -225,38 +224,18 @@ let readerTestDouble = false
 
 
 
-function artifacts(directory: string) {
-  const library = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so"
-  return [
-    path.join(directory, "prebuilds", `${process.platform}-${process.arch}`, "chimera-session-data.node"),
-    path.join(directory, "target", "debug", `libchimera_session_data.${library}`),
-    path.join(directory, "target", "release", `libchimera_session_data.${library}`),
-  ]
-}
-
-function candidates() {
-  return [
-    path.join(path.dirname(process.execPath), "session-data", "chimera-session-data.node"),
-    ...artifacts(path.join(process.cwd(), "chimera-session-data")),
-    ...artifacts(path.join(process.cwd(), "..", "..", "chimera-session-data")),
-  ]
-}
-
+// The addon is located and dlopen'd exactly once by the shared resolver so
+// the SQL bridge (storage/db-bridge.ts) and this plane share ONE module
+// instance (CONTRACT-engine.md §4). Driver getters keep their own
+// capability gates and kill-switch semantics.
+//
+// Engine gate (DESIGN §1.3): native faces exist only in the boot-frozen native
+// engine. In ts mode load() is null, so every getter below falls back to the
+// legacy drizzle path over the bun:sqlite main connection — never a native
+// writer alongside a Bun Database main connection (dual engine).
 function load(): NativeDriver | null {
-  if (process.env.CHIMERA_SESSION_DATA_PLANE === "0") return null
-  const require = createRequire(import.meta.url)
-  const explicit = process.env.CHIMERA_SESSION_DATA_PLANE_PATH
-  for (const candidate of explicit ? [explicit] : candidates()) {
-    try {
-      const loaded = require(candidate) as NativeDriver
-      const contract = loaded.contractInfo()
-      if (contract.abiMajor !== 1) continue
-      return loaded
-    } catch {
-      // Native acceleration is optional. Never build or write during discovery.
-    }
-  }
-  return null
+  if (SessionAddon.engineMode() !== "native") return null
+  return SessionAddon.loadSessionAddon() as NativeDriver | null
 }
 
 export function getSpoolDriver() {
@@ -377,6 +356,9 @@ type HistoryEntry = {
   rebuilding?: Promise<number>
   lastUsed: number
   active: number
+  // Set when the entry was removed from the map while a native call still
+  // borrowed the handle; the handle is dropped once active returns to zero.
+  dropWhenIdle?: boolean
 }
 
 const histories = new Map<string, HistoryEntry>()
@@ -397,8 +379,17 @@ function historyCap() {
 
 function dropHistory(key: string) {
   const entry = histories.get(key)
+  if (!entry) return
   histories.delete(key)
-  if (entry?.handle !== undefined) entry.driver.historyDrop(entry.handle)
+  // A native call still holds the handle (useHistory). Dropping it now would
+  // yank it out from under the in-flight call (T4 drop_safety), so defer the
+  // native drop until the last borrow returns. The entry is already out of the
+  // map, so no new caller can reach this handle.
+  if (entry.active > 0) {
+    entry.dropWhenIdle = true
+    return
+  }
+  if (entry.handle !== undefined) entry.driver.historyDrop(entry.handle)
 }
 
 // LRU cap for the process-wide replica map. Entries with an in-flight rebuild
@@ -453,6 +444,12 @@ function useHistory<T>(entry: HistoryEntry, run: () => T): T {
     return run()
   } finally {
     entry.active -= 1
+    // A drop requested while this call was in flight is now safe: the native
+    // call has returned and no other caller can reach the removed entry.
+    if (entry.active === 0 && entry.dropWhenIdle) {
+      entry.dropWhenIdle = false
+      if (entry.handle !== undefined) entry.driver.historyDrop(entry.handle)
+    }
   }
 }
 

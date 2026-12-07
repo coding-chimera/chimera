@@ -61,7 +61,6 @@ mod resolver;
 mod rustlang;
 mod scala;
 mod stack;
-mod sqlite_bridge;
 mod store;
 mod swift;
 mod textutil;

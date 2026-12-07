@@ -1,6 +1,7 @@
 pub mod history;
 mod spool;
 mod writer;
+mod sqlite_bridge;
 
 use writer::{
     RemoveMessageInput, RemovePartInput, SessionMetadataInput, SessionWriter, ToolResultInput,
@@ -17,7 +18,7 @@ use napi_derive::napi;
 use spool::{Direction, OutputSpool, SpoolFinish};
 use std::collections::{HashMap, HashSet};
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_new(session_id: String) -> Result<u32> {
     let id = NEXT_HISTORY_ID.fetch_add(1, Ordering::Relaxed);
     histories()
@@ -60,7 +61,7 @@ pub async fn history_rebuild(session_id: String, db_path: String) -> Result<u32>
     Ok(id)
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_upsert_message(id: u32, input: HistoryMessageInput) -> Result<bool> {
     history(id)?
         .lock()
@@ -69,7 +70,7 @@ pub fn history_upsert_message(id: u32, input: HistoryMessageInput) -> Result<boo
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_upsert_part(id: u32, input: HistoryPartInput) -> Result<bool> {
     history(id)?
         .lock()
@@ -78,7 +79,7 @@ pub fn history_upsert_part(id: u32, input: HistoryPartInput) -> Result<bool> {
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_remove_message(id: u32, message_id: String) -> Result<bool> {
     Ok(history(id)?
         .lock()
@@ -86,7 +87,7 @@ pub fn history_remove_message(id: u32, message_id: String) -> Result<bool> {
         .remove_message(&message_id))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_remove_part(id: u32, part_id: String) -> Result<bool> {
     Ok(history(id)?
         .lock()
@@ -94,7 +95,7 @@ pub fn history_remove_part(id: u32, part_id: String) -> Result<bool> {
         .remove_part(&part_id))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_hash(id: u32) -> Result<String> {
     Ok(history(id)?
         .lock()
@@ -102,14 +103,14 @@ pub fn history_hash(id: u32) -> Result<String> {
         .history_hash())
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_counts(id: u32) -> Result<HistoryCounts> {
     Ok(history(id)?
         .lock()
         .map_err(|_| Error::new(Status::GenericFailure, "history handle poisoned"))?
         .counts())
 }
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_view(id: u32, expected_history_hash: Option<String>) -> Result<HistoryView> {
     history(id)?
         .lock()
@@ -117,7 +118,7 @@ pub fn history_view(id: u32, expected_history_hash: Option<String>) -> Result<Hi
         .view(expected_history_hash.as_deref())
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_compaction_view(
     id: u32,
     mode: String,
@@ -130,7 +131,7 @@ pub fn history_compaction_view(
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn reader_page(id: u32, options: ReaderPageOptions) -> Result<ReaderPage> {
 history(id)?
 .lock()
@@ -139,7 +140,7 @@ history(id)?
 .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn reader_page_json(id: u32, options: ReaderPageOptions) -> Result<ReaderPageJson> {
     history(id)?
         .lock()
@@ -148,7 +149,7 @@ pub fn reader_page_json(id: u32, options: ReaderPageOptions) -> Result<ReaderPag
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn reader_parts(id: u32, message_id: String, media: Option<String>) -> Result<ReaderParts> {
     history(id)?
         .lock()
@@ -157,7 +158,7 @@ pub fn reader_parts(id: u32, message_id: String, media: Option<String>) -> Resul
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn reader_parts_tail(
     id: u32,
     message_id: String,
@@ -171,7 +172,7 @@ pub fn reader_parts_tail(
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn reader_media_blob(
     id: u32,
     part_id: String,
@@ -183,7 +184,7 @@ pub fn reader_media_blob(
         .read_media_blob(&part_id, attachment_index)
         .map_err(|error| Error::new(Status::GenericFailure, error))
 }
-#[napi]
+#[napi(catch_unwind)]
 pub fn history_drop(id: u32) -> Result<bool> {
     let removed = histories()
         .lock()
@@ -230,7 +231,7 @@ pub struct ContractInfo {
     pub capabilities: Vec<String>,
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn contract_info() -> ContractInfo {
     ContractInfo {
         abi_major: 1,
@@ -261,7 +262,7 @@ pub struct SpoolOptions {
     pub direction: String,
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn spool_start(options: SpoolOptions) -> Result<u32> {
     let direction = match options.direction.as_str() {
         "head" => Direction::Head,
@@ -341,7 +342,7 @@ pub async fn spool_finish(id: u32) -> Result<SpoolFinish> {
     })?
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn spool_abort(id: u32) -> Result<()> {
     let spool = spools()
         .lock()
@@ -357,7 +358,7 @@ pub fn spool_abort(id: u32) -> Result<()> {
     Ok(())
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn writer_new(options: WriterOptions) -> Result<u32> {
     let session_id = options.session_id.clone();
     let writer = SessionWriter::new(options)
@@ -710,7 +711,7 @@ pub async fn writer_probe_delete_session(
     })?
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn writer_drop(id: u32) -> Result<bool> {
     let removed = writers()
         .lock()
@@ -719,14 +720,20 @@ pub fn writer_drop(id: u32) -> Result<bool> {
     let Some(writer) = removed else {
         return Ok(false);
     };
+    // T11 / DESIGN §7.7: always remove the session_id from ACTIVE_WRITERS, even
+    // when a mutex is poisoned. Reading session_id is a read-only options field, so
+    // recovering a poisoned guard is safe; the previous `?` early-return and
+    // `if let Ok` skip leaked the id and wedged the session with a permanent
+    // "writer already active" error.
     let session_id = writer
         .lock()
-        .map_err(|_| Error::new(Status::GenericFailure, "writer handle poisoned"))?
+        .unwrap_or_else(|error| error.into_inner())
         .session_id()
         .to_string();
-    if let Ok(mut active) = active_writers().lock() {
-        active.remove(&session_id);
-    }
+    active_writers()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&session_id);
     drop(writer);
     release_unused_memory();
     Ok(true)

@@ -1,6 +1,7 @@
 import { Database, type Statement } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { createBridgeClient } from "./db-bridge"
+import { SessionAddon } from "./session-addon"
 
 // (R2) drizzle-orm's bun-sqlite session re-prepares every query
 // (`new PreparedQuery(this.client.prepare(query.sql), ...)` in
@@ -58,11 +59,20 @@ export function withPrepareCache(sqlite: Database, limit = PREPARE_CACHE_LIMIT):
 }
 
 export function init(path: string) {
-  // Opt-in native bridge (CHIMERA_SQLITE_BRIDGE=1, db-bridge.ts): consulted
-  // FIRST at the client-creation seam; any failure — kill switch off, binary
-  // missing, contract mismatch, open error — returns null and silently keeps
-  // the bun:sqlite path below (default-OFF, zero behavior change).
-  const sqlite = (createBridgeClient(path) ?? withPrepareCache(new Database(path, { create: true }))) as Database
-  const db = drizzle({ client: sqlite })
+  // Boot-frozen engine arbitration (session-addon.engineMode): native means the
+  // main connection MUST be the shared addon's bridge; ts means bun:sqlite and
+  // no native face. There is deliberately no runtime fallback between them —
+  // createBridgeClient() ?? new Database() is exactly the dual-engine entry
+  // point (two bundled SQLite libraries over one WAL file) that DESIGN §1.3
+  // removes.
+  const sqlite =
+    SessionAddon.engineMode() === "native"
+      ? createBridgeClient(path)
+      : withPrepareCache(new Database(path, { create: true }))
+  if (!sqlite) {
+    // Fail closed: never substitute bun:sqlite for a selected native engine.
+    throw new Error("native engine selected but SQLite bridge failed to open — refusing dual-engine fallback")
+  }
+  const db = drizzle({ client: sqlite as Database })
   return db
 }

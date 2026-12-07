@@ -1362,11 +1362,18 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         write: (id: number, input: I) => Promise<SessionDataPlane.WriterResult>,
         probe: (id: number, input: I) => Promise<SessionDataPlane.WriterResult>,
       ) {
+        // Identity guard (T4 drop_safety): a state that was evicted or replaced
+        // since it was acquired must never touch the (possibly dropped) native
+        // handle. Fall back to the legacy path instead.
+        if (writers.get(state.key) !== state) return undefined
         try {
           const result = await write(state.handle, input)
           if (result.status === "revision_conflict") dropWriter(state)
           return result
         } catch {
+          // The write may have raced an eviction; re-check before the late probe
+          // so a stale handle is never used after the await.
+          if (writers.get(state.key) !== state) return undefined
           try {
             const probed = await probe(state.handle, input)
             if (probed.status === "already_committed" || probed.status === "committed") {

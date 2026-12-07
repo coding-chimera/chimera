@@ -1,33 +1,31 @@
 /**
- * Native SQLite bridge — opt-in replacement for the lowest-level drizzle
- * client (the bun:sqlite `Database` in db.bun.ts), backed by the
- * `sqlite_bridge` module of the codegraph-kernel .node addon (rusqlite with
- * the vendored amalgamation).
+ * Native SQLite bridge — the main-connection client when the process engine
+ * is native (see session-addon.engineMode), backed by the
+ * `sqlite_bridge` module of the chimera-session-data .node addon (rusqlite
+ * with the vendored amalgamation).
  *
- * The bridge is OPTIONAL everywhere and default-OFF: it activates only when
- * CHIMERA_SQLITE_BRIDGE=1 AND a contract-verified binary loads AND the
- * connection opens. Every failure mode (kill switch unset, no binary for
- * this platform, dlopen error, ABI/capability mismatch, open failure)
- * resolves to null and the caller silently keeps the existing bun:sqlite
- * path — loader discipline copied from src/graph/store/loader.ts. Set
- * CHIMERA_SQLITE_BRIDGE_DEBUG=1 to see why the bridge didn't load.
+ * The bridge is no longer an opt-in side path: it is the main-connection client
+ * whenever the process boot-froze the NATIVE engine (session-addon.engineMode(),
+ * the single arbiter). A contract-verified binary is required — ABI 1 plus
+ * engine.sql.v1 — and any failure to open in native mode is fail-closed by
+ * db.bun.ts, never a silent bun:sqlite substitution. CHIMERA_SQLITE_BRIDGE=0 (or
+ * CHIMERA_SESSION_DATA_PLANE=0) forces the ts engine before arbitration.
+ * Set CHIMERA_SQLITE_BRIDGE_DEBUG=1 to see why the bridge didn't load.
  *
- * Binary search order (same convention as the store loader — the bridge
- * ships inside the SAME codegraph-kernel.node):
- *   1. CHIMERA_SQLITE_BRIDGE_PATH — explicit .node path (dev/testing
- *      override; falls back to CODEGRAPH_STORE_PATH / CODEGRAPH_KERNEL_PATH)
- *   2. <dir of process.execPath>/kernel/codegraph-kernel.node — release bundle
- *   3. <repo root>/codegraph-kernel/prebuilds/<platform>-<arch>/codegraph-kernel.node
- *      — staged prebuilds (a pre-bridge binary is skipped by the export
- *      probe, so enabling the env var never breaks an older installation)
+ * Single-engine (verification/single-engine/DESIGN.md §1.2,
+ * CONTRACT-engine.md §4): the bridge and the session writer/reader plane MUST
+ * resolve the same absolute .node path so Node's require cache returns the
+ * SAME addon instance — one bundled SQLite library, never two. This module
+ * therefore never searches for a binary itself: it takes the module from
+ * src/storage/session-addon.ts, the process-wide single loader shared with
+ * src/session/data-plane.ts. There is deliberately no kernel path or
+ * alternate-path fallback here; a second path is the double-dlopen hazard.
  *
  * Sync model: every bridge call is a synchronous short DB operation on the
  * main thread — the same posture as the bun:sqlite path it replaces (db.ts's
  * NotPromise constraint). No long-running work may be added to a bridge call.
  */
-import * as fs from "fs"
-import * as path from "path"
-import { createRequire } from "module"
+import { SessionAddon } from "./session-addon"
 import { decodePackedAll, decodePackedValues } from "./db-bridge-decode"
 
 /** Must equal sqlite_bridge.rs SQLITE_BRIDGE_ABI_VERSION. */
@@ -47,7 +45,7 @@ export interface SqliteBridgeContractInfo {
   capabilities: string[]
 }
 
-/** The sqlite_bridge export surface of codegraph-kernel.node (napi camelCase). */
+/** The sqlite_bridge export surface of chimera-session-data.node (napi camelCase). */
 export interface SqliteBridgeModule {
   sqliteBridgeContractInfo(): SqliteBridgeContractInfo
   sqliteBridgeOpen(path: string): SqliteBridgeHandle
@@ -92,6 +90,10 @@ export const BRIDGE_REQUIRED_CAPABILITIES: readonly string[] = [
   "transaction",
   "pragma",
   "close",
+  // Single-engine marker (DESIGN §1.5): the binary advertising it is the
+  // migrated chimera-session-data addon whose bridge and writers share one
+  // bundled SQLite instance. Drift guard: a stale kernel-only binary lacks it.
+  "engine.sql.v1",
 ]
 
 const bridgeDebugEnabled = () => process.env.CHIMERA_SQLITE_BRIDGE_DEBUG === "1"
@@ -102,21 +104,8 @@ export function bridgeDebug(msg: string): void {
 /** undefined = not attempted yet; null = attempted and unavailable. */
 let cached: SqliteBridgeModule | null | undefined
 
-/** Repo root from src/storage/ (dev/test runs only — inside a compiled
- *  binary this path doesn't exist and the candidate is skipped). */
-const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..", "..")
-
-function candidatePaths(): string[] {
-  const candidates: string[] = []
-  const explicit =
-    process.env.CHIMERA_SQLITE_BRIDGE_PATH ?? process.env.CODEGRAPH_STORE_PATH ?? process.env.CODEGRAPH_KERNEL_PATH
-  if (explicit) candidates.push(explicit)
-  candidates.push(path.join(path.dirname(process.execPath), "kernel", "codegraph-kernel.node"))
-  candidates.push(
-    path.join(repoRoot, "codegraph-kernel", "prebuilds", `${process.platform}-${process.arch}`, "codegraph-kernel.node"),
-  )
-  return candidates
-}
+/** Test-only override installed by setBridgeModuleForTests. */
+let testModule: SqliteBridgeModule | null | undefined
 
 /**
  * Verify the binary speaks our bridge contract: ABI EQUALITY (independent
@@ -138,68 +127,67 @@ export function verifyBridgeContract(info: SqliteBridgeContractInfo): boolean {
 
 /**
  * Load (once per process) and return the bridge module, or null when
- * unavailable. The kill switch is NOT checked here — callers route through
- * `sqliteBridgeEnabled()` which checks it per call (tests flip it at
+ * unavailable. The module is the SAME instance data-plane.ts gets from the
+ * shared resolver — db-bridge never dlopen's its own copy (single-engine,
+ * CONTRACT-engine.md §4). The kill switch is NOT checked here — callers route
+ * through `sqliteBridgeEnabled()` which checks it per call (tests flip it at
  * runtime).
  */
 export function getBridgeModule(): SqliteBridgeModule | null {
+  if (testModule !== undefined) return testModule
   if (cached !== undefined) return cached
   cached = null
-  for (const candidate of candidatePaths()) {
-    try {
-      if (!candidate || !fs.existsSync(candidate)) continue
-      // createRequire: works identically from CJS output and future ESM.
-      const req = createRequire(import.meta.url)
-      const mod = req(candidate) as Partial<SqliteBridgeModule>
-      if (
-        typeof mod.sqliteBridgeContractInfo !== "function" ||
-        typeof mod.sqliteBridgeOpen !== "function" ||
-        typeof mod.sqliteBridgeRun !== "function" ||
-        typeof mod.sqliteBridgeGet !== "function" ||
-        typeof mod.sqliteBridgeAll !== "function" ||
-        typeof mod.sqliteBridgeValues !== "function" ||
-        typeof mod.sqliteBridgeExec !== "function" ||
-        typeof mod.sqliteBridgeTransactionBegin !== "function" ||
-        typeof mod.sqliteBridgeTransactionCommit !== "function" ||
-        typeof mod.sqliteBridgeTransactionRollback !== "function" ||
-        typeof mod.sqliteBridgeClose !== "function"
-      ) {
-        bridgeDebug(`${candidate}: missing sqlite_bridge exports (pre-bridge kernel binary?) — ignoring`)
-        continue
-      }
-      const info = mod.sqliteBridgeContractInfo()
-      if (!verifyBridgeContract(info)) {
-        bridgeDebug(`${info.bridgeVersion ? `bridge ${info.bridgeVersion} @ ` : ""}${candidate}: contract mismatch`)
-        continue
-      }
-      bridgeDebug(`loaded sqlite bridge from ${candidate} (bridge ${info.bridgeVersion}, abi ${info.abiVersion})`)
-      cached = mod as SqliteBridgeModule
-      break
-    } catch (err) {
-      bridgeDebug(`${candidate}: failed to load — ${err instanceof Error ? err.message : String(err)}`)
-    }
+  const loaded = SessionAddon.loadSessionAddon()
+  if (!loaded) return cached
+  const mod = loaded as Partial<SqliteBridgeModule>
+  if (
+    typeof mod.sqliteBridgeContractInfo !== "function" ||
+    typeof mod.sqliteBridgeOpen !== "function" ||
+    typeof mod.sqliteBridgeRun !== "function" ||
+    typeof mod.sqliteBridgeGet !== "function" ||
+    typeof mod.sqliteBridgeAll !== "function" ||
+    typeof mod.sqliteBridgeValues !== "function" ||
+    typeof mod.sqliteBridgeExec !== "function" ||
+    typeof mod.sqliteBridgeTransactionBegin !== "function" ||
+    typeof mod.sqliteBridgeTransactionCommit !== "function" ||
+    typeof mod.sqliteBridgeTransactionRollback !== "function" ||
+    typeof mod.sqliteBridgeClose !== "function"
+  ) {
+    bridgeDebug("session-data addon missing sqlite_bridge exports (pre-bridge binary?) — ignoring")
+    return cached
   }
+  const info = mod.sqliteBridgeContractInfo()
+  if (!verifyBridgeContract(info)) {
+    bridgeDebug(`${info.bridgeVersion ? `bridge ${info.bridgeVersion} @ ` : ""}session-data: contract mismatch`)
+    return cached
+  }
+  bridgeDebug(`using shared session-data addon (bridge ${info.bridgeVersion}, abi ${info.abiVersion})`)
+  // Invariant: this is the shared addon instance; getBridgeModule() ===
+  // SessionAddon.loadSessionAddon() whenever the contract verifies.
+  cached = mod as SqliteBridgeModule
   return cached
 }
 
 /**
- * Per-call routing gate: CHIMERA_SQLITE_BRIDGE=1 opt-in AND a verified
- * module. Unset / "0" / anything else keeps the existing bun:sqlite path
- * (default-OFF); checked per call so tests and embedders can flip it.
+ * Routing gate: the boot-frozen engine must be native AND a verified module must
+ * exist. engineMode() is the only arbitration point — the old per-call
+ * CHIMERA_SQLITE_BRIDGE=1 opt-in is gone; CHIMERA_SQLITE_BRIDGE=0 is a force-ts
+ * switch inside engineMode(). getBridgeModule() keeps its full export/contract
+ * probe.
  */
 export function sqliteBridgeEnabled(): boolean {
-  if (process.env.CHIMERA_SQLITE_BRIDGE !== "1") return false
-  return getBridgeModule() !== null
+  return SessionAddon.engineMode() === "native" && getBridgeModule() !== null
 }
 
 /** Test hook: forget the loaded module so a changed env is re-evaluated. */
 export function resetBridgeForTests(): void {
   cached = undefined
+  testModule = undefined
 }
 
 /** Test hook: install a fake SqliteBridgeModule, bypassing search/contract. */
 export function setBridgeModuleForTests(mod: SqliteBridgeModule | null): void {
-  cached = mod
+  testModule = mod
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +382,132 @@ export function createBridgeClient(dbPath: string): BridgeClient | null {
   try {
     return bridgeClient(mod, mod.sqliteBridgeOpen(dbPath))
   } catch (error) {
-    bridgeDebug(`open failed for ${dbPath} — falling back to bun:sqlite: ${error instanceof Error ? error.message : String(error)}`)
+    bridgeDebug(`open failed for ${dbPath} — bridge client unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// node:sqlite-shaped client (db.node.ts / drizzle-orm/node-sqlite)
+// ---------------------------------------------------------------------------
+
+/**
+ * The node:sqlite StatementSync surface drizzle-orm/node-sqlite/session.js
+ * actually drives (verified against the vendored session.js): `run`, `all`,
+ * `get`, and `setReturnArrays`. That session never calls `iterate` or
+ * `columns`. `setReturnArrays(true)` switches all()/get() to positional rows
+ * (the bridge values() wire); false keeps the column-name-keyed object path.
+ */
+export interface NodeBridgeStatement {
+  run(...params: unknown[]): SqliteBridgeRunResult
+  all(...params: unknown[]): Record<string, unknown>[] | unknown[][]
+  get(...params: unknown[]): Record<string, unknown> | unknown[] | undefined
+  setReturnArrays(enabled: boolean): void
+  /**
+   * node:sqlite toggles INTEGER → BigInt reads per statement. The bridge's
+   * value projection is fixed at bun:sqlite semantics (INTEGER → lossy
+   * Number, see sqlite_bridge.rs), and drizzle's node-sqlite session never
+   * calls this, so it is an explicit no-op rather than a silently wrong
+   * BigInt read.
+   */
+  setReadBigInts(enabled: boolean): void
+}
+
+/**
+ * The node:sqlite DatabaseSync surface drizzle-orm/node-sqlite/session.js and
+ * db.ts drive: `prepare(sql)` (then statement run/all/get/setReturnArrays),
+ * `exec(sql)` (multi-statement batches), `close()` (db.ts $client.close),
+ * the `open` getter, and `location()`.
+ */
+export interface NodeBridgeClient {
+  prepare(sql: string): NodeBridgeStatement
+  exec(sql: string): void
+  close(): void
+  readonly open: boolean
+  location(): string | null
+}
+
+/**
+ * Wrap a loaded bridge module + open handle in the node:sqlite DatabaseSync
+ * shape. drizzle-orm/node-sqlite/session.js prepares a statement, then drives
+ * it through setReturnArrays(bool) + run/all/get; transactions are issued as
+ * ordinary SQL (`begin [behavior]` / `commit` / `rollback` via run(), see
+ * NodeSQLiteSession.transaction), and nested units use savepoints on the
+ * drizzle side — so they all reach the bridge as plain statements.
+ *
+ * get() with returnArrays=true has no single-row bridge export; it reads
+ * values() and takes the first row (drizzle emits LIMIT 1 on its own get()
+ * paths, so the common case materializes at most one row).
+ *
+ * `dbPath` only feeds location(): node:sqlite reports null for in-memory
+ * databases (sqlite3_db_filename), which the default preserves.
+ */
+export function bridgeClientNode(
+  mod: SqliteBridgeModule,
+  handle: SqliteBridgeHandle,
+  dbPath = ":memory:",
+): NodeBridgeClient {
+  let closed = false
+
+  const statement = (sql: string): NodeBridgeStatement => {
+    let returnArrays = false
+    return {
+      run: (...params: unknown[]) => mod.sqliteBridgeRun(handle, sql, normalizeParams(params)),
+      all: (...params: unknown[]) => {
+        const normalized = normalizeParams(params)
+        return returnArrays
+          ? mod.sqliteBridgeValues(handle, sql, normalized)
+          : mod.sqliteBridgeAll(handle, sql, normalized)
+      },
+      get: (...params: unknown[]) => {
+        const normalized = normalizeParams(params)
+        if (!returnArrays) return mod.sqliteBridgeGet(handle, sql, normalized) ?? undefined
+        return mod.sqliteBridgeValues(handle, sql, normalized)[0]
+      },
+      setReturnArrays(enabled: boolean) {
+        returnArrays = enabled
+      },
+      setReadBigInts() {
+        // no-op: see the interface note (bun-parity projection; drizzle never calls it).
+      },
+    }
+  }
+
+  return {
+    prepare: (sql: string) => statement(sql),
+    exec: (sql: string) => mod.sqliteBridgeExec(handle, sql),
+    close() {
+      // Idempotent on BOTH sides (contract): the TS guard keeps a double-close
+      // from even reaching a released handle.
+      if (closed) return
+      closed = true
+      mod.sqliteBridgeClose(handle)
+    },
+    get open() {
+      return !closed
+    },
+    location() {
+      return dbPath === ":memory:" ? null : dbPath
+    },
+  }
+}
+
+/**
+ * The db.node.ts entry point: a verified node:sqlite-shaped bridge client for
+ * `dbPath`, or null for ANY reason (kill switch off, module unavailable, open
+ * failure) — the caller then fail-closes instead of falling back to a second
+ * SQLite library (DESIGN §1.3).
+ */
+export function createBridgeClientNode(dbPath: string): NodeBridgeClient | null {
+  if (!sqliteBridgeEnabled()) return null
+  const mod = getBridgeModule()
+  if (!mod) return null
+  try {
+    return bridgeClientNode(mod, mod.sqliteBridgeOpen(dbPath), dbPath)
+  } catch (error) {
+    bridgeDebug(
+      `open failed for ${dbPath} — node bridge client unavailable: ${error instanceof Error ? error.message : String(error)}`,
+    )
     return null
   }
 }

@@ -20,7 +20,7 @@ regex = "1"
 # every one of the 8 prebuild legs carries its own SQLite and no leg depends
 # on a system sqlite whose version/pragmas diverge (glibc-2.28-floor gnu legs,
 # musl crt-static legs and zigbuild all compile the vendored C uniformly).
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
 # Edge-metadata refName/refKind stamps (resurrect path, #899/#1240) — the
 # metadata column is JSON text; no schema types needed, so plain serde_json.
 serde_json = "1"
@@ -107,3 +107,6 @@ cc = "1"
 lto = true
 codegen-units = 1
 strip = "symbols"
+# §7/A13: pin unwind explicitly so a workspace profile or RUSTFLAGS cannot
+# flip the crate to abort and silently defeat #[napi(catch_unwind)].
+panic = "unwind"

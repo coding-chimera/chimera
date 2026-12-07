@@ -98,6 +98,10 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     // the TS BRIDGE_REQUIRED_CAPABILITIES: an older binary without it is
     // still contract-valid and the TS side falls back to the object path.
     "packed-read",
+    // Single-engine marker (DESIGN §1.5): the bridge and the per-session
+    // writers now live in one cdylib, so both share one bundled SQLite
+    // library instance. Additive: ABI stays 1, older loaders ignore it.
+    "engine.sql.v1",
 ];
 
 // No MAX_SAFE_INTEGER split on the JS projection: bun's non-strict default
@@ -549,7 +553,7 @@ pub struct SqliteBridgeContractInfo {
     pub capabilities: Vec<String>,
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_contract_info() -> SqliteBridgeContractInfo {
     SqliteBridgeContractInfo {
         abi_version: SQLITE_BRIDGE_ABI_VERSION,
@@ -592,14 +596,14 @@ impl SqliteBridgeHandle {
     }
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_open(path: String) -> Result<SqliteBridgeHandle> {
     let conn = BridgeConn::open(&path)?;
     Ok(SqliteBridgeHandle { inner: Mutex::new(conn), poisoned: AtomicBool::new(false) })
 }
 
 /// Multi-statement batch (migration SQL path, db.ts applyMigrations).
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_exec(handle: &SqliteBridgeHandle, sql: String) -> Result<()> {
     handle.with_conn(|c| c.exec(&sql))
 }
@@ -779,7 +783,7 @@ fn run_result_object<'env>(env: &Env, changes: u64, last_insert_rowid: i64) -> R
 }
 
 /// `{ changes, lastInsertRowid }` — bun:sqlite Statement.run shape.
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_run<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -793,7 +797,7 @@ pub fn sqlite_bridge_run<'env>(
 
 /// Row object or null — bun:sqlite Statement.get shape (drizzle's session
 /// maps null to undefined itself).
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_get<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -815,7 +819,7 @@ pub fn sqlite_bridge_get<'env>(
 }
 
 /// Array of column-name-keyed row objects — bun:sqlite Statement.all shape.
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_all<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -844,7 +848,7 @@ pub fn sqlite_bridge_all<'env>(
 /// (drizzle's field-mapped reads go through this). Cells are projected
 /// straight into their JS values (TEXT via env.create_string) instead of an
 /// intermediate owned String that napi would copy a second time.
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_values<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -971,7 +975,7 @@ fn write_packed_cell(
 
 /// Flat-buffer all() — the bun:sqlite Statement.all shape decoded TS-side
 /// from the packed wire (one Uint8Array crossing; db-bridge-decode.ts).
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_all_packed<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -986,7 +990,7 @@ pub fn sqlite_bridge_all_packed<'env>(
 
 /// Flat-buffer values() — positional row arrays decoded TS-side (the drizzle
 /// field-mapped read path; no column names on the wire).
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_values_packed<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -1002,23 +1006,23 @@ pub fn sqlite_bridge_values_packed<'env>(
 // --- transactions / pragma / lifecycle --------------------------------------
 
 /// BEGIN deferred|immediate|exclusive; nested calls JOIN the outer unit.
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_transaction_begin(handle: &SqliteBridgeHandle, behavior: String) -> Result<()> {
     handle.with_conn(|c| c.txn_begin(&behavior))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_transaction_commit(handle: &SqliteBridgeHandle) -> Result<()> {
     handle.with_conn(|c| c.txn_commit())
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_transaction_rollback(handle: &SqliteBridgeHandle) -> Result<()> {
     handle.with_conn(|c| c.txn_rollback())
 }
 
 /// sqlite3_get_autocommit inverse — bun:sqlite's `inTransaction` getter.
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_in_transaction(handle: &SqliteBridgeHandle) -> Result<bool> {
     handle.with_conn(|c| c.in_transaction())
 }
@@ -1026,7 +1030,7 @@ pub fn sqlite_bridge_in_transaction(handle: &SqliteBridgeHandle) -> Result<bool>
 /// Pragma read/write split. WRITE ("k = v" form) → Undefined; READ → row
 /// object, or Null when the pragma yields no rows. `{ simple: true }`
 /// first-column projection is applied TS-side (sqlite-adapter parity).
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_pragma<'env>(
     env: Env,
     handle: &SqliteBridgeHandle,
@@ -1042,7 +1046,7 @@ pub fn sqlite_bridge_pragma<'env>(
 
 /// Idempotent deterministic close: drops the Connection (and its prepare
 /// cache) in place; later calls on the handle fail with "handle is closed".
-#[napi]
+#[napi(catch_unwind)]
 pub fn sqlite_bridge_close(handle: &SqliteBridgeHandle) -> Result<()> {
     handle.with_conn(|c| c.close())
 }

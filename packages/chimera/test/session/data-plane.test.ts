@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import fs from "fs"
+import os from "os"
 import path from "path"
 import { SessionDataPlane } from "@/session/data-plane"
+import { resetSessionAddonForTests } from "@/storage/session-addon"
 import { tmpdir } from "../fixture/fixture"
 
 function driver(
@@ -109,6 +112,42 @@ describe("SessionDataPlane", () => {
     SessionDataPlane.setHistoryDriverForTests(injected)
     expect(SessionDataPlane.getHistoryDriver()).toBe(injected)
   })
+})
+
+// Native faces exist only in the boot-frozen native engine
+// (session-addon.engineMode). Stage a bridge-capable build as the shared
+// loader path so the real writer/reader suites below still execute; with no
+// build they skip, exactly like db-bridge.test.ts's real-binary suites.
+const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..", "..")
+const savedAddonPath = process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+const savedAddonPlane = process.env.CHIMERA_SESSION_DATA_PLANE
+const savedAddonBridge = process.env.CHIMERA_SQLITE_BRIDGE
+const stagedAddonDir = (() => {
+  const library = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so"
+  const candidates = ["release", "debug"].map((profile) =>
+    path.join(repoRoot, "chimera-session-data", "target", profile, `libchimera_session_data.${library}`),
+  )
+  const built = candidates.find((candidate) => fs.existsSync(candidate))
+  if (!built) return undefined
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chimera-data-plane-"))
+  const staged = path.join(dir, "chimera-session-data.node")
+  fs.copyFileSync(built, staged)
+  process.env.CHIMERA_SESSION_DATA_PLANE_PATH = staged
+  delete process.env.CHIMERA_SESSION_DATA_PLANE
+  delete process.env.CHIMERA_SQLITE_BRIDGE
+  resetSessionAddonForTests()
+  return dir
+})()
+
+afterAll(() => {
+  if (savedAddonPath === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+  else process.env.CHIMERA_SESSION_DATA_PLANE_PATH = savedAddonPath
+  if (savedAddonPlane === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE
+  else process.env.CHIMERA_SESSION_DATA_PLANE = savedAddonPlane
+  if (savedAddonBridge === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
+  else process.env.CHIMERA_SQLITE_BRIDGE = savedAddonBridge
+  resetSessionAddonForTests()
+  if (stagedAddonDir) fs.rmSync(stagedAddonDir, { recursive: true, force: true })
 })
 
 const native = SessionDataPlane.getWriterDriver()
@@ -491,6 +530,39 @@ describe("SessionDataPlane history lifecycle", () => {
     complete(11)
     expect(await pending).toBeUndefined()
     expect(dropped).toEqual([11])
+  })
+
+  test("defers dropping a handle that an in-flight native call still holds", async () => {
+    const dropped: number[] = []
+    let droppedDuringCall = -1
+    const driver: SessionDataPlane.HistoryDriver = {
+      historyNew: () => 1,
+      historyRebuild: async () => 7,
+      historyUpsertMessage: () => true,
+      historyUpsertPart: () => true,
+      historyRemoveMessage: () => true,
+      historyRemovePart: () => true,
+      historyHash: () => "hh1:test",
+      historyCounts: () => ({ messages: 0, parts: 0 }),
+      historyView: () => {
+        // Simulate an invalidation racing the native call that owns the handle.
+        SessionDataPlane.invalidateNativeHistory("/tmp/inflight.db", "ses_inflight")
+        droppedDuringCall = dropped.length
+        return { historyHash: "hh1:test", json: "[]" }
+      },
+      historyCompactionView: () => ({ historyHash: "hh1:test", json: "[]", hasRemoteCompaction: false }),
+      historyDrop: (id) => {
+        dropped.push(id)
+        return true
+      },
+    }
+    SessionDataPlane.setHistoryDriverForTests(driver)
+    await SessionDataPlane.warmNativeHistory("/tmp/inflight.db", "ses_inflight")
+    const view = await SessionDataPlane.readNativeHistory("/tmp/inflight.db", "ses_inflight")
+    expect(view).toEqual({ historyHash: "hh1:test", json: "[]" })
+    // The handle must survive the native call and only drop after it returns.
+    expect(droppedDuringCall).toBe(0)
+    expect(dropped).toEqual([7])
   })
 })
 

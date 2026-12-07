@@ -8,6 +8,8 @@ import * as path from "path"
 import {
   BRIDGE_REQUIRED_CAPABILITIES,
   createBridgeClient,
+  createBridgeClientNode,
+  bridgeClientNode,
   getBridgeModule,
   resetBridgeForTests,
   setBridgeModuleForTests,
@@ -15,19 +17,29 @@ import {
   verifyBridgeContract,
   SQLITE_BRIDGE_ABI_VERSION,
   type BridgeClient,
+  type NodeBridgeClient,
   type SqliteBridgeModule,
 } from "@/storage/db-bridge"
+import { NodeSQLiteSession } from "drizzle-orm/node-sqlite/session"
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core"
+import type { DatabaseSync } from "node:sqlite"
 import { init } from "@/storage/db.bun"
+import { bridgeClient } from "@/storage/db-bridge"
+import { engineMode, resetSessionAddonForTests } from "@/storage/session-addon"
 import { encodePacked } from "./db-bridge-decode.test"
 
-// Native sqlite_bridge coverage (codegraph-kernel/src/sqlite_bridge.rs +
-// src/storage/db-bridge.ts). The bridge is default-OFF: these tests drive it
-// through a FRESHLY BUILT target/release binary copied to a temp dir as
-// codegraph-kernel.node (never touching codegraph-kernel/prebuilds/, the
-// parallel-bench baseline arm) and pointed at via CHIMERA_SQLITE_BRIDGE_PATH
-// — the loader.ts env-override precedent. When no built binary exists the
-// real-binary suites skip, but the pure-TS arms (kill switch, contract
-// failure fallback, both-arms parity on the bun path) always run.
+// Native sqlite_bridge coverage (chimera-session-data/src/sqlite_bridge.rs +
+// src/storage/db-bridge.ts). The bridge is no longer opt-in: it is the
+// main-connection client whenever the boot-frozen engine is native. These
+// tests drive it through a FRESHLY BUILT target/release binary copied to a
+// temp dir as chimera-session-data.node (never touching
+// chimera-session-data/prebuilds/, the parallel-bench baseline arm) and
+// pointed at via CHIMERA_SESSION_DATA_PLANE_PATH — the single-loader override
+// in src/storage/session-addon.ts shared with the writer/reader plane. The
+// arbitration is boot-frozen, so tests that flip env call
+// resetSessionAddonForTests() to re-decide. When no built binary exists the
+// real-binary suites skip, but the pure-TS arms (force-ts switches, contract
+// failure fallback, packed client routing) always run.
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..", "..")
 
@@ -43,10 +55,10 @@ function findBuiltBinary(): string | null {
   const explicit = process.env.CHIMERA_SQLITE_BRIDGE_BINARY
   if (explicit && fs.existsSync(explicit)) return explicit
   const candidates = [
-    path.join(repoRoot, "codegraph-kernel", "target", "release", "libcodegraph_kernel.dylib"),
+    path.join(repoRoot, "chimera-session-data", "target", "release", "libchimera_session_data.dylib"),
     // linux/windows release names, for CI portability
-    path.join(repoRoot, "codegraph-kernel", "target", "release", "libcodegraph_kernel.so"),
-    path.join(repoRoot, "codegraph-kernel", "target", "release", "codegraph_kernel.dll"),
+    path.join(repoRoot, "chimera-session-data", "target", "release", "libchimera_session_data.so"),
+    path.join(repoRoot, "chimera-session-data", "target", "release", "chimera_session_data.dll"),
   ]
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null
 }
@@ -57,10 +69,14 @@ let tempDir: string | undefined
 const bridgeNodePath: string | undefined = (() => {
   const built = findBuiltBinary()
   if (!built) return undefined
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "chimera-sqlite-bridge-"))
-  const staged = path.join(tempDir, "codegraph-kernel.node")
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "chimera-session-data-"))
+  const staged = path.join(tempDir, "chimera-session-data.node")
   fs.copyFileSync(built, staged)
-  setEnv("CHIMERA_SQLITE_BRIDGE_PATH", staged)
+  setEnv("CHIMERA_SESSION_DATA_PLANE_PATH", staged)
+  // Drop any addon loaded from another path before this file staged the
+  // migrated binary; the shared resolver must hand bridge + writers one
+  // instance from here on.
+  resetSessionAddonForTests()
   return staged
 })()
 const hasBinary = bridgeNodePath !== undefined
@@ -69,20 +85,27 @@ afterAll(() => {
   setBridgeModuleForTests(null)
   for (const [name, value] of Object.entries(savedEnv)) setEnv(name, value)
   resetBridgeForTests()
+  resetSessionAddonForTests()
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true })
 })
 
-/** Run fn with the opt-in switch armed; env and module cache restored after. */
-function withBridgeEnv(fn: () => void) {
-  const previous = process.env.CHIMERA_SQLITE_BRIDGE
-  setEnv("CHIMERA_SQLITE_BRIDGE", "1")
+/** Run fn with the native engine selected (staged bridge binary, no force-ts switch). */
+function withNativeEngine(fn: () => void) {
+  const previousPlane = process.env.CHIMERA_SESSION_DATA_PLANE
+  const previousBridge = process.env.CHIMERA_SQLITE_BRIDGE
+  delete process.env.CHIMERA_SESSION_DATA_PLANE
+  delete process.env.CHIMERA_SQLITE_BRIDGE
   resetBridgeForTests()
+  resetSessionAddonForTests()
   try {
     fn()
   } finally {
-    if (previous === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
-    else process.env.CHIMERA_SQLITE_BRIDGE = previous
+    if (previousPlane === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE
+    else process.env.CHIMERA_SESSION_DATA_PLANE = previousPlane
+    if (previousBridge === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
+    else process.env.CHIMERA_SQLITE_BRIDGE = previousBridge
     resetBridgeForTests()
+    resetSessionAddonForTests()
   }
 }
 
@@ -91,12 +114,12 @@ function tmpDbPath(tag: string) {
   return path.join(dir, "test.db")
 }
 
-/** A real bridge client (bridge env must be armed — see withBridgeEnv). */
+/** A real bridge client (native engine must be selected — see withNativeEngine). */
 function realClient(dbPath: string): BridgeClient {
   if (!bridgeNodePath) throw new Error("no staged bridge binary — test should have skipped")
-  if (!sqliteBridgeEnabled()) throw new Error("bridge env not enabled — test setup bug")
+  if (!sqliteBridgeEnabled()) throw new Error("native engine not selected — test setup bug")
   const client = createBridgeClient(dbPath)
-  if (!client) throw new Error("createBridgeClient returned null with the bridge armed")
+  if (!client) throw new Error("createBridgeClient returned null with the native engine selected")
   return client
 }
 
@@ -105,21 +128,57 @@ function realClient(dbPath: string): BridgeClient {
 // ---------------------------------------------------------------------------
 
 describe("sqlite bridge loader", () => {
-  test("kill switch: unset or 0 disables the bridge even with a valid binary", () => {
-    setEnv("CHIMERA_SQLITE_BRIDGE", undefined)
-    resetBridgeForTests()
+  test("force-ts kill switches: CHIMERA_SQLITE_BRIDGE=0 and CHIMERA_SESSION_DATA_PLANE=0 both select ts", () => {
+    const previousBridge = process.env.CHIMERA_SQLITE_BRIDGE
+    const previousPlane = process.env.CHIMERA_SESSION_DATA_PLANE
     try {
+      process.env.CHIMERA_SQLITE_BRIDGE = "0"
+      resetBridgeForTests()
+      resetSessionAddonForTests()
+      expect(engineMode()).toBe("ts")
       expect(sqliteBridgeEnabled()).toBe(false)
       expect(createBridgeClient(":memory:")).toBeNull()
 
-      setEnv("CHIMERA_SQLITE_BRIDGE", "0")
+      delete process.env.CHIMERA_SQLITE_BRIDGE
+      process.env.CHIMERA_SESSION_DATA_PLANE = "0"
       resetBridgeForTests()
+      resetSessionAddonForTests()
+      expect(engineMode()).toBe("ts")
       expect(sqliteBridgeEnabled()).toBe(false)
       expect(createBridgeClient(":memory:")).toBeNull()
     } finally {
-      delete process.env.CHIMERA_SQLITE_BRIDGE
+      if (previousBridge === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
+      else process.env.CHIMERA_SQLITE_BRIDGE = previousBridge
+      if (previousPlane === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE
+      else process.env.CHIMERA_SESSION_DATA_PLANE = previousPlane
       resetBridgeForTests()
+      resetSessionAddonForTests()
     }
+  })
+
+  test("engine default: a missing/incompatible addon selects ts", () => {
+    const previous = process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+    process.env.CHIMERA_SESSION_DATA_PLANE_PATH = path.join(os.tmpdir(), "missing-chimera-session-data.node")
+    resetBridgeForTests()
+    resetSessionAddonForTests()
+    try {
+      expect(engineMode()).toBe("ts")
+      expect(sqliteBridgeEnabled()).toBe(false)
+      expect(createBridgeClient(":memory:")).toBeNull()
+    } finally {
+      if (previous === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+      else process.env.CHIMERA_SESSION_DATA_PLANE_PATH = previous
+      resetBridgeForTests()
+      resetSessionAddonForTests()
+    }
+  })
+
+  test.skipIf(!hasBinary)("engine default: native when the staged addon advertises engine.sql.v1", () => {
+    withNativeEngine(() => {
+      expect(engineMode()).toBe("native")
+      expect(sqliteBridgeEnabled()).toBe(true)
+      expect(getBridgeModule()).not.toBeNull()
+    })
   })
 
   test("contract verification: ABI equality and capability subset", () => {
@@ -152,18 +211,17 @@ describe("sqlite bridge loader", () => {
       // sqliteBridgeOpen deliberately missing — a contract-failed or
       // half-built module must degrade to the bun:sqlite fallback.
     } as unknown as SqliteBridgeModule
-    setBridgeModuleForTests(fake)
-    const previous = process.env.CHIMERA_SQLITE_BRIDGE
-    setEnv("CHIMERA_SQLITE_BRIDGE", "1")
-    try {
-      expect(() => createBridgeClient(":memory:")).not.toThrow()
-      expect(createBridgeClient(":memory:")).toBeNull()
-    } finally {
-      if (previous === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
-      else process.env.CHIMERA_SQLITE_BRIDGE = previous
-      setBridgeModuleForTests(null)
-      resetBridgeForTests()
-    }
+    // Install the fake INSIDE the native engine window: withNativeEngine resets
+    // the module cache on entry, which would otherwise wipe the test override.
+    withNativeEngine(() => {
+      setBridgeModuleForTests(fake)
+      try {
+        expect(() => createBridgeClient(":memory:")).not.toThrow()
+        expect(createBridgeClient(":memory:")).toBeNull()
+      } finally {
+        setBridgeModuleForTests(null)
+      }
+    })
   })
 })
 
@@ -209,21 +267,15 @@ describe("sqlite bridge packed capability probe (pure TS)", () => {
   }
 
   function withFakeModule(mod: SqliteBridgeModule, fn: (client: BridgeClient) => void) {
-    const previousBridge = process.env.CHIMERA_SQLITE_BRIDGE
     const previousPacked = process.env.CHIMERA_SQLITE_BRIDGE_PACKED
-    setBridgeModuleForTests(mod)
-    setEnv("CHIMERA_SQLITE_BRIDGE", "1")
     try {
-      const client = createBridgeClient(":memory:")
-      if (!client) throw new Error("fake module rejected by createBridgeClient")
-      fn(client)
+      // Pure client-layer test: build the bun:sqlite-shaped wrapper directly so
+      // it stays binary-independent; the boot-frozen engine gate is covered by
+      // the loader describe above. The handle is the fake module's own token.
+      fn(bridgeClient(mod, mod.sqliteBridgeOpen(":memory:")))
     } finally {
-      if (previousBridge === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
-      else process.env.CHIMERA_SQLITE_BRIDGE = previousBridge
       if (previousPacked === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE_PACKED
       else process.env.CHIMERA_SQLITE_BRIDGE_PACKED = previousPacked
-      setBridgeModuleForTests(null)
-      resetBridgeForTests()
     }
   }
 
@@ -267,7 +319,7 @@ describe("sqlite bridge packed capability probe (pure TS)", () => {
 
 describe("sqlite bridge contract (real binary)", () => {
   test.skipIf(!hasBinary)("handshake: module loads, ABI and capabilities verify", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const mod = getBridgeModule()
       expect(mod).not.toBeNull()
       const info = mod!.sqliteBridgeContractInfo()
@@ -281,13 +333,13 @@ describe("sqlite bridge contract (real binary)", () => {
 
 describe("sqlite bridge client semantics (real binary)", () => {
   test.skipIf(!hasBinary)(":memory: opens and round-trips writes/reads", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL)")
       const ins = client.prepare("INSERT INTO t (name, score) VALUES (?, ?)")
       expect(ins.run("a", 1.5)).toEqual({ changes: 1, lastInsertRowid: 1 })
       expect(ins.run("b", 2.5)).toEqual({ changes: 1, lastInsertRowid: 2 })
-
+    
       const row = client.prepare("SELECT id, name, score FROM t WHERE id = ?").get(1)
       expect(row).toEqual({ id: 1, name: "a", score: 1.5 })
       expect(typeof row!.id).toBe("number") // bun default: safe integers as Number
@@ -302,7 +354,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("WAL mode: the db.ts pragma sequence applies on a file db", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const dbPath = tmpDbPath("wal")
       const client = realClient(dbPath)
       // The exact db.ts Client() sequence (contract item 1).
@@ -313,7 +365,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
       client.run("PRAGMA foreign_keys = ON")
       client.run(`PRAGMA journal_size_limit = ${64 * 1024 * 1024}`)
       client.run("PRAGMA wal_checkpoint(PASSIVE)")
-
+    
       expect(client.pragma("journal_mode", { simple: true })).toBe("wal")
       expect(client.pragma("synchronous", { simple: true })).toBe(1) // NORMAL
       expect(client.pragma("busy_timeout", { simple: true })).toBe(5000)
@@ -330,7 +382,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("pragma write/read split: write returns undefined, {simple:true} projects", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       expect(client.pragma("busy_timeout = 4321")).toBeUndefined()
       expect(client.pragma("busy_timeout", { simple: true })).toBe(4321)
@@ -342,7 +394,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("positional ? and named @x/$x/:x parameters", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (id INTEGER, name TEXT)")
       client.prepare("INSERT INTO t VALUES (?, ?)").run(1, "positional")
@@ -358,7 +410,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("value mapping: null/integer/bigint/real/text/blob match bun defaults", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const dbPath = tmpDbPath("types")
       const client = realClient(dbPath)
       client.exec("CREATE TABLE v (n, i, big, r, t, b)")
@@ -378,7 +430,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
       expect(viaBridge.t).toBe("漢字🚀")
       expect(viaBridge.b).toBeInstanceOf(Uint8Array)
       expect(Array.from(viaBridge.b as Uint8Array)).toEqual([0, 1, 254, 255, 7])
-
+    
       // Same db through bun:sqlite — default-behavior parity on the same rows.
       client.close()
       const bun = new Database(dbPath, { readonly: true })
@@ -391,10 +443,10 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("transactions: three behaviors, nesting JOINs the outer unit, rollback parity", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (a INTEGER)")
-
+    
       // Three behavior modes (drizzle calls [behavior](); direct call = deferred).
       client.transaction(() => {
         client.prepare("INSERT INTO t VALUES (1)").run()
@@ -410,7 +462,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
       }).exclusive()
       expect(client.prepare("SELECT COUNT(*) AS c FROM t").get()).toEqual({ c: 4 })
       expect(client.inTransaction).toBe(false)
-
+    
       // Nested transaction JOINs the outer unit — no savepoint, one commit.
       client.transaction(() => {
         client.prepare("INSERT INTO t VALUES (5)").run()
@@ -420,7 +472,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
         }).immediate()
       }).deferred()
       expect(client.prepare("SELECT COUNT(*) AS c FROM t").get()).toEqual({ c: 6 })
-
+    
       // Inner failure rolls the WHOLE unit back (bun:sqlite / adapter parity).
       expect(() =>
         client.transaction(() => {
@@ -433,7 +485,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
       ).toThrow("inner boom")
       expect(client.inTransaction).toBe(false)
       expect(client.prepare("SELECT COUNT(*) AS c FROM t").get()).toEqual({ c: 6 })
-
+    
       // Outer failure after a successful inner also rolls everything back.
       expect(() =>
         client.transaction(() => {
@@ -444,7 +496,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
         }).deferred(),
       ).toThrow("outer boom")
       expect(client.prepare("SELECT COUNT(*) AS c FROM t").get()).toEqual({ c: 6 })
-
+    
       // Return values flow through the wrapper (drizzle transaction result).
       const result = client.transaction(() => "tx-result").deferred()
       expect(result).toBe("tx-result")
@@ -453,7 +505,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("close is idempotent and post-close calls fail", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       expect(client.open).toBe(true)
       client.close()
@@ -464,7 +516,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("large text and BLOB columns round-trip", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE big (t TEXT, b BLOB)")
       const bigText = "x漢🚀".repeat(300_000) // multi-MB multi-byte text
@@ -483,7 +535,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("multi-statement exec runs migration-shaped SQL", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       // The applyMigrations shape: one exec over a multi-statement batch.
       client.exec(`
@@ -498,7 +550,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("prepare cache: repeated SQL through one connection stays correct", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
       const ins = client.prepare("INSERT INTO t (v) VALUES (?)")
@@ -516,7 +568,7 @@ describe("sqlite bridge client semantics (real binary)", () => {
 // ---------------------------------------------------------------------------
 describe("sqlite bridge packed read (real binary)", () => {
   test.skipIf(!hasBinary)("handshake: binary advertises packed-read without an ABI bump", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const mod = getBridgeModule()
       expect(mod).not.toBeNull()
       const info = mod!.sqliteBridgeContractInfo()
@@ -529,21 +581,21 @@ describe("sqlite bridge packed read (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("packed value mapping equals the object path cell for cell", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE v (n, i, big, r, t, b)")
       const blob = new Uint8Array([0, 1, 254, 255, 7])
       const big = 9007199254740993n // 2^53+1 — lossy double on BOTH arms
       client.prepare("INSERT INTO v VALUES (?, ?, ?, ?, ?, ?)").run(null, 42, big, 3.25, "漢字🚀", blob)
       const sql = "SELECT n, i, big, r, t, b FROM v"
-
+    
       setEnv("CHIMERA_SQLITE_BRIDGE_PACKED", "0")
       const objectAll = client.prepare(sql).all()
       const objectValues = client.prepare(sql).values()
       setEnv("CHIMERA_SQLITE_BRIDGE_PACKED", undefined)
       const packedAll = client.prepare(sql).all()
       const packedValues = client.prepare(sql).values()
-
+    
       expect(packedAll).toEqual(objectAll)
       expect(packedValues).toEqual(objectValues)
       // The bun non-strict lossy double survives the packed wire (2^53+1).
@@ -557,7 +609,7 @@ describe("sqlite bridge packed read (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("packed routing is real: object exports untouched while packed is on, get() stays object", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const mod = getBridgeModule()!
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (a INTEGER)")
@@ -593,7 +645,7 @@ describe("sqlite bridge packed read (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("packed TEXT lossy decode is byte-identical to the object path for invalid UTF-8", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (b BLOB)")
       // Invalid sequences: lone 0xFF, lone continuation 0x80, truncated
@@ -617,7 +669,7 @@ describe("sqlite bridge packed read (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("large text and BLOB round-trip through the packed wire", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE big (t TEXT, b BLOB)")
       const bigText = "x漢🚀".repeat(300_000) // multi-MB multi-byte
@@ -639,7 +691,7 @@ describe("sqlite bridge packed read (real binary)", () => {
   })
 
   test.skipIf(!hasBinary)("empty result sets and non-SELECT all() decode to []", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       client.exec("CREATE TABLE t (a INTEGER, b TEXT)")
       setEnv("CHIMERA_SQLITE_BRIDGE_PACKED", undefined)
@@ -661,7 +713,7 @@ describe("sqlite bridge packed read (real binary)", () => {
 
 describe("sqlite bridge under drizzle (real binary)", () => {
   test.skipIf(!hasBinary)("drizzle({ client: bridge }) runs the db.run/get/all + transaction surface", () => {
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       const db = drizzle({ client: client as unknown as Database })
       db.run(sql`CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER)`)
@@ -669,7 +721,7 @@ describe("sqlite bridge under drizzle (real binary)", () => {
       db.run(sql`INSERT INTO kv (k, v) VALUES (${"y"}, ${2})`)
       expect(db.get(sql`SELECT v FROM kv WHERE k = ${"y"}`) as { v: number } | undefined).toEqual({ v: 2 })
       expect(db.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }])
-
+    
       db.transaction((tx) => {
         tx.run(sql`INSERT INTO kv (k, v) VALUES (${"z"}, ${3})`)
         expect(tx.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }, { k: "z" }])
@@ -686,8 +738,8 @@ describe("sqlite bridge under drizzle (real binary)", () => {
     })
   })
 
-  test.skipIf(!hasBinary)("init() routes through the bridge when CHIMERA_SQLITE_BRIDGE=1", () => {
-    withBridgeEnv(() => {
+  test.skipIf(!hasBinary)("init() routes through the native bridge engine", () => {
+    withNativeEngine(() => {
       const dbPath = tmpDbPath("init")
       const db = init(dbPath)
       db.run(sql`CREATE TABLE probe (x INTEGER)`)
@@ -698,14 +750,54 @@ describe("sqlite bridge under drizzle (real binary)", () => {
     })
   })
 
+  test.skipIf(!hasBinary)("init() fails closed in native mode instead of falling back to bun:sqlite", () => {
+    // Native engine selected, bridge open throws: init must throw rather than
+    // silently constructing a bun:sqlite connection (the dual-engine entry).
+    const fake = {
+      sqliteBridgeContractInfo: () => ({
+        abiVersion: SQLITE_BRIDGE_ABI_VERSION,
+        bridgeVersion: "fake",
+        capabilities: [...BRIDGE_REQUIRED_CAPABILITIES],
+      }),
+      sqliteBridgeOpen: () => {
+        throw new Error("open boom")
+      },
+      sqliteBridgeExec: () => {},
+      sqliteBridgeRun: () => ({ changes: 0, lastInsertRowid: 0 }),
+      sqliteBridgeGet: () => null,
+      sqliteBridgeAll: () => [],
+      sqliteBridgeValues: () => [],
+      sqliteBridgeTransactionBegin: () => {},
+      sqliteBridgeTransactionCommit: () => {},
+      sqliteBridgeTransactionRollback: () => {},
+      sqliteBridgeClose: () => {},
+    } as unknown as SqliteBridgeModule
+    const dbPath = tmpDbPath("fail-closed")
+    try {
+      withNativeEngine(() => {
+        setBridgeModuleForTests(fake)
+        try {
+          expect(engineMode()).toBe("native")
+          expect(() => init(dbPath)).toThrow("refusing dual-engine fallback")
+        } finally {
+          setBridgeModuleForTests(null)
+        }
+      })
+    } finally {
+      fs.rmSync(path.dirname(dbPath), { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(!hasBinary)("kill switch three arms: bun / bridge-object / bridge-packed produce identical drizzle results", () => {
     const scenario = (arm: "bun" | "object" | "packed") => {
-      setEnv("CHIMERA_SQLITE_BRIDGE", arm === "bun" ? "0" : "1")
+      // "bun" is the force-ts engine arm; object/packed run the native engine.
+      setEnv("CHIMERA_SQLITE_BRIDGE", arm === "bun" ? "0" : undefined)
       // object arm: PACKED=0 pins the legacy wire shape; packed arm leaves
       // the switch unset — default ON whenever the binary carries the
       // optional packed exports.
       setEnv("CHIMERA_SQLITE_BRIDGE_PACKED", arm === "object" ? "0" : undefined)
       resetBridgeForTests()
+      resetSessionAddonForTests()
       try {
         const dbPath = tmpDbPath(`arm-${arm}`)
         const db = init(dbPath)
@@ -728,6 +820,7 @@ describe("sqlite bridge under drizzle (real binary)", () => {
         delete process.env.CHIMERA_SQLITE_BRIDGE
         delete process.env.CHIMERA_SQLITE_BRIDGE_PACKED
         resetBridgeForTests()
+        resetSessionAddonForTests()
       }
     }
     const off = scenario("bun")
@@ -748,16 +841,11 @@ describe("sqlite bridge under drizzle (real binary)", () => {
     // (drizzle timestamp_ms depends on it).
     expect(typeof (packed.rows as { ts: unknown }[])[0]!.ts).toBe("number")
     if (hasBinary) {
-      // The armed arms really did cross the bridge (not a silent fallback).
-      setEnv("CHIMERA_SQLITE_BRIDGE", "1")
-      resetBridgeForTests()
-      try {
+      // The native arms really did cross the bridge (not a silent fallback).
+      withNativeEngine(() => {
         expect(sqliteBridgeEnabled()).toBe(true)
         expect(typeof getBridgeModule()!.sqliteBridgeAllPacked).toBe("function")
-      } finally {
-        delete process.env.CHIMERA_SQLITE_BRIDGE
-        resetBridgeForTests()
-      }
+      })
     }
   })
 
@@ -768,7 +856,7 @@ describe("sqlite bridge under drizzle (real binary)", () => {
     // relies on: statements executed inside the transaction callback are
     // visible to reads in the same transaction, and become durable exactly
     // at commit, when the deferred effects run.
-    withBridgeEnv(() => {
+    withNativeEngine(() => {
       const client = realClient(":memory:")
       const db = drizzle({ client: client as unknown as Database })
       db.run(sql`CREATE TABLE e (x INTEGER)`)
@@ -785,6 +873,196 @@ describe("sqlite bridge under drizzle (real binary)", () => {
       expect(deferred.length).toBe(1)
       for (const effect of deferred) effect()
       db.$client.close()
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// node:sqlite facade (db.node.ts / drizzle-orm/node-sqlite)
+// ---------------------------------------------------------------------------
+
+function fakeNodeModule(): { mod: SqliteBridgeModule; calls: string[] } {
+  const calls: string[] = []
+  const mod = {
+    sqliteBridgeContractInfo: () => ({
+      abiVersion: SQLITE_BRIDGE_ABI_VERSION,
+      bridgeVersion: "fake",
+      capabilities: [...BRIDGE_REQUIRED_CAPABILITIES],
+    }),
+    sqliteBridgeOpen: () => ({}),
+    sqliteBridgeExec: (_handle: unknown, sql: string) => {
+      calls.push(`exec:${sql}`)
+    },
+    sqliteBridgeRun: () => ({ changes: 1, lastInsertRowid: 7 }),
+    sqliteBridgeGet: () => {
+      calls.push("get")
+      return null
+    },
+    sqliteBridgeAll: () => {
+      calls.push("all")
+      return [{ a: 1 }]
+    },
+    sqliteBridgeValues: () => {
+      calls.push("values")
+      return [[1]]
+    },
+    sqliteBridgeTransactionBegin: () => {},
+    sqliteBridgeTransactionCommit: () => {},
+    sqliteBridgeTransactionRollback: () => {},
+    sqliteBridgeInTransaction: () => false,
+    sqliteBridgePragma: () => null,
+    sqliteBridgeClose: () => {
+      calls.push("close")
+    },
+  } as unknown as SqliteBridgeModule
+  return { mod, calls }
+}
+
+/** A real node facade (native engine must be selected — see withNativeEngine). */
+function realNodeClient(dbPath: string): NodeBridgeClient {
+  if (!bridgeNodePath) throw new Error("no staged bridge binary — test should have skipped")
+  if (!sqliteBridgeEnabled()) throw new Error("native engine not selected — test setup bug")
+  const client = createBridgeClientNode(dbPath)
+  if (!client) throw new Error("createBridgeClientNode returned null with the native engine selected")
+  return client
+}
+
+describe("node:sqlite facade (pure TS)", () => {
+  test("setReturnArrays switches all()/get() between object rows and positional rows", () => {
+    const { mod, calls } = fakeNodeModule()
+    const client = bridgeClientNode(mod, mod.sqliteBridgeOpen(":memory:"))
+    const stmt = client.prepare("SELECT a FROM t")
+    expect(stmt.all()).toEqual([{ a: 1 }])
+    // get() maps the bridge's null to node:sqlite's undefined.
+    expect(stmt.get()).toBeUndefined()
+    stmt.setReturnArrays(true)
+    expect(stmt.all()).toEqual([[1]])
+    expect(stmt.get()).toEqual([1])
+    expect(() => stmt.setReadBigInts(true)).not.toThrow() // documented no-op
+    expect(calls).toEqual(["all", "get", "values", "values"])
+  })
+
+  test("exec/close/open/location mirror DatabaseSync", () => {
+    const { mod, calls } = fakeNodeModule()
+    const client = bridgeClientNode(mod, mod.sqliteBridgeOpen("/tmp/x.db"), "/tmp/x.db")
+    expect(client.open).toBe(true)
+    expect(client.location()).toBe("/tmp/x.db")
+    client.exec("CREATE TABLE t (a)")
+    expect(calls).toContain("exec:CREATE TABLE t (a)")
+    client.close()
+    client.close() // second close: no throw, no second bridge close
+    expect(client.open).toBe(false)
+    expect(calls.filter((call) => call === "close")).toHaveLength(1)
+    // node:sqlite reports null for in-memory databases.
+    expect(bridgeClientNode(mod, mod.sqliteBridgeOpen(":memory:")).location()).toBeNull()
+  })
+
+  test("createBridgeClientNode gates on the boot-frozen engine: ts → null", () => {
+    const previous = process.env.CHIMERA_SQLITE_BRIDGE
+    try {
+      process.env.CHIMERA_SQLITE_BRIDGE = "0"
+      resetBridgeForTests()
+      resetSessionAddonForTests()
+      expect(engineMode()).toBe("ts")
+      expect(createBridgeClientNode(":memory:")).toBeNull()
+    } finally {
+      if (previous === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
+      else process.env.CHIMERA_SQLITE_BRIDGE = previous
+      resetBridgeForTests()
+      resetSessionAddonForTests()
+    }
+  })
+})
+
+describe("node:sqlite facade under drizzle-orm/node-sqlite (real binary)", () => {
+  test.skipIf(!hasBinary)("NodeSQLiteSession drives CRUD, values, and transactions through the bridge", () => {
+    withNativeEngine(() => {
+      const client = realNodeClient(":memory:")
+      // NodeSQLiteSession is drizzle's node-sqlite call surface: it only needs
+      // prepare/setReturnArrays/run/all/get, so no real node:sqlite instance is
+      // involved (the driver's DatabaseSync import is not exercised here).
+      const session = new NodeSQLiteSession(
+        client as unknown as DatabaseSync,
+        new SQLiteSyncDialect(),
+        {},
+        undefined,
+      )
+
+      session.run(sql`CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER)`)
+      session.run(sql`INSERT INTO kv (k, v) VALUES (${"x"}, ${1})`)
+      session.run(sql`INSERT INTO kv (k, v) VALUES (${"y"}, ${2})`)
+      expect(session.get<Record<string, unknown>>(sql`SELECT v FROM kv WHERE k = ${"y"}`)).toEqual({ v: 2 })
+      expect(session.get<Record<string, unknown> | undefined>(sql`SELECT v FROM kv WHERE k = ${"missing"}`)).toBeUndefined()
+      expect(session.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }])
+      // values() is the setReturnArrays(true) path drizzle's mapped reads use.
+      expect(session.values(sql`SELECT k, v FROM kv ORDER BY k`)).toEqual([
+        ["x", 1],
+        ["y", 2],
+      ])
+
+      // drizzle's sync transaction issues raw begin/commit/rollback through
+      // run(); the bridge must execute them as ordinary statements.
+      session.transaction((tx) => {
+        tx.run(sql`INSERT INTO kv (k, v) VALUES (${"z"}, ${3})`)
+        expect(tx.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }, { k: "z" }])
+      })
+      expect(session.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }, { k: "z" }])
+
+      expect(() =>
+        session.transaction((tx) => {
+          tx.run(sql`INSERT INTO kv (k, v) VALUES (${"rolled"}, ${9})`)
+          throw new Error("rollback")
+        }),
+      ).toThrow("rollback")
+      expect(session.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([{ k: "x" }, { k: "y" }, { k: "z" }])
+
+      // Nested transactions are savepoints on the drizzle side.
+      session.transaction((tx) => {
+        tx.run(sql`INSERT INTO kv (k, v) VALUES (${"n1"}, ${4})`)
+        tx.transaction((nested) => {
+          nested.run(sql`INSERT INTO kv (k, v) VALUES (${"n2"}, ${5})`)
+        })
+      })
+      expect(session.all(sql`SELECT k FROM kv ORDER BY k`)).toEqual([
+        { k: "n1" },
+        { k: "n2" },
+        { k: "x" },
+        { k: "y" },
+        { k: "z" },
+      ])
+
+      client.close()
+    })
+  })
+
+  test.skipIf(!hasBinary)("createBridgeClientNode fails closed when the native bridge cannot open", () => {
+    const fake = {
+      sqliteBridgeContractInfo: () => ({
+        abiVersion: SQLITE_BRIDGE_ABI_VERSION,
+        bridgeVersion: "fake",
+        capabilities: [...BRIDGE_REQUIRED_CAPABILITIES],
+      }),
+      sqliteBridgeOpen: () => {
+        throw new Error("open boom")
+      },
+      sqliteBridgeExec: () => {},
+      sqliteBridgeRun: () => ({ changes: 0, lastInsertRowid: 0 }),
+      sqliteBridgeGet: () => null,
+      sqliteBridgeAll: () => [],
+      sqliteBridgeValues: () => [],
+      sqliteBridgeTransactionBegin: () => {},
+      sqliteBridgeTransactionCommit: () => {},
+      sqliteBridgeTransactionRollback: () => {},
+      sqliteBridgeClose: () => {},
+    } as unknown as SqliteBridgeModule
+    withNativeEngine(() => {
+      setBridgeModuleForTests(fake)
+      try {
+        expect(engineMode()).toBe("native")
+        expect(createBridgeClientNode(":memory:")).toBeNull()
+      } finally {
+        setBridgeModuleForTests(null)
+      }
     })
   })
 })

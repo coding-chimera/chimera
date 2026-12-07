@@ -176,8 +176,8 @@ pub fn reader_media_blob(
 ```
 
 实现要点：
-- **同步导出**（父会话 2026-12-01 裁定，见 §6.8）：`#[napi] pub fn`（非 async），直接锁内读取 `Arc<Mutex<HistoryReplica>>` + rusqlite 同步 DB I/O + napi 对象构造；`catch_unwind` 由 napi 边界保证不 panic 跨 FFI。理由：TS 消费方 page/stream/parts 全同步（bun:sqlite 本就同步阻塞事件循环），async 导出会迫使 ~8 个非 owned 调用方 + W3 生成器异步化（违背 (a) 保守边界）。同步 native 与现有同步架构一致，仍省 JSON.parse + 媒体省略 + Rust 对象构造。
-  进闭包，锁内读取；`catch_unwind` 由 napi 边界保证不 panic 跨 FFI。
+- **同步导出**（父会话 2026-12-01 裁定，见 §6.8）：`#[napi] pub fn`（非 async），直接锁内读取 `Arc<Mutex<HistoryReplica>>` + rusqlite 同步 DB I/O + napi 对象构造。理由：TS 消费方 page/stream/parts 全同步（bun:sqlite 本就同步阻塞事件循环），async 导出会迫使 ~8 个非 owned 调用方 + W3 生成器异步化（违背 (a) 保守边界）。同步 native 与现有同步架构一致，仍省 JSON.parse + 媒体省略 + Rust 对象构造。
+  **panic 边界（2026-12-07 修正）**：napi 边界**不**自动保证同步导出不 panic 跨 FFI。同步导出必须显式标注 `#[napi(catch_unwind)]`（本 crate 已为所有同步导出补齐）才会把 panic 转成 JS 异常；未标注时 panic 会穿过 `extern "C"` 边界，按 Rust FFI unwinding 规则直接 abort 进程。async 导出由 napi 的 tokio runtime 在 poll 外包 catch_unwind 保护，无需该属性。
 - `reader_page` 内部复用 `row_object` / `prune_compacted_part`，不新写投影逻辑。
 - `reader_media_blob` 不缓存：按 `part_id` 回读 `part` 行、解析 JSON、按
   `attachment_index` 取原始 `url`；找不到返回结构化错误。

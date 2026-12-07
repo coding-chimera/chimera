@@ -26,6 +26,10 @@
 // Hard gate: SESSION_DATA_READER_RUST_EXPECT=1 turns a missing native driver
 // into a hard failure instead of a skip (CONTRACT §3.5). The Rust arm's
 // canonical output is written to fixtures/reader/out/ (gitignored).
+// The suite stages chimera-session-data/target/{release,debug} as the shared
+// loader path at module scope (data-plane.test.ts pattern), so the native arm
+// actually runs instead of skipping under the default ts engine; with no
+// build it skips.
 //
 // Run from packages/chimera:
 //   SESSION_DATA_READER_RUST_EXPECT=1 bun test --timeout 30000 test/session/reader-parity.test.ts
@@ -40,6 +44,7 @@ import { MessageID, SessionID } from "../../src/contracts/session-ids"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionDataPlane } from "../../src/session/data-plane"
 import { Database } from "../../src/storage/db"
+import { resetSessionAddonForTests } from "../../src/storage/session-addon"
 import { ProjectTable } from "../../src/project/project.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/storage/tables/session.sql"
 import { cases, type FixtureQuery, type FixtureSeed } from "./reader-fixtures"
@@ -628,11 +633,55 @@ function normalizeSidecar(media: SessionDataPlane.ReaderMediaOmission[]): Sideca
 // ---------------------------------------------------------------------------
 // suite
 // ---------------------------------------------------------------------------
+// Stage a bridge-capable build as the shared loader path (the
+// data-plane.test.ts pattern) so the native reader arm actually executes
+// instead of the default ts engine silently skipping the dual-arm oracle.
+// With no build the suite skips, exactly like the real-binary suites in
+// db-bridge.test.ts.
+const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..", "..")
+const savedAddonPath = process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+const savedAddonPlane = process.env.CHIMERA_SESSION_DATA_PLANE
+const savedAddonBridge = process.env.CHIMERA_SQLITE_BRIDGE
+const stagedAddonDir = (() => {
+  const library = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so"
+  const candidates = ["release", "debug"].map((profile) =>
+    path.join(repoRoot, "chimera-session-data", "target", profile, `libchimera_session_data.${library}`),
+  )
+  const built = candidates.find((candidate) => fs.existsSync(candidate))
+  if (!built) return undefined
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chimera-reader-parity-"))
+  const staged = path.join(dir, "chimera-session-data.node")
+  fs.copyFileSync(built, staged)
+  process.env.CHIMERA_SESSION_DATA_PLANE_PATH = staged
+  delete process.env.CHIMERA_SESSION_DATA_PLANE
+  delete process.env.CHIMERA_SQLITE_BRIDGE
+  resetSessionAddonForTests()
+  // Drop any driver cached before this file staged the addon so the getters
+  // re-resolve against the shared staged instance instead of an earlier one.
+  SessionDataPlane.setReaderDriverForTests(undefined)
+  SessionDataPlane.setHistoryDriverForTests(undefined)
+  SessionDataPlane.setWriterDriverForTests(undefined)
+  return dir
+})()
+
 const nativeAvailable = SessionDataPlane.getReaderDriver() !== null
 const expectNative = process.env.SESSION_DATA_READER_RUST_EXPECT === "1"
 
 afterAll(async () => {
   await resetDatabase()
+  if (savedAddonPath === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE_PATH
+  else process.env.CHIMERA_SESSION_DATA_PLANE_PATH = savedAddonPath
+  if (savedAddonPlane === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE
+  else process.env.CHIMERA_SESSION_DATA_PLANE = savedAddonPlane
+  if (savedAddonBridge === undefined) delete process.env.CHIMERA_SQLITE_BRIDGE
+  else process.env.CHIMERA_SQLITE_BRIDGE = savedAddonBridge
+  // Never leave a driver bound to the staged temp-dir module for later files.
+  SessionDataPlane.setReaderDriverForTests(undefined)
+  SessionDataPlane.setHistoryDriverForTests(undefined)
+  SessionDataPlane.setWriterDriverForTests(undefined)
+  resetSessionAddonForTests()
+  Database.close()
+  if (stagedAddonDir) fs.rmSync(stagedAddonDir, { recursive: true, force: true })
 })
 
 if (expectNative && !nativeAvailable) {

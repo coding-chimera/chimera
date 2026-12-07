@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer } from "effect"
 import { Session as SessionNs } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { Bus } from "../../src/bus"
@@ -178,6 +178,73 @@ describe("Session writer LRU cap", () => {
         yield* svc.updateMessage(testMessage(a.id))
         expect(fixture.opened()).toBe(3)
         expect(fixture.dropped()).toBe(0)
+      } finally {
+        restoreEnv(previous)
+        SessionDataPlane.setWriterDriverForTests(undefined)
+      }
+    }),
+  )
+
+  it.instance("a stale writer state never probes a dropped handle", () =>
+    Effect.gen(function* () {
+      const previous = snapshotEnv()
+      armCap(1)
+      let nextHandle = 0
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve
+      })
+      let unblock!: () => void
+      const blocked = new Promise<void>((resolve) => {
+        unblock = resolve
+      })
+      const dropped: number[] = []
+      let probes = 0
+      const committed: SessionDataPlane.WriterResult = { status: "committed", changed: true }
+      const driver: SessionDataPlane.WriterDriver = {
+        writerNew: () => ++nextHandle,
+        writerHistoryHash: async () => "hh1:test",
+        writerUpsertMessage: async () => committed,
+        writerUpsertPart: async () => committed,
+        writerRemoveMessage: async () => committed,
+        writerRemovePart: async () => committed,
+        writerProbeMessage: async () => committed,
+        writerProbePart: async () => committed,
+        writerProbeRemoveMessage: async () => committed,
+        writerProbeRemovePart: async () => committed,
+        writerCommitToolResult: async () => committed,
+        writerCreateSession: async (id) => {
+          if (id !== 1) return committed
+          markStarted()
+          await blocked
+          throw new Error("write failed")
+        },
+        writerPatchSession: async () => committed,
+        writerDeleteSession: async () => committed,
+        writerProbeCreateSession: async () => {
+          probes += 1
+          return committed
+        },
+        writerProbePatchSession: async () => committed,
+        writerProbeDeleteSession: async () => committed,
+        writerDrop: (id) => {
+          dropped.push(id)
+          return true
+        },
+      }
+      SessionDataPlane.setWriterDriverForTests(driver)
+      try {
+        const svc = yield* SessionNs.Service
+        // Session A acquires handle 1 and parks inside its native write.
+        const inflight = yield* svc.create({}).pipe(Effect.forkScoped)
+        yield* Effect.promise(() => started)
+        // A second fresh writer over the cap evicts A while its write is in flight.
+        yield* svc.create({})
+        expect(dropped).toEqual([1])
+        unblock()
+        yield* Fiber.join(inflight)
+        // The failed write must not probe the already-dropped handle.
+        expect(probes).toBe(0)
       } finally {
         restoreEnv(previous)
         SessionDataPlane.setWriterDriverForTests(undefined)
