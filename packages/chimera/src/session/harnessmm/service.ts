@@ -77,6 +77,18 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/HarnessMM") {}
 
+// Process-wide session state. chimera composes prompt, processor and LLM as
+// separate layers, and each owns a HarnessMM instance; epoch, receipts and
+// baselines must agree across all of them or a plan admitted in one instance
+// becomes invisible to the interceptor in another. Session ids keep entries
+// disjoint, and the state is rebuilt from the ledger on restart.
+const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
+const dispatchByCall = new Map<string, Dispatch>()
+const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
+const compaction = new Map<string, { seq: number; remote: number }>()
+const baselines = new Map<string, string>()
+const prefixBaselines = new Map<string, PrefixManifest>()
+
 export const Event = {
   // The stream itself never blocks on drift; this event is the observable
   // record that the frozen prefix contract was violated.
@@ -94,13 +106,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* Config.Service
     const bus = yield* Bus.Service
-    const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
-    const dispatchByCall = new Map<string, Dispatch>()
-    const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
-    const compaction = new Map<string, { seq: number; remote: number }>()
-    const baselines = new Map<string, string>()
-    const prefixBaselines = new Map<string, PrefixManifest>()
-
     const settings = Effect.map(config.get(), (cfg) => ConfigHarnessMM.resolve(cfg.experimental?.harnessmm))
 
     // Anchor drift is a session-wide invalidation trigger. The subscription is
