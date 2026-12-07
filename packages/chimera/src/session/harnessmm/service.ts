@@ -110,24 +110,30 @@ export const layer = Layer.effect(
     let unsubscribe: (() => void) | undefined
     const subscribeAnchorDrift = Effect.sync(() => {
       if (unsubscribe) return
-      unsubscribe = Bus.subscribe(WorkBrief.Event.Updated, (event) => {
-        if (anchorsByGraph.size === 0) return
-        Effect.runSync(
-          Effect.sync(() => {
-            const sessionID = event.properties.sessionID
-            const next = HarnessMMAnchor.fromBrief(event.properties.brief, Date.now()).anchorHash
-            const rows = Ledger.nodeSnapshot(sessionID)
-            if (!rows.some((row) => row.bank.anchor_hash !== "" && row.bank.anchor_hash !== next)) return
-            Ledger.invalidateAll({ sessionID, reason: "anchor-drift", now: Date.now() })
-            for (const row of rows) {
-              receipts.get(row.bank.graph_hash)?.clear()
-              dispatchByCall.forEach((dispatch, callID) => {
-                if (dispatch.graphHash === row.bank.graph_hash) dispatchByCall.delete(callID)
-              })
-            }
-          }).pipe(Effect.ignoreCause({ log: true })),
-        )
-      })
+      try {
+        unsubscribe = Bus.subscribe(WorkBrief.Event.Updated, (event) => {
+          if (anchorsByGraph.size === 0) return
+          Effect.runSync(
+            Effect.sync(() => {
+              const sessionID = event.properties.sessionID
+              const next = HarnessMMAnchor.fromBrief(event.properties.brief, Date.now()).anchorHash
+              const rows = Ledger.nodeSnapshot(sessionID)
+              if (!rows.some((row) => row.bank.anchor_hash !== "" && row.bank.anchor_hash !== next)) return
+              Ledger.invalidateAll({ sessionID, reason: "anchor-drift", now: Date.now() })
+              for (const row of rows) {
+                receipts.get(row.bank.graph_hash)?.clear()
+                dispatchByCall.forEach((dispatch, callID) => {
+                  if (dispatch.graphHash === row.bank.graph_hash) dispatchByCall.delete(callID)
+                })
+              }
+            }).pipe(Effect.ignoreCause({ log: true })),
+          )
+        })
+      } catch {
+        // A missing instance context degrades to bank-only mode: the graph still
+        // works, but anchor updates cannot invalidate it in this process.
+        unsubscribe = undefined
+      }
     })
     yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe?.()))
 
