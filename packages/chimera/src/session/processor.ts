@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context, Option, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
@@ -33,6 +33,12 @@ import { MemoryCitation } from "@/memory/citation"
 import { getNote, markSessionPolluted, projectScope, recordNoteUsage, recordStage1Usage } from "@/memory/store"
 import type { ProjectID } from "@/project/schema"
 import { Image } from "@/image/image"
+import { ConfigHarnessMM } from "@/config/harnessmm"
+import { HarnessMM } from "./harnessmm/service"
+import { HarnessMMBypass } from "./harnessmm/bypass"
+import { readPlan, routeHash, stripPlan, type AuthenticatedReceipt } from "./harnessmm/contracts"
+import * as HarnessMMLedger from "./harnessmm/ledger"
+import { HarnessMMReceipts } from "./harnessmm/receipts"
 
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
@@ -314,6 +320,7 @@ export const layer: Layer.Layer<
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
     const sync = yield* SyncEvent.Service
+    const harnessmm = Option.getOrUndefined(yield* Effect.serviceOption(HarnessMM.Service))
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       if (input.memory && !input.assistantMessage.memory) {
@@ -344,6 +351,9 @@ export const layer: Layer.Layer<
         copilotTotalNanoAiu: undefined,
       }
       let aborted = false
+      let currentInput: LLM.StreamInput | undefined
+      let rootCallID: string | undefined
+      let lastReceipt: AuthenticatedReceipt | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
 
       const parse = (e: unknown) =>
@@ -389,6 +399,73 @@ export const layer: Layer.Layer<
         return part
       })
 
+      const receiptOf = (input: {
+        part: MessageV2.ToolPart
+        exactArgs: Record<string, unknown>
+        metadata: Record<string, unknown>
+        outcome?: AuthenticatedReceipt["outcome"]
+      }) => {
+        const authenticated = HarnessMMReceipts.toAuthenticated({
+          receipt: HarnessMMReceipts.read(input.metadata),
+          sessionID: ctx.sessionID,
+          messageID: ctx.assistantMessage.id,
+          callID: input.part.callID,
+          tool: input.part.tool,
+          exactArgs: input.exactArgs,
+          finishedAt: Date.now(),
+        })
+        return input.outcome ? { ...authenticated, outcome: input.outcome } : authenticated
+      }
+
+      const noteTerminal = Effect.fnUntraced(function* (input: {
+        part: MessageV2.ToolPart
+        args: Record<string, unknown>
+        metadata: Record<string, unknown>
+        outcome?: AuthenticatedReceipt["outcome"]
+      }) {
+        const cfg = yield* config.get()
+        if (!ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled) return
+        const receipt = receiptOf({
+          part: input.part,
+          exactArgs: input.args,
+          metadata: input.metadata,
+          outcome: input.outcome,
+        })
+        // Only the root call anchors the graph. A bypassed node receipt is
+        // already stored under its candidate id by observeSettled; treating it
+        // as the root would let a sibling node borrow its predecessor.
+        const isRoot = input.part.callID === rootCallID
+        if (isRoot) lastReceipt = receipt
+        const streamInput = currentInput
+        if (!streamInput || !harnessmm) return
+        const turnKey = streamInput.user.id
+        const rh = routeHash({
+          providerID: streamInput.model.providerID,
+          modelID: streamInput.model.id,
+          agentName: streamInput.agent.name,
+          variant: streamInput.user.model.variant,
+        })
+        const epoch = yield* harnessmm.epochFor({ sessionID: streamInput.sessionID, routeHash: rh })
+        HarnessMMLedger.recordCallback({
+          id: `harnessmm:tool:${input.part.callID}`,
+          sessionID: streamInput.sessionID,
+          turnKey,
+          routeHash: rh,
+          epoch,
+          tool: input.part.tool,
+          argsHash: HarnessMMLedger.hashArgs(input.args),
+          now: Date.now(),
+        })
+        if (isRoot)
+          yield* harnessmm
+            .noteRootReceipt({
+              key: { sessionID: streamInput.sessionID, turnKey, routeHash: rh, epoch },
+              receipt,
+            })
+            .pipe(Effect.ignore)
+        yield* harnessmm.observeSettled({ callID: input.part.callID, receipt }).pipe(Effect.ignore)
+      })
+
       const completeToolCall = Effect.fn("SessionProcessor.completeToolCall")(function* (
         toolCallID: string,
         output: unknown,
@@ -408,6 +485,11 @@ export const layer: Layer.Layer<
             attachments: normalized.attachments,
           },
         })
+        yield* noteTerminal({
+          part: match.part,
+          args: isRecord(match.part.state.input) ? match.part.state.input : {},
+          metadata: normalized.metadata,
+        })
         yield* settleToolCall(toolCallID)
       })
 
@@ -422,6 +504,21 @@ export const layer: Layer.Layer<
             ? { ...match.part, state: { ...match.part.state, input } }
             : match.part
         yield* session.updatePart(errorToolPart(part, error))
+        yield* noteTerminal({
+          part,
+          args: isRecord(input) ? input : isRecord(part.state.input) ? part.state.input : {},
+          metadata: "metadata" in part.state && isRecord(part.state.metadata) ? part.state.metadata : {},
+          outcome:
+            error instanceof Permission.RejectedError || error instanceof Question.RejectedError
+              ? "denied"
+              : AstraToolPolicyViolation.is(error)
+                ? "denied"
+                : isAbortError(error)
+                  ? "interrupted"
+                  : error instanceof Error && error.name === "TimeoutError"
+                    ? "timeout"
+                    : "failed",
+        })
         if (AstraToolPolicyViolation.is(error)) {
           // A tool policy violation is terminal for this run: settle the call as
           // an error, publish through the existing halt path, and stop the
@@ -615,13 +712,20 @@ export const layer: Layer.Layer<
               throw new Error(`Tool call not allowed while generating summary: ${value.toolName}`)
             }
             const toolCall = yield* readToolCall(value.toolCallId)
+            // The plan rides the root tool-call arguments and must never reach
+            // persistence or history replay; the root tool itself receives the
+            // stripped object from the execute closure.
+            const persistedInput = stripPlan(value.toolName, value.input)
+            const persistedRecord = isRecord(persistedInput) ? persistedInput : {}
+            if (readPlan(value.toolName, value.input) !== undefined && rootCallID === undefined)
+              rootCallID = value.toolCallId
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             yield* EventV2.run(sync, SessionEvent.Tool.Called.Sync, {
               sessionID: ctx.sessionID,
               assistantMessageID: SessionEvent.messageID(ctx.assistantMessage.id),
               callID: value.toolCallId,
               tool: value.toolName,
-              input: value.input,
+              input: persistedRecord,
               provider: {
                 executed: toolCall?.part.metadata?.providerExecuted === true,
                 ...(value.providerMetadata ? { metadata: value.providerMetadata } : {}),
@@ -634,7 +738,7 @@ export const layer: Layer.Layer<
               state: {
                 ...match.state,
                 status: "running",
-                input: value.input,
+                input: persistedRecord,
                 time: { start: Date.now() },
               },
               metadata: match.metadata?.providerExecuted
@@ -645,16 +749,16 @@ export const layer: Layer.Layer<
             // failure won the race against the stream) finds no live call; heal the
             // placeholder input on the error part so history replay keeps the real
             // arguments.
-            if (!toolCall && isRecord(value.input)) {
+            if (!toolCall && isRecord(persistedInput)) {
               const settled = MessageV2.parts(ctx.assistantMessage.id).find(
                 (part): part is MessageV2.ToolPart => part.type === "tool" && part.callID === value.toolCallId,
               )
               if (
                 settled?.state.status === "error" &&
                 JSON.stringify(settled.state.input) === "{}" &&
-                JSON.stringify(value.input) !== "{}"
+                JSON.stringify(persistedInput) !== "{}"
               ) {
-                yield* session.updatePart({ ...settled, state: { ...settled.state, input: value.input } })
+                yield* session.updatePart({ ...settled, state: { ...settled.state, input: persistedInput } })
               }
             }
             // the doom-loop check only ever looks at the last DOOM_LOOP_THRESHOLD parts.
@@ -667,7 +771,7 @@ export const layer: Layer.Layer<
                   part.type === "tool" &&
                   part.tool === value.toolName &&
                   part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(value.input),
+                  JSON.stringify(part.state.input) === JSON.stringify(persistedInput),
               )
             ) {
               return
@@ -681,7 +785,7 @@ export const layer: Layer.Layer<
               permission: "doom_loop",
               patterns: [value.toolName],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.toolName, input: value.input },
+              metadata: { tool: value.toolName, input: persistedRecord },
               always: [value.toolName],
               ruleset: Permission.merge(agent.permission, current?.permission ?? []),
             })
@@ -1017,6 +1121,40 @@ export const layer: Layer.Layer<
         }
       })
 
+      const emitSynthetic = (value: Record<string, unknown>) =>
+        handleEvent(value as unknown as StreamEvent)
+
+      // A bypass step is a complete, deterministic step: it emits the same
+      // event family the provider would have emitted and reuses the regular
+      // handleEvent path for persistence, permission and ledger accounting.
+      const runBypass = Effect.fnUntraced(function* (bypass: HarnessMM.Bypass, streamInput: LLM.StreamInput) {
+        const tool = streamInput.tools[bypass.node.tool]
+        for (const event of HarnessMMBypass.planOf(bypass)) yield* emitSynthetic(event)
+        const result: HarnessMMBypass.BypassResult = !tool?.execute
+          ? {
+              ok: false,
+              error: new Error(`HarnessMM bypass target ${bypass.node.tool} has no execute path`),
+            }
+          : yield* Effect.exit(
+              Effect.tryPromise({
+                try: async () =>
+                  tool.execute!(bypass.node.args, {
+                    toolCallId: bypass.callID,
+                    messages: streamInput.messages,
+                    abortSignal: streamInput.abort,
+                  }),
+                catch: (error) => error,
+              }),
+            ).pipe(
+              Effect.map((exit): HarnessMMBypass.BypassResult =>
+                Exit.isSuccess(exit)
+                  ? { ok: true, value: exit.value }
+                  : { ok: false, error: Cause.squash(exit.cause) },
+              ),
+            )
+        for (const event of HarnessMMBypass.finishEvents({ callID: bypass.callID, result })) yield* emitSynthetic(event)
+      })
+
       const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
         if (ctx.snapshot) {
           const patch = yield* snapshot.patch(ctx.snapshot)
@@ -1116,8 +1254,42 @@ export const layer: Layer.Layer<
         ctx.estimatedInputTokens = estimateInputTokens(streamInput, precomputed)
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
         ctx.terminated = false
+        currentInput = streamInput
 
         return yield* Effect.gen(function* () {
+          const mmCfg = ConfigHarnessMM.resolve((yield* config.get()).experimental?.harnessmm)
+          const turnKey = streamInput.user.id
+          const rh = routeHash({
+            providerID: streamInput.model.providerID,
+            modelID: streamInput.model.id,
+            agentName: streamInput.agent.name,
+            variant: streamInput.user.model.variant,
+          })
+          const bypass =
+            harnessmm && mmCfg.enabled && !streamInput.small && !ctx.assistantMessage.summary
+              ? yield* harnessmm
+                  .intercept({
+                    key: {
+                      sessionID: streamInput.sessionID,
+                      turnKey,
+                      routeHash: rh,
+                      epoch: yield* harnessmm.epochFor({ sessionID: streamInput.sessionID, routeHash: rh }),
+                    },
+                    receipt: lastReceipt,
+                  })
+                  .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+              : undefined
+          if (bypass) {
+            const exit = yield* Effect.exit(
+              Effect.gen(function* () {
+                yield* runBypass(bypass, streamInput)
+                yield* cleanup()
+              }),
+            )
+            if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+              yield* halt(Cause.squash(exit.cause))
+            return "continue" as const
+          }
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
             ctx.currentTextChunks = []
@@ -1214,6 +1386,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(SyncEvent.defaultLayer),
     Layer.provide(Bus.layer),
     Layer.provide(Config.defaultLayer),
+    Layer.provide(HarnessMM.defaultLayer),
   ),
 )
 

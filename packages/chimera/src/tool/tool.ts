@@ -4,6 +4,7 @@ import type { Permission } from "../permission"
 import type { SessionID, MessageID } from "../contracts/session-ids"
 import * as Truncate from "./truncate"
 import { Agent } from "@/agent/agent"
+import { HarnessMMReceipts } from "@/session/harnessmm/receipts"
 
 interface Metadata {
   [key: string]: any
@@ -107,19 +108,27 @@ function wrap<Parameters extends Schema.Decoder<unknown>, Result extends Metadat
             ),
           )
           const result = yield* execute(decoded as Schema.Schema.Type<Parameters>, ctx)
+          // Host-authenticated receipt: injected after the tool returns and
+          // before truncation, so exit codes and hashes survive output limits.
+          // The gate is the session-level flag; disabled sessions stay
+          // byte-identical.
+          const received =
+            ctx.extra?.harnessmm === true
+              ? { ...result, metadata: HarnessMMReceipts.augmentBuiltin(id, result.metadata) as Result }
+              : result
           // A tool may cap its own output (read text windows, shell tails) and mark
           // `outputTruncated` to say so. Only that explicit signal skips the unified
           // limit: `truncated` alone describes the tool's result set (e.g. grep match
           // counts) and must still be subject to output limiting.
-          if (result.metadata.outputTruncated === true) return result
+          if (received.metadata.outputTruncated === true) return received
           const agent = yield* agents.get(ctx.agent)
-          const output = yield* truncate.output(result.output, {}, agent)
+          const output = yield* truncate.output(received.output, {}, agent)
           return {
-            ...result,
+            ...received,
             output: output.content,
             metadata: {
-              ...result.metadata,
-              truncated: result.metadata.truncated ?? output.truncated,
+              ...received.metadata,
+              truncated: received.metadata.truncated ?? output.truncated,
               ...(output.truncated && {
                 outputTruncated: true,
                 outputPath: output.outputPath,

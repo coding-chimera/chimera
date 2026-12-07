@@ -10,6 +10,7 @@ import { SessionID } from "@/contracts/session-ids"
 import { SessionPartReconcile } from "./part-reconcile"
 import { SessionTurnLease } from "./turn-lease"
 import { SessionStatus } from "./status"
+import { HarnessMM } from "./harnessmm/service"
 
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
@@ -70,6 +71,7 @@ export const layer = Layer.effect(
     // service-wiring: optional root provideMerge wiring + designed degradation (see above)
     const store = yield* Effect.serviceOption(InstanceStore.Service)
     const background = yield* Effect.serviceOption(BackgroundJob.Service)
+    const harnessmm = yield* Effect.serviceOption(HarnessMM.Service)
     const state = yield* InstanceState.make(
       Effect.fn("SessionRunState.state")(function* () {
         const scope = yield* Scope.Scope
@@ -224,6 +226,10 @@ export const layer = Layer.effect(
     })
 
     const cancel = Effect.fn("SessionRunState.cancel")(function* (sessionID: SessionID) {
+      // A user cancellation invalidates every pending HarnessMM node before the
+      // runner interrupt propagates; executed receipts stay intact.
+      if (Option.isSome(harnessmm))
+        yield* harnessmm.value.cancel({ sessionID }).pipe(Effect.ignoreCause({ log: true }))
       // Cascade first: cancel the background jobs this session dispatched
       // (and, transitively, everything they dispatched) before interrupting
       // the session's own runner. Mirrors the upstream cancel entry that runs
@@ -263,6 +269,7 @@ export const layer = Layer.effect(
 export const defaultLayer = layer.pipe(
   Layer.provide(BackgroundJob.defaultLayer),
   Layer.provide(SessionStatus.defaultLayer),
+  Layer.provide(HarnessMM.defaultLayer),
 )
 
 // BFS transitive closure over the background job graph (upstream

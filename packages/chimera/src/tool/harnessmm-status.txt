@@ -1,0 +1,1 @@
+Inspect HarnessMM bank and certificate state for a session. Use it when you need to know whether a compiled plan is still pending, which nodes were dispatched, or whether a substituted callback produced a certificate. Read-only; it never changes a bank.

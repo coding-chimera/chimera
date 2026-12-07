@@ -675,6 +675,11 @@ export const ShellTool = Tool.define(
           exit: code,
           description: input.description,
           truncated: cut,
+          // A detached or aborted shell has no trustworthy exit code; the
+          // receipt folds it into interrupted/aborted instead of guessing.
+          ...(ctx.extra?.harnessmm === true
+            ? { interrupted: aborted, signal: aborted ? "SIGABRT" : null }
+            : {}),
           // The tail above is already bounded to the configured output limits and
           // the full text is saved to `outputPath`; skipping the unified limit keeps
           // the `Full output saved to` header from being truncated a second time.
