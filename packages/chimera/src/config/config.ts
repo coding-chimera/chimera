@@ -31,6 +31,7 @@ import { ConfigCommand } from "./command"
 import { ConfigDelegation } from "./delegation"
 import { ConfigDiagnostics } from "./diagnostics"
 import { ConfigFormatter } from "./formatter"
+import { ConfigHarnessMM } from "./harnessmm"
 import { ConfigLayout } from "./layout"
 import { ConfigLSP } from "./lsp"
 import { ConfigManaged } from "./managed"
@@ -358,6 +359,10 @@ export const Info = Schema.Struct({
       }),
       continue_loop_on_deny: Schema.optional(Schema.Boolean).annotate({
         description: "Continue the agent loop when a tool call is denied",
+      }),
+      harnessmm: Schema.optional(ConfigHarnessMM.Info).annotate({
+        description:
+          "HarnessMM deterministic-reuse kernel: contract segment, chisel_plan carrier field, full-factor ledger, certified callback substitution, and Work Brief anchoring. Disabled by default; when false every path is byte-identical to the pre-feature behavior.",
       }),
       mcp_timeout: Schema.optional(PositiveInt).annotate({
         description: "Timeout in milliseconds for model context protocol (MCP) requests",
