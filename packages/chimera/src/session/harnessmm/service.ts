@@ -1,0 +1,340 @@
+export * as HarnessMM from "./service"
+
+import { randomUUID } from "crypto"
+import { Context, Effect, Layer } from "effect"
+import { Bus } from "@/bus"
+import { Config } from "@/config/config"
+import { ConfigHarnessMM } from "@/config/harnessmm"
+import { WorkBrief } from "../work-brief"
+import { HarnessMMAnchor } from "./anchor"
+import { HarnessMMBank, modelCallbackID } from "./bank"
+import {
+  epochId,
+  hashJson,
+  type AuthenticatedReceipt,
+  type BankKey,
+  type CompiledBank,
+  type CompiledNode,
+  type EligibleSet,
+  type InvalidateReason,
+  type WorkBriefAnchor,
+} from "./contracts"
+import * as Ledger from "./ledger"
+import { compare, type PrefixManifest } from "./prefix"
+import { HarnessMMReceipts } from "./receipts"
+import { select } from "./select"
+
+export type Bypass = {
+  readonly graphHash: string
+  readonly epoch: string
+  readonly node: CompiledNode
+  readonly callID: string
+  readonly callbackID: string
+  readonly predecessorHash: string
+  readonly slowCallsBefore: number
+}
+
+type Dispatch = Bypass & {
+  readonly sessionID: string
+  readonly turnKey: string
+  readonly routeHash: string
+  readonly decisionID: string
+}
+
+export interface Interface {
+  readonly admit: (input: {
+    readonly bank: CompiledBank
+    readonly key: { readonly sessionID: string; readonly turnKey: string; readonly routeHash: string }
+  }) => Effect.Effect<void>
+  readonly eligible: (input: { readonly key: BankKey; readonly receipt?: AuthenticatedReceipt }) => Effect.Effect<EligibleSet>
+  readonly markDispatched: (input: { readonly graphHash: string; readonly nodeID: string; readonly callID: string }) => Effect.Effect<boolean>
+  readonly markCompleted: (input: { readonly graphHash: string; readonly nodeID: string; readonly receiptHash: string }) => Effect.Effect<void>
+  readonly invalidate: (input: { readonly sessionID: string; readonly epoch: string; readonly reason: InvalidateReason }) => Effect.Effect<void>
+  readonly snapshot: (key: BankKey) => Effect.Effect<CompiledBank | undefined>
+  readonly epochFor: (input: { readonly sessionID: string; readonly routeHash: string }) => Effect.Effect<string>
+  readonly setBaseline: (input: { readonly sessionID: string; readonly hash: string }) => Effect.Effect<void>
+  readonly assertPrefix: (input: {
+    readonly sessionID: string
+    readonly messageID: string
+    readonly manifest: PrefixManifest
+  }) => Effect.Effect<{ readonly ok: boolean; readonly changed: ReadonlyArray<string> }>
+  readonly noteRootReceipt: (input: {
+    readonly key: BankKey
+    readonly receipt: AuthenticatedReceipt
+  }) => Effect.Effect<void>
+  readonly intercept: (input: {
+    readonly key: BankKey
+    readonly receipt?: AuthenticatedReceipt
+  }) => Effect.Effect<Bypass | undefined>
+  readonly observeSettled: (input: {
+    readonly callID: string
+    readonly receipt: AuthenticatedReceipt
+  }) => Effect.Effect<void>
+  readonly noteCompaction: (input: { readonly sessionID: string; readonly remote: boolean }) => Effect.Effect<void>
+  readonly cancel: (input: { readonly sessionID: string }) => Effect.Effect<void>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/HarnessMM") {}
+
+export const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const config = yield* Config.Service
+    const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
+    const dispatchByCall = new Map<string, Dispatch>()
+    const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
+    const compaction = new Map<string, { seq: number; remote: number }>()
+    const baselines = new Map<string, string>()
+    const prefixBaselines = new Map<string, PrefixManifest>()
+
+    const settings = Effect.map(config.get(), (cfg) => ConfigHarnessMM.resolve(cfg.experimental?.harnessmm))
+
+    // Anchor drift is a session-wide invalidation trigger. The subscription is
+    // event-driven, so there is no TOCTOU window and no re-read of the brief.
+    // It is installed on first admission: Bus subscriptions resolve the current
+    // instance, which does not exist while a bare service layer is built.
+    let unsubscribe: (() => void) | undefined
+    const subscribeAnchorDrift = Effect.sync(() => {
+      if (unsubscribe) return
+      unsubscribe = Bus.subscribe(WorkBrief.Event.Updated, (event) => {
+        if (anchorsByGraph.size === 0) return
+        Effect.runSync(
+          Effect.sync(() => {
+            const sessionID = event.properties.sessionID
+            const next = HarnessMMAnchor.fromBrief(event.properties.brief, Date.now()).anchorHash
+            const rows = Ledger.nodeSnapshot(sessionID)
+            if (!rows.some((row) => row.bank.anchor_hash !== "" && row.bank.anchor_hash !== next)) return
+            Ledger.invalidateAll({ sessionID, reason: "anchor-drift", now: Date.now() })
+            for (const row of rows) {
+              receipts.get(row.bank.graph_hash)?.clear()
+              dispatchByCall.forEach((dispatch, callID) => {
+                if (dispatch.graphHash === row.bank.graph_hash) dispatchByCall.delete(callID)
+              })
+            }
+          }).pipe(Effect.ignoreCause({ log: true })),
+        )
+      })
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe?.()))
+
+    const admit: Interface["admit"] = Effect.fn("HarnessMM.admit")(function* (input) {
+      yield* subscribeAnchorDrift
+      yield* HarnessMMBank.admit(input.bank, input.key)
+      receipts.set(input.bank.graphHash, new Map())
+      anchorsByGraph.set(input.bank.graphHash, input.bank.anchor)
+    })
+
+    const eligible: Interface["eligible"] = Effect.fn("HarnessMM.eligible")(function* (input) {
+      const graphHash = Ledger.loadBank(input.key)?.bank.graphHash
+      if (!graphHash) return { nodes: [], receiptsHash: hashJson([]) }
+      const map = receipts.get(graphHash) ?? new Map<string, AuthenticatedReceipt>()
+      if (input.receipt) map.set("root", input.receipt)
+      receipts.set(graphHash, map)
+      return yield* HarnessMMBank.eligible({ key: input.key, receipts: map })
+    })
+
+    const markDispatched: Interface["markDispatched"] = (input) => HarnessMMBank.markDispatched(input)
+    const markCompleted: Interface["markCompleted"] = (input) => HarnessMMBank.markCompleted(input)
+    const invalidate: Interface["invalidate"] = Effect.fn("HarnessMM.invalidate")(function* (input) {
+      yield* HarnessMMBank.invalidate(input)
+    })
+    const snapshot: Interface["snapshot"] = (key) => HarnessMMBank.snapshot(key)
+
+    const epochFor: Interface["epochFor"] = Effect.fn("HarnessMM.epochFor")(function* (input) {
+      const state = compaction.get(input.sessionID) ?? { seq: 0, remote: 0 }
+      return epochId({
+        compactionSeq: state.seq,
+        remoteReplay: state.remote,
+        baselineHash: baselines.get(input.sessionID) ?? "",
+        routeHash: input.routeHash,
+      })
+    })
+
+    const setBaseline: Interface["setBaseline"] = Effect.fn("HarnessMM.setBaseline")(function* (input) {
+      baselines.set(input.sessionID, input.hash)
+    })
+
+    const assertPrefix: Interface["assertPrefix"] = Effect.fn("HarnessMM.assertPrefix")(function* (input) {
+      const now = Date.now()
+      const baseline = prefixBaselines.get(input.sessionID)
+      const record = () =>
+        Ledger.recordPrefix({
+          id: `harnessmm:prefix:${input.sessionID}:${randomUUID()}`,
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          prefixHash: input.manifest.prefixHash,
+          segments: input.manifest.segments,
+          now,
+        })
+      if (!baseline) {
+        prefixBaselines.set(input.sessionID, input.manifest)
+        baselines.set(input.sessionID, input.manifest.prefixHash)
+        record()
+        return { ok: true, changed: [] }
+      }
+      const result = compare(baseline, input.manifest)
+      if (!result.ok) {
+        record()
+        Ledger.invalidateAll({ sessionID: input.sessionID, reason: "prefix-drift", now })
+        prefixBaselines.set(input.sessionID, input.manifest)
+        baselines.set(input.sessionID, input.manifest.prefixHash)
+        return { ok: false, changed: result.changed }
+      }
+      return { ok: true, changed: [] as ReadonlyArray<string> }
+    })
+
+    const noteRootReceipt: Interface["noteRootReceipt"] = Effect.fn("HarnessMM.noteRootReceipt")(function* (input) {
+      const graphHash = Ledger.loadBank(input.key)?.bank.graphHash
+      if (!graphHash) return
+      const map = receipts.get(graphHash) ?? new Map<string, AuthenticatedReceipt>()
+      map.set("root", input.receipt)
+      receipts.set(graphHash, map)
+    })
+
+    const intercept: Interface["intercept"] = Effect.fn("HarnessMM.intercept")(function* (input) {
+      const cfg = yield* settings
+      if (!cfg.enabled || !cfg.bypass) return undefined
+      const loaded = Ledger.loadBank(input.key)
+      if (!loaded) return undefined
+      if (cfg.oncePerGraph && [...loaded.states.values()].some((state) => state === "completed")) {
+        // The ablation allows one bypass per graph, then discards the rest of
+        // that graph; other graphs in the same session are untouched.
+        for (const [nodeID, state] of loaded.states) {
+          if (state !== "unresolved" && state !== "eligible") continue
+          yield* HarnessMMBank.markInvalidated({ graphHash: loaded.bank.graphHash, nodeID })
+        }
+        return undefined
+      }
+      const map = receipts.get(loaded.bank.graphHash) ?? new Map<string, AuthenticatedReceipt>()
+      if (input.receipt) map.set("root", input.receipt)
+      receipts.set(loaded.bank.graphHash, map)
+      const eligibleSet = yield* HarnessMMBank.eligible({ key: input.key, receipts: map })
+      const selected = select(eligibleSet.nodes, cfg.tier)
+      if (selected.kind === "abstain") return undefined
+      const now = Date.now()
+      const callID = `harnessmm:call:${loaded.bank.graphHash}:${selected.node.candidateID}:${now}`
+      const won = yield* HarnessMMBank.markDispatched({
+        graphHash: loaded.bank.graphHash,
+        nodeID: selected.node.candidateID,
+        callID,
+      })
+      if (!won) return undefined
+      const predecessor = input.receipt
+      const bypass: Bypass = {
+        graphHash: loaded.bank.graphHash,
+        epoch: loaded.bank.epoch,
+        node: selected.node,
+        callID,
+        callbackID: modelCallbackID(loaded.bank.graphHash, selected.node.candidateID),
+        predecessorHash: predecessor ? HarnessMMReceipts.hash(predecessor) : "",
+        slowCallsBefore: Ledger.requestCount(input.key.sessionID),
+      }
+      dispatchByCall.set(callID, {
+        ...bypass,
+        sessionID: input.key.sessionID,
+        turnKey: input.key.turnKey,
+        routeHash: input.key.routeHash,
+        decisionID: `${loaded.bank.graphHash}:${selected.node.candidateID}`,
+      })
+      return bypass
+    })
+
+    const observeSettled: Interface["observeSettled"] = Effect.fn("HarnessMM.observeSettled")(function* (input) {
+      const dispatch = dispatchByCall.get(input.callID)
+      if (!dispatch) return
+      dispatchByCall.delete(input.callID)
+      if (input.receipt.outcome !== "completed") {
+        yield* HarnessMMBank.markInvalidated({ graphHash: dispatch.graphHash, nodeID: dispatch.node.candidateID })
+        // A failed callback only discredits its node; a denied, aborted,
+        // interrupted or timed-out step casts doubt on the whole epoch.
+        if (input.receipt.outcome !== "failed")
+          Ledger.invalidateAll({ sessionID: dispatch.sessionID, reason: "interrupt", now: Date.now() })
+        receipts.get(dispatch.graphHash)?.clear()
+        return
+      }
+      const absent = Ledger.callbackAbsent(dispatch.callbackID)
+      const slowCallsAfter = Ledger.requestCount(dispatch.sessionID)
+      if (!absent || slowCallsAfter !== dispatch.slowCallsBefore) {
+        yield* HarnessMMBank.markInvalidated({ graphHash: dispatch.graphHash, nodeID: dispatch.node.candidateID })
+        return
+      }
+      const receiptHash = Ledger.hashArgs({
+        callID: input.receipt.callID,
+        outcome: input.receipt.outcome,
+        exitCode: input.receipt.exitCode,
+        contentHash: input.receipt.contentHash ?? null,
+      })
+      const certificateID = `harnessmm:cert:${dispatch.graphHash}:${dispatch.node.candidateID}:${Date.now()}`
+      Ledger.recordCertificate({
+        id: certificateID,
+        graphHash: dispatch.graphHash,
+        decisionID: dispatch.decisionID,
+        predecessorReceipt: dispatch.predecessorHash,
+        exactArgs: dispatch.node.args,
+        toolReceiptHash: receiptHash,
+        bypassedCallbackID: dispatch.callbackID,
+        guard: dispatch.node.guard,
+        slowCallsBefore: dispatch.slowCallsBefore,
+        slowCallsAfter,
+        verifiedAbsent: absent,
+        epoch: dispatch.epoch,
+        now: Date.now(),
+      })
+      const anchor = anchorsByGraph.get(dispatch.graphHash)
+      const commitment = Ledger.receiptCommitment(anchor, input.receipt)
+      Ledger.recordBriefEvidence({
+        id: `harnessmm:evidence:${certificateID}`,
+        sessionID: dispatch.sessionID,
+        graphHash: dispatch.graphHash,
+        certificateID,
+        commitmentIndex: commitment.index,
+        commitmentHash: commitment.hash,
+        tool: dispatch.node.tool,
+        exitCode: input.receipt.exitCode,
+        now: Date.now(),
+      })
+      yield* HarnessMMBank.markCompleted({
+        graphHash: dispatch.graphHash,
+        nodeID: dispatch.node.candidateID,
+        receiptHash,
+      })
+      receipts.get(dispatch.graphHash)?.set(dispatch.node.candidateID, input.receipt)
+    })
+
+    const noteCompaction: Interface["noteCompaction"] = Effect.fn("HarnessMM.noteCompaction")(function* (input) {
+      const cfg = yield* settings
+      if (!cfg.enabled) return
+      const current = compaction.get(input.sessionID) ?? { seq: 0, remote: 0 }
+      compaction.set(input.sessionID, {
+        seq: current.seq + 1,
+        remote: current.remote + (input.remote ? 1 : 0),
+      })
+      Ledger.invalidateAll({ sessionID: input.sessionID, reason: "compaction", now: Date.now() })
+    })
+
+    const cancel: Interface["cancel"] = Effect.fn("HarnessMM.cancel")(function* (input) {
+      const cfg = yield* settings
+      if (!cfg.enabled) return
+      Ledger.invalidateAll({ sessionID: input.sessionID, reason: "cancel", now: Date.now() })
+    })
+
+    return Service.of({
+      admit,
+      eligible,
+      markDispatched,
+      markCompleted,
+      invalidate,
+      snapshot,
+      epochFor,
+      setBaseline,
+      assertPrefix,
+      noteRootReceipt,
+      intercept,
+      observeSettled,
+      noteCompaction,
+      cancel,
+    })
+  }),
+)
+
+export const defaultLayer = layer.pipe(Layer.provide(Config.defaultLayer), Layer.provide(Bus.layer))
