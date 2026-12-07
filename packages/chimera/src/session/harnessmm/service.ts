@@ -1,8 +1,9 @@
 export * as HarnessMM from "./service"
 
 import { randomUUID } from "crypto"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { Bus } from "@/bus"
+import { BusEvent } from "@/bus/bus-event"
 import { Config } from "@/config/config"
 import { ConfigHarnessMM } from "@/config/harnessmm"
 import { WorkBrief } from "../work-brief"
@@ -76,10 +77,23 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/HarnessMM") {}
 
+export const Event = {
+  // The stream itself never blocks on drift; this event is the observable
+  // record that the frozen prefix contract was violated.
+  PrefixDrift: BusEvent.define(
+    "harnessmm.prefix.drift",
+    Schema.Struct({
+      sessionID: Schema.String,
+      changed: Schema.Array(Schema.String),
+    }),
+  ),
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
+    const bus = yield* Bus.Service
     const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
     const dispatchByCall = new Map<string, Dispatch>()
     const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
@@ -178,6 +192,7 @@ export const layer = Layer.effect(
         Ledger.invalidateAll({ sessionID: input.sessionID, reason: "prefix-drift", now })
         prefixBaselines.set(input.sessionID, input.manifest)
         baselines.set(input.sessionID, input.manifest.prefixHash)
+        yield* bus.publish(Event.PrefixDrift, { sessionID: input.sessionID, changed: [...result.changed] })
         return { ok: false, changed: result.changed }
       }
       return { ok: true, changed: [] as ReadonlyArray<string> }
