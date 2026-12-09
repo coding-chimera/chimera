@@ -19,7 +19,7 @@ Evidence snapshot: 2026-08-28, gathered by parallel scout agents against the liv
 - The MCP tools in `src/graph/mcp/tools.ts` are a separate registration surface from the agent-facing `chimera_*` tools — update both when graph behavior changes.
 - Conditional imports `#db`, `#pty`, `#hono`, `#httpapi-server` each carry bun and node variants; update both sides.
 - Never hand-edit generated files: `src/provider/models-snapshot.js` and `.d.ts` come from `script/generate.ts`; `dist/` is build output.
-- Build/release scripts live in `packages/chimera/script/` (`build.ts`, `package-variant.ts`, `pack-local.ts`, `npm-package.ts`, `publish.ts`, `version.ts`, `generate.ts`, `postinstall.mjs`); see "Install and release-matrix validation" for the supported build/install commands.
+- Build/release scripts live in `packages/chimera/script/` (`build.ts`, `build-webui.ts`, `package-variant.ts`, `pack-local.ts`, `npm-package.ts`, `publish.ts`, `version.ts`, `generate.ts`, `postinstall.mjs`); see "Install and release-matrix validation" for the supported build/install commands.
 - Verify from `packages/chimera`: `bun typecheck` (tsgo) and `bun test --timeout 30000`; `test/` mirrors `src/` (~320 test files).
 
 ### Workspace libraries (legacy `@opencode-ai/*` names, actively maintained in this fork)
@@ -31,7 +31,7 @@ Evidence snapshot: 2026-08-28, gathered by parallel scout agents against the liv
 
 ### Web frontends
 
-- `packages/newweb` (`opencodeui`, GPL-3.0-only): default WebUI asset source embedded into the `chimera` binary. It is a nested independent git repo with its own CI — treat it as a separate project and keep its `dist/` build working; has its own `packages/newweb/AGENTS.md` (test pitfalls: localStorage polyfill, store mocks, drift-guard baselines).
+- `packages/newweb` (`opencodeui`, GPL-3.0-only): default WebUI asset source packaged as the standalone `@coding-chimera/chimera-webui` npm package (loaded dynamically at runtime by `chimera web` rather than embedded into the CLI binary). It is a nested independent git repo with its own CI — treat it as a separate project and keep its `dist/` build working; has its own `packages/newweb/AGENTS.md` (test pitfalls: localStorage polyfill, store mocks, drift-guard baselines).
 - `packages/app` (`@opencode-ai/app`): legacy WebUI (SolidJS/Vite), still maintained; embedded only with `--embed-legacy-web-ui`; has its own `packages/app/AGENTS.md`.
 - `packages/ui` (`@opencode-ai/ui`): shared SolidJS component library for app/desktop/console/enterprise/storybook; source-only package (consumers build it, no dist).
 - `packages/desktop` (`@opencode-ai/desktop`, private): Electron wrapper around `packages/app`; its README tracks a stale `opencode-cli` Windows sidecar reference.
@@ -70,10 +70,10 @@ Evidence snapshot: 2026-08-28, gathered by parallel scout agents against the liv
 
 - Bun remains the package development toolchain for this checkout: use it for local install/build/test/typecheck/pack commands inside package directories, usually `packages/chimera`; do not run build, test, lint, or typecheck commands from the repository root.
 - For source validation in `packages/chimera`, use `bun typecheck` and focused `bun test --timeout 30000 <test-file>` as needed. Do not run `tsc` directly.
-- For local tarball/user-install validation, build from `packages/chimera` with `OPENCODE_CHANNEL=latest bun run build --single --skip-install`. WebUI assets embed by default, creating `dist/npm-tarballs/coding-chimera-chimera-with-webui-<version>.tgz` and the current-platform tarball such as `coding-chimera-chimera-darwin-arm64-with-webui-<version>.tgz`; pass `--no-webui` (or `--package-variant=no-webui`) to produce the MIT no-WebUI tarballs instead.
-- To keep both variants for release assets, run the no-WebUI build first with `OPENCODE_CHANNEL=latest bun run build --single --skip-install --no-webui`, then a second build with `OPENCODE_CHANNEL=latest bun run build --single --skip-install --preserve-npm-tarballs` (WebUI is the default). This preserves the no-WebUI tarballs and adds `*-with-webui-<version>.tgz` tarballs. Keep no-WebUI and with-WebUI artifacts visibly separate in release notes.
-- User-facing and release-matrix global install validation must use npm, not Bun. Published package validation should exercise `npm install -g @coding-chimera/chimera`; local tarball smoke tests should install one variant at a time with npm, e.g. `npm install -g ./dist/npm-tarballs/coding-chimera-chimera-darwin-arm64-no-webui-<version>.tgz ./dist/npm-tarballs/coding-chimera-chimera-no-webui-<version>.tgz`.
-- Verify npm installs with `command -v chimera`, `chimera --version`, and `npm ls -g --depth=0 @coding-chimera/chimera @coding-chimera/chimera-darwin-arm64`.
+- For local tarball/user-install validation, build from `packages/chimera` with `OPENCODE_CHANNEL=latest bun run build --single --skip-install`. Chimera uses a 3-package distribution: MIT-licensed `@coding-chimera/chimera` (`coding-chimera-chimera-<version>.tgz`), MIT-licensed `@coding-chimera/chimera-<platform>` (`coding-chimera-chimera-darwin-arm64-<version>.tgz`), and GPL-3.0-only `@coding-chimera/chimera-webui` (`coding-chimera-chimera-webui-<version>.tgz`, skippable with `--skip-webui`).
+- For WebUI-only changes, rebuild and pack just the standalone WebUI tarball in ~3s from `packages/chimera` with `bun run build:webui` (`coding-chimera-chimera-webui-<version>.tgz`) without rebuilding the CLI binary; running `chimera web` servers hot-reload the updated assets automatically when `index.html` changes on disk.
+- User-facing and release-matrix global install validation must use npm, not Bun. Published package validation should exercise `npm install -g @coding-chimera/chimera`; local tarball installs should pass the platform, WebUI, and main tarballs together to npm, e.g. `npm install -g ./dist/npm-tarballs/coding-chimera-chimera-darwin-arm64-<version>.tgz ./dist/npm-tarballs/coding-chimera-chimera-webui-<version>.tgz ./dist/npm-tarballs/coding-chimera-chimera-<version>.tgz` (or `npm install -g ./dist/npm-tarballs/coding-chimera-chimera-webui-<version>.tgz` for a WebUI-only upgrade).
+- Verify npm installs with `command -v chimera`, `chimera --version`, and `npm ls -g --depth=0 @coding-chimera/chimera @coding-chimera/chimera-darwin-arm64 @coding-chimera/chimera-webui` (follow `env.md` static-only rules on managed machines).
 
 ## Style Guide
 

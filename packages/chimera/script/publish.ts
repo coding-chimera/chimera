@@ -7,10 +7,13 @@ import { Script } from "@opencode-ai/script"
 import { fileURLToPath } from "url"
 import { createNpmPackageManifest } from "./npm-package"
 import {
+  createWebUiPackageManifest,
   parsePackageVariantMetadata,
   platformPackageNames,
   validatePlatformPackageSet,
-  writePackageLicenseFiles,
+  webuiPackageName,
+  writeRuntimeLicenseFiles,
+  writeWebUiLicenseFiles,
 } from "./package-variant"
 import { resolveExplicitVersion } from "./version"
 
@@ -54,7 +57,8 @@ const packageVariantMetadata = parsePackageVariantMetadata(
   pkg.name,
 )
 
-const discoveredPackages = [...findPlatformPackages("./dist", pkg.name)]
+const webuiName = webuiPackageName(pkg.name)
+const discoveredPackages = [...findPlatformPackages("./dist", pkg.name, webuiName)]
 const binaries = validatePlatformPackageSet({
   metadata: packageVariantMetadata,
   packages: discoveredPackages.map((item) => item.json),
@@ -66,8 +70,7 @@ const platformPackages = requiredPlatformPackages.map((name) => {
   if (!item) throw new Error(`Validated platform package is missing: ${name}`)
   return item
 })
-const packageVariant = packageVariantMetadata.variant
-console.log(`Publishing ${packageVariant} variant at ${version}`)
+console.log(`Publishing Chimera 3-package distribution at ${version}`)
 console.log("binaries", binaries)
 
 await $`rm -rf ./dist/${pkg.name}`
@@ -75,9 +78,8 @@ await $`mkdir -p ./dist/${pkg.name}`
 await $`cp -r ./bin ./dist/${pkg.name}/bin`
 await $`cp ./script/postinstall.mjs ./dist/${pkg.name}/postinstall.mjs`
 await $`cp ./README.md ./dist/${pkg.name}/README.md`
-await writePackageLicenseFiles({
+await writeRuntimeLicenseFiles({
   packageDir: path.join(dir, "dist", pkg.name),
-  variant: packageVariant,
   projectDir: dir,
 })
 
@@ -85,8 +87,8 @@ await Bun.file(`./dist/${pkg.name}/package.json`).write(
   JSON.stringify(
     createNpmPackageManifest({
       version,
-      variant: packageVariant,
       platformPackages: binaries,
+      includeWebUi: packageVariantMetadata.includeWebUiPackage,
     }),
     null,
     2,
@@ -97,6 +99,17 @@ await Bun.file(`./dist/${pkg.name}/package.json`).write(
 // of a dozen multi-hundred-MB platform packages can exhaust memory.
 for (const item of platformPackages) {
   await publish(item.dir, item.json.name, version)
+}
+if (packageVariantMetadata.includeWebUiPackage) {
+  const webuiDir = path.join(dir, "dist", webuiName)
+  if (!fs.existsSync(path.join(webuiDir, "dist", "index.html"))) {
+    throw new Error(`WebUI package directory is missing dist/index.html: ${webuiDir}`)
+  }
+  await writeWebUiLicenseFiles({ packageDir: webuiDir, projectDir: dir })
+  await Bun.file(path.join(webuiDir, "package.json")).write(
+    JSON.stringify(createWebUiPackageManifest({ name: webuiName, version }), null, 2),
+  )
+  await publish(webuiDir, webuiName, version)
 }
 await publish(`./dist/${pkg.name}`, pkg.name, version)
 
@@ -248,6 +261,7 @@ if (!npmOnly && !Script.preview && !dryRun) {
 function* findPlatformPackages(
   dist: string,
   pkgName: string,
+  excludedWebuiName: string,
   root = dist,
 ): Generator<{ dir: string; json: Record<string, unknown> & { name: string; version: unknown } }> {
   const packageRoot = path.resolve(root, pkgName)
@@ -257,6 +271,8 @@ function* findPlatformPackages(
     if (!entry.isDirectory()) continue
 
     const packageDir = path.join(dist, entry.name)
+    if (path.resolve(packageDir) === path.resolve(root, excludedWebuiName)) continue
+
     const platformDir = path.resolve(dist) === packageParent && entry.name.startsWith(packagePrefix)
     const packageJsonPath = path.join(packageDir, "package.json")
     if (platformDir && !fs.existsSync(packageJsonPath)) {
@@ -269,7 +285,7 @@ function* findPlatformPackages(
       }
       const manifest = json as Record<string, unknown>
       const name = manifest.name
-      if (typeof name === "string" && name.startsWith(`${pkgName}-`)) {
+      if (typeof name === "string" && name.startsWith(`${pkgName}-`) && name !== excludedWebuiName) {
         if (path.resolve(packageDir) !== path.resolve(root, name)) {
           throw new Error(`Platform package directory does not match manifest name: ${packageDir}`)
         }
@@ -282,6 +298,6 @@ function* findPlatformPackages(
       if (platformDir) throw new Error(`Platform package manifest has an invalid name: ${packageJsonPath}`)
     }
 
-    yield* findPlatformPackages(packageDir, pkgName, root)
+    yield* findPlatformPackages(packageDir, pkgName, excludedWebuiName, root)
   }
 }

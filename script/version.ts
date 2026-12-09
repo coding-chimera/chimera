@@ -6,10 +6,10 @@ import { $ } from "bun"
 const output = [`version=${Script.version}`]
 const sha = process.env.GITHUB_SHA ?? (await $`git rev-parse HEAD`.text()).trim()
 const distributionNotes = [
-  "## Distribution variants",
+  "## Distribution packages",
   "",
-  "- `no-WebUI`: default standalone archives and `*-no-webui-*.tgz` packages; MIT-licensed and does not embed NewWeb.",
-  "- `with-WebUI`: `*-with-webui` archives and tarballs; distributed as GPL-3.0-only with `LICENSE-MIT` and `NOTICE` preserving the Chimera runtime license and component boundary.",
+  "- `@coding-chimera/chimera` + `@coding-chimera/chimera-<platform>`: MIT-licensed CLI launcher and platform runtime binaries (NewWeb assets are no longer embedded into the CLI binary).",
+  "- `@coding-chimera/chimera-webui`: GPL-3.0-only standalone static WebUI asset package (`dist/`, `LICENSE`, `NOTICE`), declared as an `optionalDependency` of `@coding-chimera/chimera` and upgradable independently without rebuilding or reinstalling the CLI binary.",
 ].join("\n")
 const notesFile = `${process.env.RUNNER_TEMP ?? "/tmp"}/coding-chimera-release-notes.txt`
 

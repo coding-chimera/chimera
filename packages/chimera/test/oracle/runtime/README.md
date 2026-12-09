@@ -11,7 +11,7 @@
 | `shutdown-restart.vectors.json` | 关闭/重启：SIGTERM、drain、worker 重启、host 重启 sweep |
 | `ipc-trust.vectors.json` | socket 权限、nonce、peer credentials、握手超时、无 TCP |
 | `windows.vectors.json` | Windows host 不可编译、publish 矩阵无 Windows host、named pipe 目标 |
-| `install-variants.vectors.json` | `no-webui` MIT / `with-webui` GPL 两变体安装与 host 缺失降级 |
+| `install-variants.vectors.json` | 三包分发（MIT 运行时两包 + GPL `@coding-chimera/chimera-webui`）安装与 host 缺失降级 |
 | `boot-router.vectors.json` | TS 进程内 server、host `Unrouted`、host 无 HTTP、host front door 目标 |
 
 ## 2. 向量 schema

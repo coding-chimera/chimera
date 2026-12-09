@@ -8,19 +8,19 @@ import { fileURLToPath } from "url"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import { resolveVersion } from "./version"
 import { packNpmTarballs } from "./pack-local"
+import { stageWebUiPackage } from "./build-webui"
 import {
   assertNoEmbeddedBuildPaths,
   createPlatformPackageManifest,
   kernelPrebuildPlatformDir,
   npmPlatformTargets,
   type NpmPlatformTarget,
-  packageLicenseFiles,
-  parsePackageVariant,
   parsePackageVariantMetadata,
   platformPackageName,
   platformPackageNames,
+  runtimeLicenseFiles,
   transformCommonJsPathGlobals,
-  writePackageLicenseFiles,
+  writeRuntimeLicenseFiles,
 } from "./package-variant"
 
 const __filename = fileURLToPath(import.meta.url)
@@ -258,35 +258,12 @@ const relocatableCommonJsPlugin: Bun.BunPlugin = {
     })
   },
 }
-const packageVariantFlag = process.argv.find((arg) => arg.startsWith("--package-variant="))
-const explicitVariant = packageVariantFlag?.slice("--package-variant=".length)
-// WebUI assets embed by default; --no-webui or --package-variant=no-webui opts out.
-const noWebUiFlag = process.argv.includes("--no-webui") || explicitVariant === "no-webui"
-const withWebUiFlag =
-  !noWebUiFlag &&
-  (process.argv.includes("--with-webui") ||
-    process.argv.includes("--embed-web-ui") ||
-    explicitVariant === "with-webui" ||
-    explicitVariant === undefined)
-const embedLegacyWebUiFlag = withWebUiFlag || process.argv.includes("--embed-legacy-web-ui")
-const embedNewWebUiFlag = withWebUiFlag || process.argv.includes("--embed-newweb-ui")
-const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
-const skipEmbedNewWebUi = process.argv.includes("--skip-embed-newweb-ui")
-const embedLegacyWebUi = !skipEmbedWebUi && embedLegacyWebUiFlag
-const embedNewWebUi = !skipEmbedWebUi && !skipEmbedNewWebUi && embedNewWebUiFlag
-const packageVariant = parsePackageVariant(
-  packageVariantFlag?.slice("--package-variant=".length) ??
-    (embedLegacyWebUi || embedNewWebUi ? "with-webui" : "no-webui"),
-)
-if (packageVariant === "no-webui" && (embedLegacyWebUi || embedNewWebUi)) {
-  throw new Error("no-webui package variant cannot embed WebUI assets")
-}
-if (packageVariant === "with-webui" && !embedNewWebUi) {
-  throw new Error("with-webui package variant requires embedded NewWeb UI assets")
-}
-const preserveNpmTarballs = process.argv.includes("--preserve-npm-tarballs")
-console.log(`Package variant: ${packageVariant}`)
+const embedLegacyWebUi = process.argv.includes("--embed-legacy-web-ui")
+const skipWebUiPackage = process.argv.includes("--skip-webui")
 const buildVersion = resolveVersion({ currentVersion: pkg.version })
+console.log(
+  `Building Chimera ${buildVersion} (standalone WebUI package: ${skipWebUiPackage ? "skipped" : "enabled"}, legacy WebUI: ${embedLegacyWebUi ? "embedded" : "disabled"})`,
+)
 const forbiddenBuildRoots = [
   dir,
   path.resolve(dir, "../.."),
@@ -297,18 +274,9 @@ const forbiddenBuildRoots = [
   process.env.BUILD_WORKSPACE_DIRECTORY,
 ].filter((root): root is string => Boolean(root))
 
-const createEmbeddedWebUIBundle = async (input: { label: string; packageDir: string }) => {
-  console.log(`Building ${input.label} UI to embed in the binary`)
-  const appDir = path.join(import.meta.dirname, input.packageDir)
-  if (input.label === "NewWeb") {
-    const checkoutSdk = fs.realpathSync(path.resolve(appDir, "../sdk/js"))
-    const resolvedSdk = fs.realpathSync(Bun.resolveSync("@opencode-ai/sdk/v2/client", appDir))
-    if (!resolvedSdk.startsWith(checkoutSdk + path.sep)) {
-      throw new Error(
-        `NewWeb must resolve @opencode-ai/sdk from the checkout (${checkoutSdk}), received ${resolvedSdk}`,
-      )
-    }
-  }
+const createEmbeddedLegacyWebUIBundle = async () => {
+  console.log("Building legacy Web UI to embed in the binary")
+  const appDir = path.join(import.meta.dirname, "../../app")
   const dist = path.join(appDir, "dist")
   await $`bun run --cwd ${appDir} build`.env({
     ...process.env,
@@ -321,9 +289,6 @@ const createEmbeddedWebUIBundle = async (input: { label: string; packageDir: str
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => !file.endsWith(".map"))
     .sort()
-  if (input.label === "NewWeb" && !files.includes("index.html")) {
-    throw new Error("NewWeb bundle must contain index.html")
-  }
   const imports = files.map((file, i) => {
     const spec = path.relative(dir, path.join(dist, file)).replaceAll("\\", "/")
     return `import file_${i} from ${JSON.stringify(spec.startsWith(".") ? spec : `./${spec}`)} with { type: "file" };`
@@ -339,12 +304,7 @@ const createEmbeddedWebUIBundle = async (input: { label: string; packageDir: str
   ].join("\n")
 }
 
-const embeddedWebUIFileMap = embedLegacyWebUi
-  ? await createEmbeddedWebUIBundle({ label: "Web", packageDir: "../../app" })
-  : null
-const embeddedNewWebUIFileMap = embedNewWebUi
-  ? await createEmbeddedWebUIBundle({ label: "NewWeb", packageDir: "../../newweb" })
-  : null
+const embeddedWebUIFileMap = embedLegacyWebUi ? await createEmbeddedLegacyWebUIBundle() : null
 
 const targets = platformFlag
   ? npmPlatformTargets.filter((item) => {
@@ -379,26 +339,15 @@ if (platformFlag && targets.length !== 1) {
   )
 }
 
-const preservedTarballDir = preserveNpmTarballs
-  ? await fs.promises.mkdtemp(path.join(os.tmpdir(), "chimera-npm-tarballs-"))
-  : undefined
-const existingTarballDir = path.join(dir, "dist", "npm-tarballs")
-if (preservedTarballDir && fs.existsSync(existingTarballDir)) {
-  for (const file of (await fs.promises.readdir(existingTarballDir)).filter((item) => item.endsWith(".tgz"))) {
-    await fs.promises.copyFile(path.join(existingTarballDir, file), path.join(preservedTarballDir, file))
-  }
-}
-
 await $`rm -rf dist`
 await fs.promises.mkdir(path.join(dir, "dist"), { recursive: true })
 await Bun.file(path.join(dir, "dist", "package-variant.json")).write(
   JSON.stringify(
     parsePackageVariantMetadata(
       {
-        variant: packageVariant,
         version: buildVersion,
         embedLegacyWebUi,
-        embedNewWebUi,
+        includeWebUiPackage: !skipWebUiPackage,
         expectedPlatformPackages: platformPackageNames(pkg.name, targets),
       },
       pkg.name,
@@ -433,7 +382,6 @@ for (const item of targets) {
 
   const binaryName = item.os === "win32" ? "chimera.exe" : "chimera"
   const embeddedWebUIEntrypoint = "chimera-web-ui.gen.ts"
-  const embeddedNewWebUIEntrypoint = "chimera-newweb-ui.gen.ts"
 
   const binaryPath = path.join(dir, "dist", name, "bin", binaryName)
   await Bun.build({
@@ -457,7 +405,6 @@ for (const item of targets) {
     },
     files: {
       ...(embeddedWebUIFileMap ? { [embeddedWebUIEntrypoint]: embeddedWebUIFileMap } : {}),
-      ...(embeddedNewWebUIFileMap ? { [embeddedNewWebUIEntrypoint]: embeddedNewWebUIFileMap } : {}),
     },
     entrypoints: [
       "./src/entry.ts",
@@ -466,7 +413,6 @@ for (const item of targets) {
       parseWorkerPath,
       graphWriterWorkerPath,
       ...(embeddedWebUIFileMap ? [embeddedWebUIEntrypoint] : []),
-      ...(embeddedNewWebUIFileMap ? [embeddedNewWebUIEntrypoint] : []),
     ],
     define: {
       OPENCODE_VERSION: `'${buildVersion}'`,
@@ -529,10 +475,10 @@ for (const item of targets) {
   }
 
   await $`rm -rf ./dist/${name}/bin/tui`
-  await writePackageLicenseFiles({ packageDir: path.join(dir, "dist", name), variant: packageVariant, projectDir: dir })
+  await writeRuntimeLicenseFiles({ packageDir: path.join(dir, "dist", name), projectDir: dir })
   await Bun.file(`dist/${name}/package.json`).write(
     JSON.stringify(
-      createPlatformPackageManifest({ name, version: buildVersion, target: item, variant: packageVariant }),
+      createPlatformPackageManifest({ name, version: buildVersion, target: item }),
       null,
       2,
     ),
@@ -540,32 +486,28 @@ for (const item of targets) {
   binaries[name] = buildVersion
 }
 
-await packNpmTarballs({ variant: packageVariant })
-if (preservedTarballDir) {
-  const tarballDir = path.join(dir, "dist", "npm-tarballs")
-  await fs.promises.mkdir(tarballDir, { recursive: true })
-  for (const file of await fs.promises.readdir(preservedTarballDir)) {
-    const target = path.join(tarballDir, file)
-    if (!fs.existsSync(target)) await fs.promises.copyFile(path.join(preservedTarballDir, file), target)
-  }
-  await fs.promises.rm(preservedTarballDir, { recursive: true, force: true })
+if (!skipWebUiPackage) {
+  await stageWebUiPackage({ version: buildVersion, channel: Script.channel })
 }
 
+await packNpmTarballs()
+
 if (Script.release) {
-  const archiveVariantSuffix = packageVariant === "with-webui" ? "-with-webui" : ""
   for (const key of Object.keys(binaries)) {
-    const archiveName = `${key}${archiveVariantSuffix}`
+    const archiveName = path.basename(key)
     const packageDir = path.join(dir, "dist", key)
     const binDir = path.join(packageDir, "bin")
-    const licenseFiles = packageLicenseFiles(packageVariant)
+    const licenseFiles = runtimeLicenseFiles()
     await Promise.all(
       licenseFiles.map((file) => fs.promises.copyFile(path.join(packageDir, file), path.join(binDir, file))),
     )
     try {
       if (key.includes("linux")) {
-        await $`tar -czf ../../${archiveName}.tar.gz *`.cwd(binDir)
+        const archivePath = path.join(dir, "dist", `${archiveName}.tar.gz`)
+        await $`tar -czf ${archivePath} *`.cwd(binDir)
       } else {
-        await $`zip -r ../../${archiveName}.zip *`.cwd(binDir)
+        const archivePath = path.join(dir, "dist", `${archiveName}.zip`)
+        await $`zip -r ${archivePath} *`.cwd(binDir)
       }
     } finally {
       await Promise.all(licenseFiles.map((file) => fs.promises.rm(path.join(binDir, file), { force: true })))

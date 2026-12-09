@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { rm } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { gunzipSync } from "node:zlib"
@@ -18,7 +18,12 @@ import { ServerAuth } from "../../src/server/auth"
 import { authorizationRouterMiddleware } from "../../src/server/routes/instance/httpapi/middleware/authorization"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
 import { serveEmbeddedUIEffect, serveUIEffect } from "../../src/server/shared/ui"
-import { serveEmbeddedNewWebUIEffect } from "../../src/server/shared/newweb-ui"
+import {
+  loadNewWebUIManifestFromDir,
+  resetNewWebUICache,
+  resolveNewWebUIFile,
+  serveEmbeddedNewWebUIEffect,
+} from "../../src/server/shared/newweb-ui"
 import { serveNewWebUI } from "../../src/server/routes/newweb-ui"
 import { Server } from "../../src/server/server"
 
@@ -31,6 +36,9 @@ const original = {
   OPENCODE_SERVER_USERNAME: Flag.OPENCODE_SERVER_USERNAME,
   envPassword: process.env.OPENCODE_SERVER_PASSWORD,
   envUsername: process.env.OPENCODE_SERVER_USERNAME,
+  envChimeraWebuiDir: process.env.CHIMERA_WEBUI_DIR,
+  envOpencodeWebuiDir: process.env.OPENCODE_WEBUI_DIR,
+  envChimeraWebuiPkgDir: process.env.CHIMERA_WEBUI_PACKAGE_DIR,
 }
 
 afterEach(() => {
@@ -40,6 +48,10 @@ afterEach(() => {
   Flag.OPENCODE_SERVER_USERNAME = original.OPENCODE_SERVER_USERNAME
   restoreEnv("OPENCODE_SERVER_PASSWORD", original.envPassword)
   restoreEnv("OPENCODE_SERVER_USERNAME", original.envUsername)
+  restoreEnv("CHIMERA_WEBUI_DIR", original.envChimeraWebuiDir)
+  restoreEnv("OPENCODE_WEBUI_DIR", original.envOpencodeWebuiDir)
+  restoreEnv("CHIMERA_WEBUI_PACKAGE_DIR", original.envChimeraWebuiPkgDir)
+  resetNewWebUICache()
 })
 
 function restoreEnv(key: string, value: string | undefined) {
@@ -357,7 +369,7 @@ describe("HttpApi UI fallback", () => {
     const response = await Server.Default().app.request("/")
 
     expect(response.status).toBe(503)
-    expect(await response.text()).toContain("Chimera NewWeb assets are not embedded")
+    expect(await response.text()).toContain("Chimera NewWeb assets are not installed")
   })
 
   test("routes / to the lightweight UI on the Hono backend", async () => {
@@ -367,7 +379,47 @@ describe("HttpApi UI fallback", () => {
     const response = await Server.Legacy().app.request("/")
 
     expect(response.status).toBe(503)
-    expect(await response.text()).toContain("Chimera NewWeb assets are not embedded")
+    expect(await response.text()).toContain("Chimera NewWeb assets are not installed")
+  })
+
+  test("loads external WebUI assets from CHIMERA_WEBUI_DIR, hot-reloads on disk updates, and blocks prototype keys", async () => {
+    const dir = path.join(tmpdir(), `chimera-ext-webui-${randomUUID()}`)
+    await mkdir(path.join(dir, "assets"), { recursive: true })
+    await Bun.write(path.join(dir, "index.html"), "<!doctype html><html><body>v1</body></html>")
+    await Bun.write(path.join(dir, "assets", "app-1.js"), "console.log('v1')")
+    await Bun.write(path.join(dir, "assets", "app-1.js.map"), "{}")
+
+    try {
+      const m1 = await loadNewWebUIManifestFromDir(dir)
+      expect(m1).not.toBeNull()
+      expect(m1?.["assets/app-1.js.map"]).toBeUndefined()
+      expect(resolveNewWebUIFile("/constructor", m1!)).toBe(path.join(dir, "index.html"))
+      expect(resolveNewWebUIFile("/toString.js", m1!)).toBeNull()
+
+      Flag.OPENCODE_DISABLE_EMBEDDED_WEB_UI = false
+      Flag.OPENCODE_EXPERIMENTAL_HTTPAPI = false
+      process.env.CHIMERA_WEBUI_DIR = dir
+      resetNewWebUICache()
+
+      const r1 = await Server.Legacy().app.request("/")
+      expect(r1.status).toBe(200)
+      expect(await r1.text()).toContain("v1")
+
+      // Simulate upgrading @coding-chimera/chimera-webui on disk with new index.html & asset
+      await Bun.write(path.join(dir, "index.html"), "<!doctype html><html><body>version-two-upgraded</body></html>")
+      await Bun.write(path.join(dir, "assets", "app-2.js"), "console.log('v2')")
+      await loadNewWebUIManifestFromDir(dir, { forceRefresh: true })
+
+      const r2 = await Server.Legacy().app.request("/")
+      expect(r2.status).toBe(200)
+      expect(await r2.text()).toContain("version-two-upgraded")
+
+      const asset2 = await Server.Legacy().app.request("/assets/app-2.js")
+      expect(asset2.status).toBe(200)
+      expect(await asset2.text()).toBe("console.log('v2')")
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   test("serves NewWeb public assets without auth when a server password is set", async () => {

@@ -6,5 +6,6 @@ app.log
 src/provider/models-snapshot.js
 src/provider/models-snapshot.d.ts
 script/build-*.ts
+!script/build-webui.ts
 temporary-*.md
 .artifacts

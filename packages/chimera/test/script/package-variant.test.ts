@@ -5,19 +5,21 @@ import path from "path"
 import {
   assertNoEmbeddedBuildPaths,
   createPlatformPackageManifest,
+  createWebUiPackageManifest,
   kernelPrebuildPlatformDir,
   npmPlatformTargets,
-  packageLicense,
-  packageLicenseFiles,
-  parsePackageVariant,
   parsePackageVariantMetadata,
   platformPackageName,
   platformPackageNames,
-  tarballNameForVariant,
+  RUNTIME_PACKAGE_LICENSE,
+  runtimeLicenseFiles,
   transformCommonJsPathGlobals,
   validatePlatformPackageSet,
-  writePackageLicenseFiles,
-  type PackageVariant,
+  WEBUI_PACKAGE_LICENSE,
+  webuiLicenseFiles,
+  webuiPackageName,
+  writeRuntimeLicenseFiles,
+  writeWebUiLicenseFiles,
   type PackageVariantMetadata,
 } from "../../script/package-variant"
 import pkg from "../../package.json"
@@ -45,10 +47,9 @@ const expectedPlatformPackages = [
 
 function metadata(overrides: Partial<PackageVariantMetadata> = {}): PackageVariantMetadata {
   return {
-    variant: "no-webui",
     version: "1.2.3",
     embedLegacyWebUi: false,
-    embedNewWebUi: false,
+    includeWebUiPackage: true,
     expectedPlatformPackages: [...expectedPlatformPackages],
     ...overrides,
   }
@@ -57,66 +58,69 @@ function metadata(overrides: Partial<PackageVariantMetadata> = {}): PackageVaria
 function platformVersions(names = expectedPlatformPackages, version = "1.2.3") {
   return names.map((name) => ({ name, version }))
 }
+
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
-async function packageFiles(variant: PackageVariant) {
-  const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "chimera-package-variant-"))
-  dirs.push(packageDir)
-  await writePackageLicenseFiles({ packageDir, variant, projectDir })
-  return new Set(await fs.readdir(packageDir))
-}
-
 describe("script.package-variant", () => {
-  test("uses the same public package identity for both variants", () => {
+  test("derives canonical package identities across the 3-package distribution", () => {
     expect(pkg.name).toBe("@coding-chimera/chimera")
     expect(pkg.bin).toEqual({ chimera: "./bin/chimera" })
+    expect(webuiPackageName(pkg.name)).toBe("@coding-chimera/chimera-webui")
     expect(platformPackageName(pkg.name, { os: "darwin", arch: "arm64" })).toBe("@coding-chimera/chimera-darwin-arm64")
     expect(platformPackageName(pkg.name, { os: "win32", arch: "x64", avx2: false })).toBe(
       "@coding-chimera/chimera-windows-x64-baseline",
     )
   })
 
-  test("validates variant names and licenses", () => {
-    expect(parsePackageVariant("no-webui")).toBe("no-webui")
-    expect(parsePackageVariant("with-webui")).toBe("with-webui")
-    expect(() => parsePackageVariant("webui")).toThrow("Invalid package variant: webui")
-    expect(packageLicense("no-webui")).toBe("MIT")
-    expect(packageLicense("with-webui")).toBe("GPL-3.0-only")
-    expect(packageLicenseFiles("no-webui")).toEqual(["LICENSE"])
-    expect(packageLicenseFiles("with-webui")).toEqual(["LICENSE", "LICENSE-MIT", "NOTICE"])
+  test("separates MIT runtime licenses from GPL-3.0-only standalone WebUI license files", () => {
+    expect(RUNTIME_PACKAGE_LICENSE).toBe("MIT")
+    expect(WEBUI_PACKAGE_LICENSE).toBe("GPL-3.0-only")
+    expect(runtimeLicenseFiles()).toEqual(["LICENSE"])
+    expect(webuiLicenseFiles()).toEqual(["LICENSE", "NOTICE"])
   })
 
-  test("writes the root MIT license only for no-WebUI", async () => {
-    const files = await packageFiles("no-webui")
-    expect(files).toEqual(new Set(["LICENSE"]))
-    const packageDir = dirs.at(-1)!
+  test("writes the root MIT license and cleans stale GPL files for runtime packages", async () => {
+    const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "chimera-runtime-license-"))
+    dirs.push(packageDir)
+    await Promise.all([
+      Bun.write(path.join(packageDir, "LICENSE-MIT"), "stale"),
+      Bun.write(path.join(packageDir, "NOTICE"), "stale"),
+    ])
+    await writeRuntimeLicenseFiles({ packageDir, projectDir })
+    expect(new Set(await fs.readdir(packageDir))).toEqual(new Set(["LICENSE"]))
     expect(await Bun.file(path.join(packageDir, "LICENSE")).text()).toBe(
       await Bun.file(path.join(projectDir, "..", "..", "LICENSE")).text(),
     )
   })
 
-  test.skipIf(!hasNewWebLicense)("writes GPL-primary files, the root MIT license, and notice for with-WebUI", async () => {
-    const files = await packageFiles("with-webui")
-    expect(files).toEqual(new Set(["LICENSE", "LICENSE-MIT", "NOTICE"]))
-    const packageDir = dirs.at(-1)!
+  test.skipIf(!hasNewWebLicense)("writes GPLv3 LICENSE and NOTICE for @coding-chimera/chimera-webui", async () => {
+    const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "chimera-webui-license-"))
+    dirs.push(packageDir)
+    await Bun.write(path.join(packageDir, "LICENSE-MIT"), "stale")
+    await writeWebUiLicenseFiles({ packageDir, projectDir })
+    expect(new Set(await fs.readdir(packageDir))).toEqual(new Set(["LICENSE", "NOTICE"]))
     expect(await Bun.file(path.join(packageDir, "LICENSE")).text()).toBe(
       await Bun.file(path.join(projectDir, "..", "newweb", "LICENSE")).text(),
-    )
-    expect(await Bun.file(path.join(packageDir, "LICENSE-MIT")).text()).toBe(
-      await Bun.file(path.join(projectDir, "..", "..", "LICENSE")).text(),
     )
     expect(await Bun.file(path.join(packageDir, "NOTICE")).text()).toBe(
       await Bun.file(path.join(projectDir, "NOTICE")).text(),
     )
   })
 
-  test("puts variants only in tarball filenames", () => {
-    expect(tarballNameForVariant("chimera-1.2.3.tgz", "no-webui")).toBe("chimera-no-webui-1.2.3.tgz")
-    expect(tarballNameForVariant("chimera-darwin-arm64-1.2.3.tgz", "with-webui")).toBe(
-      "chimera-darwin-arm64-with-webui-1.2.3.tgz",
-    )
+  test("creates the standalone @coding-chimera/chimera-webui manifest", () => {
+    expect(
+      createWebUiPackageManifest({
+        name: "@coding-chimera/chimera-webui",
+        version: "1.2.3",
+      }),
+    ).toEqual({
+      name: "@coding-chimera/chimera-webui",
+      version: "1.2.3",
+      license: "GPL-3.0-only",
+      files: ["dist", "LICENSE", "NOTICE"],
+    })
   })
 
   test("defines the complete npm platform matrix once in release order", () => {
@@ -125,13 +129,12 @@ describe("script.package-variant", () => {
     expect(new Set(expectedPlatformPackages).size).toBe(12)
   })
 
-  test("emits exact npm libc constraints only for Linux targets", () => {
+  test("emits MIT platform manifests with exact npm libc constraints only for Linux targets", () => {
     expect(
       createPlatformPackageManifest({
         name: "@coding-chimera/chimera-linux-x64",
         version: "1.2.3",
         target: { os: "linux", arch: "x64" },
-        variant: "with-webui",
       }),
     ).toEqual({
       name: "@coding-chimera/chimera-linux-x64",
@@ -139,15 +142,14 @@ describe("script.package-variant", () => {
       os: ["linux"],
       cpu: ["x64"],
       libc: ["glibc"],
-      license: "GPL-3.0-only",
-      files: ["bin", "LICENSE", "LICENSE-MIT", "NOTICE"],
+      license: "MIT",
+      files: ["bin", "LICENSE"],
     })
     expect(
       createPlatformPackageManifest({
         name: "@coding-chimera/chimera-linux-x64-musl",
         version: "1.2.3",
         target: { os: "linux", arch: "x64", abi: "musl" },
-        variant: "no-webui",
       }).libc,
     ).toEqual(["musl"])
     expect(
@@ -155,15 +157,12 @@ describe("script.package-variant", () => {
         name: "@coding-chimera/chimera-darwin-arm64",
         version: "1.2.3",
         target: { os: "darwin", arch: "arm64" },
-        variant: "no-webui",
       }),
     ).not.toHaveProperty("libc")
   })
 
   test("collapses the 12-package matrix onto the 8 kernel prebuild legs and guards the build-kernel.sh mapping", async () => {
     const dirs = npmPlatformTargets.map(kernelPrebuildPlatformDir)
-    // The kernel artifact axis is (os, arch, libc): baseline (avx2: false)
-    // packages share the non-baseline prebuild, so 12 packages -> 8 legs.
     expect([...new Set(dirs)].sort()).toEqual([
       "darwin-arm64",
       "darwin-x64",
@@ -174,14 +173,9 @@ describe("script.package-variant", () => {
       "win32-arm64",
       "win32-x64",
     ])
-    // musl packages must read the -musl leg (a glibc-linked .node will not
-    // dlopen on musl); baseline-musl folds into the plain musl leg.
     expect(kernelPrebuildPlatformDir({ os: "linux", arch: "x64", abi: "musl", avx2: false })).toBe("linux-x64-musl")
-    // The dir keeps the loader's process.platform spelling, not the npm
-    // package name's "windows".
     expect(kernelPrebuildPlatformDir({ os: "win32", arch: "x64" })).toBe("win32-x64")
     expect(platformPackageName(pkg.name, { os: "win32", arch: "x64" })).toBe("@coding-chimera/chimera-windows-x64")
-    // Drift guard: every leg must be producible by build-kernel.sh's platform_for.
     const script = await fs.readFile(path.resolve(projectDir, "script/build-kernel.sh"), "utf8")
     for (const dir of new Set(dirs)) {
       expect(script).toContain(`echo "${dir}"`)
@@ -196,11 +190,13 @@ describe("script.package-variant", () => {
     const build = await fs.readFile(path.resolve(projectDir, "script/build.ts"), "utf8")
     expect(build).toContain('path.join(targetBinDir, "session-data")')
     expect(build).toContain('"chimera-session-data.node"')
-    const loader = await fs.readFile(path.resolve(projectDir, "src/session/data-plane.ts"), "utf8")
+    const dataPlane = await fs.readFile(path.resolve(projectDir, "src/session/data-plane.ts"), "utf8")
+    expect(dataPlane).toContain('@/storage/session-addon')
+    const loader = await fs.readFile(path.resolve(projectDir, "src/storage/session-addon.ts"), "utf8")
     expect(loader).toContain('path.join(path.dirname(process.execPath), "session-data", "chimera-session-data.node")')
   })
 
-  test("excludes stale tarballs from platform package contents", async () => {
+  test("excludes stale tarballs from platform and WebUI package contents", async () => {
     const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "chimera-platform-pack-"))
     dirs.push(packageDir)
     await fs.mkdir(path.join(packageDir, "bin"))
@@ -212,7 +208,6 @@ describe("script.package-variant", () => {
             name: "@coding-chimera/chimera-darwin-arm64",
             version: "1.2.3",
             target: { os: "darwin", arch: "arm64" },
-            variant: "no-webui",
           }),
         ),
       ),
@@ -264,17 +259,17 @@ describe("script.package-variant", () => {
     ).toThrow("utf16le")
   })
 
-  test("parses valid fail-closed package metadata for both variants", () => {
+  test("parses valid fail-closed package metadata for 3-package and --skip-webui builds", () => {
     expect(parsePackageVariantMetadata(metadata(), pkg.name)).toEqual(metadata())
     expect(
       parsePackageVariantMetadata(
-        metadata({ variant: "with-webui", embedLegacyWebUi: true, embedNewWebUi: true }),
+        metadata({ embedLegacyWebUi: true, includeWebUiPackage: false }),
         pkg.name,
       ),
-    ).toEqual(metadata({ variant: "with-webui", embedLegacyWebUi: true, embedNewWebUi: true }))
+    ).toEqual(metadata({ embedLegacyWebUi: true, includeWebUiPackage: false }))
   })
 
-  test("rejects malformed package metadata and invalid UI claims", () => {
+  test("rejects malformed package metadata", () => {
     expect(() => parsePackageVariantMetadata(null, pkg.name)).toThrow("must be an object")
     expect(() => parsePackageVariantMetadata({ ...metadata(), version: "latest" }, pkg.name)).toThrow(
       "version must be an exact npm version",
@@ -283,11 +278,14 @@ describe("script.package-variant", () => {
       "metadata fields mismatch",
     )
     expect(() =>
-      parsePackageVariantMetadata(metadata({ variant: "with-webui", embedNewWebUi: false }), pkg.name),
-    ).toThrow("requires embedNewWebUi=true")
-    expect(() => parsePackageVariantMetadata(metadata({ embedLegacyWebUi: true }), pkg.name)).toThrow(
-      "cannot claim embedded WebUI assets",
-    )
+      parsePackageVariantMetadata({ ...metadata(), includeWebUiPackage: "yes" }, pkg.name),
+    ).toThrow("boolean flags must be booleans")
+    expect(() =>
+      parsePackageVariantMetadata(
+        metadata({ expectedPlatformPackages: [`${pkg.name}-webui`] }),
+        pkg.name,
+      ),
+    ).toThrow("unsupported platform packages")
     expect(() =>
       parsePackageVariantMetadata(
         metadata({ expectedPlatformPackages: [expectedPlatformPackages[0], expectedPlatformPackages[0]] }),

@@ -4,7 +4,8 @@ import path from "path"
 import { pathToFileURL } from "url"
 import { isExactVersion } from "./version"
 
-export type PackageVariant = "no-webui" | "with-webui"
+export const RUNTIME_PACKAGE_LICENSE = "MIT"
+export const WEBUI_PACKAGE_LICENSE = "GPL-3.0-only"
 
 export type NpmPlatformTarget = {
   os: "linux" | "darwin" | "win32"
@@ -29,10 +30,9 @@ export const npmPlatformTargets: readonly NpmPlatformTarget[] = [
 ]
 
 export type PackageVariantMetadata = {
-  variant: PackageVariant
   version: string
   embedLegacyWebUi: boolean
-  embedNewWebUi: boolean
+  includeWebUiPackage: boolean
   expectedPlatformPackages: string[]
 }
 
@@ -42,10 +42,9 @@ export type PlatformPackageVersion = {
 }
 
 const metadataKeys = [
-  "variant",
   "version",
   "embedLegacyWebUi",
-  "embedNewWebUi",
+  "includeWebUiPackage",
   "expectedPlatformPackages",
 ] as const
 
@@ -80,17 +79,16 @@ function assertExactNames(label: string, expected: readonly string[], actual: re
   throw new Error(`${label} mismatch (order does not match the canonical platform order)`)
 }
 
-export function parsePackageVariant(value: string): PackageVariant {
-  if (value === "no-webui" || value === "with-webui") return value
-  throw new Error(`Invalid package variant: ${value}`)
+export function runtimeLicenseFiles() {
+  return ["LICENSE"]
 }
 
-export function packageLicense(variant: PackageVariant) {
-  return variant === "with-webui" ? "GPL-3.0-only" : "MIT"
+export function webuiLicenseFiles() {
+  return ["LICENSE", "NOTICE"]
 }
 
-export function packageLicenseFiles(variant: PackageVariant) {
-  return variant === "with-webui" ? ["LICENSE", "LICENSE-MIT", "NOTICE"] : ["LICENSE"]
+export function webuiPackageName(packageName: string) {
+  return `${packageName}-webui`
 }
 
 export function platformPackageName(packageName: string, target: NpmPlatformTarget) {
@@ -130,7 +128,6 @@ export function createPlatformPackageManifest(input: {
   name: string
   version: string
   target: NpmPlatformTarget
-  variant: PackageVariant
 }) {
   return {
     name: input.name,
@@ -138,8 +135,17 @@ export function createPlatformPackageManifest(input: {
     os: [input.target.os],
     cpu: [input.target.arch],
     ...(input.target.os === "linux" ? { libc: [input.target.abi ?? "glibc"] } : {}),
-    license: packageLicense(input.variant),
-    files: ["bin", ...packageLicenseFiles(input.variant)],
+    license: RUNTIME_PACKAGE_LICENSE,
+    files: ["bin", ...runtimeLicenseFiles()],
+  }
+}
+
+export function createWebUiPackageManifest(input: { name: string; version: string }) {
+  return {
+    name: input.name,
+    version: input.version,
+    license: WEBUI_PACKAGE_LICENSE,
+    files: ["dist", ...webuiLicenseFiles()],
   }
 }
 
@@ -212,12 +218,11 @@ export function assertNoEmbeddedBuildPaths(input: {
 export function parsePackageVariantMetadata(value: unknown, packageName: string): PackageVariantMetadata {
   if (!isRecord(value)) throw new Error("Package variant metadata must be an object")
   assertExactNames("Package variant metadata fields", [...metadataKeys].sort(), Object.keys(value).sort())
-  if (typeof value.variant !== "string") throw new Error("Package variant metadata variant must be a string")
   if (typeof value.version !== "string" || !isExactVersion(value.version)) {
     throw new Error("Package variant metadata version must be an exact npm version")
   }
-  if (typeof value.embedLegacyWebUi !== "boolean" || typeof value.embedNewWebUi !== "boolean") {
-    throw new Error("Package variant metadata embed flags must be booleans")
+  if (typeof value.embedLegacyWebUi !== "boolean" || typeof value.includeWebUiPackage !== "boolean") {
+    throw new Error("Package variant metadata boolean flags must be booleans")
   }
   if (!Array.isArray(value.expectedPlatformPackages) || value.expectedPlatformPackages.length === 0) {
     throw new Error("Package variant metadata expectedPlatformPackages must be a non-empty array")
@@ -226,7 +231,6 @@ export function parsePackageVariantMetadata(value: unknown, packageName: string)
     throw new Error("Package variant metadata expectedPlatformPackages must contain only strings")
   }
 
-  const variant = parsePackageVariant(value.variant)
   const expectedPlatformPackages = value.expectedPlatformPackages as string[]
   const duplicates = duplicateNames(expectedPlatformPackages)
   if (duplicates.length > 0) {
@@ -242,18 +246,11 @@ export function parsePackageVariantMetadata(value: unknown, packageName: string)
     supported.filter((name) => expectedPlatformPackages.includes(name)),
     expectedPlatformPackages,
   )
-  if (variant === "with-webui" && !value.embedNewWebUi) {
-    throw new Error("with-webui package metadata requires embedNewWebUi=true")
-  }
-  if (variant === "no-webui" && (value.embedLegacyWebUi || value.embedNewWebUi)) {
-    throw new Error("no-webui package metadata cannot claim embedded WebUI assets")
-  }
 
   return {
-    variant,
     version: value.version,
     embedLegacyWebUi: value.embedLegacyWebUi,
-    embedNewWebUi: value.embedNewWebUi,
+    includeWebUiPackage: value.includeWebUiPackage,
     expectedPlatformPackages: [...expectedPlatformPackages],
   }
 }
@@ -307,30 +304,18 @@ export function validatePlatformPackageSet(input: {
   return Object.fromEntries(input.metadata.expectedPlatformPackages.map((name) => [name, input.metadata.version]))
 }
 
-export function tarballNameForVariant(file: string, variant: PackageVariant) {
-  return file.replace(/-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.tgz)$/, `-${variant}-$1`)
+export async function writeRuntimeLicenseFiles(input: { packageDir: string; projectDir: string }) {
+  await fs.copyFile(path.join(input.projectDir, "..", "..", "LICENSE"), path.join(input.packageDir, "LICENSE"))
+  await Promise.all([
+    fs.rm(path.join(input.packageDir, "LICENSE-MIT"), { force: true }),
+    fs.rm(path.join(input.packageDir, "NOTICE"), { force: true }),
+  ])
 }
 
-export async function writePackageLicenseFiles(input: {
-  packageDir: string
-  variant: PackageVariant
-  projectDir: string
-}) {
-  await fs.copyFile(
-    input.variant === "with-webui"
-      ? path.join(input.projectDir, "..", "newweb", "LICENSE")
-      : path.join(input.projectDir, "..", "..", "LICENSE"),
-    path.join(input.packageDir, "LICENSE"),
-  )
-  if (input.variant === "no-webui") {
-    await Promise.all([
-      fs.rm(path.join(input.packageDir, "LICENSE-MIT"), { force: true }),
-      fs.rm(path.join(input.packageDir, "NOTICE"), { force: true }),
-    ])
-    return
-  }
+export async function writeWebUiLicenseFiles(input: { packageDir: string; projectDir: string }) {
   await Promise.all([
-    fs.copyFile(path.join(input.projectDir, "..", "..", "LICENSE"), path.join(input.packageDir, "LICENSE-MIT")),
+    fs.copyFile(path.join(input.projectDir, "..", "newweb", "LICENSE"), path.join(input.packageDir, "LICENSE")),
     fs.copyFile(path.join(input.projectDir, "NOTICE"), path.join(input.packageDir, "NOTICE")),
+    fs.rm(path.join(input.packageDir, "LICENSE-MIT"), { force: true }),
   ])
 }

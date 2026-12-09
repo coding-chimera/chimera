@@ -1,6 +1,6 @@
 import pkg from "../package.json"
 import workspace from "../../../package.json"
-import { packageLicense, packageLicenseFiles, type PackageVariant } from "./package-variant"
+import { RUNTIME_PACKAGE_LICENSE, runtimeLicenseFiles, webuiPackageName } from "./package-variant"
 
 const runtimeDependencyNames = ["playwright-core", "chromium-bidi"] as const
 const exactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
@@ -22,20 +22,24 @@ function runtimeDependencies() {
 
 export function createNpmPackageManifest(input: {
   version: string
-  variant: PackageVariant
   platformPackages: Record<string, string>
+  includeWebUi?: boolean
 }) {
+  const includeWebUi = input.includeWebUi ?? true
   return {
     name: pkg.name,
     version: input.version,
     type: "module",
-    license: packageLicense(input.variant),
-    files: ["bin", "postinstall.mjs", "README.md", ...packageLicenseFiles(input.variant)],
+    license: RUNTIME_PACKAGE_LICENSE,
+    files: ["bin", "postinstall.mjs", "README.md", ...runtimeLicenseFiles()],
     bin: pkg.bin,
     scripts: {
       postinstall: "bun ./postinstall.mjs || node ./postinstall.mjs",
     },
     dependencies: runtimeDependencies(),
-    optionalDependencies: input.platformPackages,
+    optionalDependencies: {
+      ...input.platformPackages,
+      ...(includeWebUi ? { [webuiPackageName(pkg.name)]: input.version } : {}),
+    },
   }
 }

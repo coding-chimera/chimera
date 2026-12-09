@@ -5,17 +5,18 @@ import fs from "fs/promises"
 import path from "path"
 import { createNpmPackageManifest } from "./npm-package"
 import {
-  packageLicense,
+  createWebUiPackageManifest,
   parsePackageVariantMetadata,
-  tarballNameForVariant,
+  RUNTIME_PACKAGE_LICENSE,
   validatePlatformPackageSet,
-  writePackageLicenseFiles,
-  type PackageVariant,
+  webuiPackageName,
+  writeRuntimeLicenseFiles,
+  writeWebUiLicenseFiles,
 } from "./package-variant"
 
 const dir = path.resolve(import.meta.dir, "..")
 
-export async function packNpmTarballs(input: { variant?: PackageVariant } = {}) {
+export async function packNpmTarballs() {
   const dist = path.join(dir, "dist")
   const tarballDir = path.join(dist, "npm-tarballs")
   const pkg: { name: string } = await Bun.file(path.join(dir, "package.json")).json()
@@ -25,13 +26,10 @@ export async function packNpmTarballs(input: { variant?: PackageVariant } = {}) 
       .catch(() => null),
     pkg.name,
   )
-  if (input.variant && input.variant !== metadata.variant) {
-    throw new Error(`Requested package variant ${input.variant} does not match build metadata ${metadata.variant}`)
-  }
-  const variant = metadata.variant
   process.chdir(dir)
 
-  const discoveredPackages = await findPlatformPackages(dist, pkg.name)
+  const webuiName = webuiPackageName(pkg.name)
+  const discoveredPackages = await findPlatformPackages(dist, pkg.name, webuiName)
   const platformPackageVersions = validatePlatformPackageSet({
     metadata,
     packages: discoveredPackages.map((item) => item.json),
@@ -49,14 +47,14 @@ export async function packNpmTarballs(input: { variant?: PackageVariant } = {}) 
   await fs.cp(path.join(dir, "bin"), path.join(mainDir, "bin"), { recursive: true })
   await fs.copyFile(path.join(dir, "script", "postinstall.mjs"), path.join(mainDir, "postinstall.mjs"))
   await fs.copyFile(path.join(dir, "README.md"), path.join(mainDir, "README.md"))
-  await writePackageLicenseFiles({ packageDir: mainDir, variant, projectDir: dir })
+  await writeRuntimeLicenseFiles({ packageDir: mainDir, projectDir: dir })
 
   await Bun.file(path.join(mainDir, "package.json")).write(
     JSON.stringify(
       createNpmPackageManifest({
         version,
-        variant,
         platformPackages: platformPackageVersions,
+        includeWebUi: metadata.includeWebUiPackage,
       }),
       null,
       2,
@@ -67,20 +65,33 @@ export async function packNpmTarballs(input: { variant?: PackageVariant } = {}) 
   await fs.mkdir(tarballDir, { recursive: true })
 
   const pack = async (packageDir: string) => {
-    const before = new Set(await fs.readdir(tarballDir))
     await $`bun pm pack --destination ${tarballDir}`.cwd(packageDir)
-    const packed = (await fs.readdir(tarballDir)).filter((item) => item.endsWith(".tgz") && !before.has(item))
-    for (const file of packed) {
-      await fs.rename(path.join(tarballDir, file), path.join(tarballDir, tarballNameForVariant(file, variant)))
-    }
   }
 
   for (const item of platformPackages) {
-    await writePackageLicenseFiles({ packageDir: item.dir, variant, projectDir: dir })
-    const json = { ...item.json, license: packageLicense(variant) }
+    await writeRuntimeLicenseFiles({ packageDir: item.dir, projectDir: dir })
+    const json = { ...item.json, license: RUNTIME_PACKAGE_LICENSE }
     await Bun.file(path.join(item.dir, "package.json")).write(JSON.stringify(json, null, 2))
     await pack(item.dir)
   }
+
+  if (metadata.includeWebUiPackage) {
+    const webuiDir = path.join(dist, webuiName)
+    const webuiDistIndex = path.join(webuiDir, "dist", "index.html")
+    const hasWebuiDist = await fs
+      .access(webuiDistIndex)
+      .then(() => true)
+      .catch(() => false)
+    if (!hasWebuiDist) {
+      throw new Error(`WebUI package directory is missing dist/index.html: ${webuiDir}`)
+    }
+    await writeWebUiLicenseFiles({ packageDir: webuiDir, projectDir: dir })
+    await Bun.file(path.join(webuiDir, "package.json")).write(
+      JSON.stringify(createWebUiPackageManifest({ name: webuiName, version }), null, 2),
+    )
+    await pack(webuiDir)
+  }
+
   await pack(mainDir)
 
   const tarballs = (await fs.readdir(tarballDir)).filter((item) => item.endsWith(".tgz")).sort()
@@ -93,6 +104,7 @@ export async function packNpmTarballs(input: { variant?: PackageVariant } = {}) 
 async function findPlatformPackages(
   dist: string,
   pkgName: string,
+  excludedWebuiName: string,
 ): Promise<{ dir: string; json: Record<string, unknown> & { name: string; version: unknown } }[]> {
   const results: { dir: string; json: Record<string, unknown> & { name: string; version: unknown } }[] = []
 
@@ -105,6 +117,9 @@ async function findPlatformPackages(
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const packageDir = path.join(currentDir, entry.name)
+      const isWebuiDir = path.resolve(packageDir) === path.resolve(dist, excludedWebuiName)
+      if (isWebuiDir) continue
+
       const platformDir = path.resolve(currentDir) === packageParent && entry.name.startsWith(packagePrefix)
       const packageJsonPath = path.join(packageDir, "package.json")
       const hasPackageJson = await fs
@@ -121,7 +136,7 @@ async function findPlatformPackages(
         }
         const manifest = json as Record<string, unknown>
         const name = manifest.name
-        if (typeof name === "string" && name.startsWith(`${pkgName}-`)) {
+        if (typeof name === "string" && name.startsWith(`${pkgName}-`) && name !== excludedWebuiName) {
           const expectedDir = path.resolve(dist, name)
           if (path.resolve(packageDir) !== expectedDir) {
             throw new Error(`Platform package directory does not match manifest name: ${packageDir}`)

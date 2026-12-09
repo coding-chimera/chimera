@@ -488,7 +488,7 @@ jobs:
           path: chimera-session-data/prebuilds
           merge-multiple: true
 
-      - name: Build no-WebUI CLI and npm tarballs
+      - name: Build CLI, standalone WebUI package, and npm tarballs
         id: build
         run: |
           ./packages/chimera/script/build.ts
@@ -501,36 +501,19 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: chimera-cli-no-webui
+          name: chimera-cli
           path: |
+            packages/chimera/dist/package-variant.json
+            packages/chimera/dist/@coding-chimera/chimera-darwin*
+            packages/chimera/dist/@coding-chimera/chimera-linux*
+            packages/chimera/dist/@coding-chimera/chimera-webui
             packages/chimera/dist/chimera-darwin*
             packages/chimera/dist/chimera-linux*
 
       - uses: actions/upload-artifact@v4
         with:
-          name: chimera-cli-windows-no-webui
-          path: packages/chimera/dist/chimera-windows*
-
-      - name: Build with-WebUI CLI and preserve both npm variants
-        run: ./packages/chimera/script/build.ts --with-webui --preserve-npm-tarballs
-        env:
-          OPENCODE_VERSION: ${{ needs.version.outputs.version }}
-          OPENCODE_RELEASE: ${{ needs.version.outputs.release }}
-          OPENCODE_CHANNEL: latest
-          GH_REPO: ${{ needs.version.outputs.repo }}
-          GH_TOKEN: ${{ steps.committer.outputs.token }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: chimera-cli-with-webui
-          path: |
-            packages/chimera/dist/chimera-darwin*
-            packages/chimera/dist/chimera-linux*
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: chimera-cli-windows-with-webui
-          path: packages/chimera/dist/chimera-windows*
+          name: chimera-cli-windows
+          path: packages/chimera/dist/@coding-chimera/chimera-windows*
 
       - uses: actions/upload-artifact@v4
         with:
@@ -557,13 +540,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: chimera-cli-windows-no-webui
-          path: packages/chimera/dist/no-webui
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: chimera-cli-windows-with-webui
-          path: packages/chimera/dist/with-webui
+          name: chimera-cli-windows
+          path: packages/chimera/dist/@coding-chimera
 
       - name: Setup git committer
         id: committer
@@ -585,12 +563,9 @@ jobs:
           signing-account-name: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
           files: |
-            ${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-arm64\bin\chimera.exe
-            ${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64\bin\chimera.exe
-            ${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64-baseline\bin\chimera.exe
-            ${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-arm64\bin\chimera.exe
-            ${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64\bin\chimera.exe
-            ${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64-baseline\bin\chimera.exe
+            ${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-arm64\bin\chimera.exe
+            ${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-x64\bin\chimera.exe
+            ${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-x64-baseline\bin\chimera.exe
           exclude-environment-credential: true
           exclude-workload-identity-credential: true
           exclude-managed-identity-credential: true
@@ -606,12 +581,9 @@ jobs:
         shell: pwsh
         run: |
           $files = @(
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-arm64\bin\chimera.exe",
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64\bin\chimera.exe",
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64-baseline\bin\chimera.exe",
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-arm64\bin\chimera.exe",
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64\bin\chimera.exe",
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64-baseline\bin\chimera.exe"
+            "${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-arm64\bin\chimera.exe",
+            "${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-x64\bin\chimera.exe",
+            "${{ github.workspace }}\packages\chimera\dist\@coding-chimera\chimera-windows-x64-baseline\bin\chimera.exe"
           )
 
           foreach ($file in $files) {
@@ -624,30 +596,26 @@ jobs:
       - name: Repack signed Windows CLI archives
         shell: pwsh
         run: |
-          function Repack-Variant {
-            param([string]$Root, [string]$Suffix)
-            $packages = @("chimera-windows-arm64", "chimera-windows-x64", "chimera-windows-x64-baseline")
+          $packagesRoot = "${{ github.workspace }}\packages\chimera\dist\@coding-chimera"
+          $archivesRoot = "${{ github.workspace }}\packages\chimera\dist"
+          $packages = @("chimera-windows-arm64", "chimera-windows-x64", "chimera-windows-x64-baseline")
 
-            foreach ($package in $packages) {
-              $packageDir = Join-Path $Root $package
-              $binDir = Join-Path $packageDir "bin"
-              $licenseFiles = Get-ChildItem $packageDir -File | Where-Object { $_.Name -in @("LICENSE", "LICENSE-MIT", "NOTICE") }
+          foreach ($package in $packages) {
+            $packageDir = Join-Path $packagesRoot $package
+            $binDir = Join-Path $packageDir "bin"
+            $licenseFiles = Get-ChildItem $packageDir -File | Where-Object { $_.Name -in @("LICENSE") }
+            foreach ($license in $licenseFiles) {
+              Copy-Item $license.FullName (Join-Path $binDir $license.Name) -Force
+            }
+
+            try {
+              Compress-Archive -Path (Join-Path $binDir "*") -DestinationPath (Join-Path $archivesRoot "${package}.zip") -Force
+            } finally {
               foreach ($license in $licenseFiles) {
-                Copy-Item $license.FullName (Join-Path $binDir $license.Name) -Force
-              }
-
-              try {
-                Compress-Archive -Path (Join-Path $binDir "*") -DestinationPath (Join-Path $Root "${package}${Suffix}.zip") -Force
-              } finally {
-                foreach ($license in $licenseFiles) {
-                  Remove-Item (Join-Path $binDir $license.Name) -Force -ErrorAction SilentlyContinue
-                }
+                Remove-Item (Join-Path $binDir $license.Name) -Force -ErrorAction SilentlyContinue
               }
             }
           }
-
-          Repack-Variant -Root "${{ github.workspace }}\packages\chimera\dist\no-webui" -Suffix ""
-          Repack-Variant -Root "${{ github.workspace }}\packages\chimera\dist\with-webui" -Suffix "-with-webui"
 
       - name: Upload signed Windows CLI release assets
         if: needs.version.outputs.release != ''
@@ -656,24 +624,16 @@ jobs:
           GH_TOKEN: ${{ steps.committer.outputs.token }}
         run: |
           gh release upload "v${{ needs.version.outputs.version }}" `
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-arm64.zip" `
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64.zip" `
-            "${{ github.workspace }}\packages\chimera\dist\no-webui\chimera-windows-x64-baseline.zip" `
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-arm64-with-webui.zip" `
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64-with-webui.zip" `
-            "${{ github.workspace }}\packages\chimera\dist\with-webui\chimera-windows-x64-baseline-with-webui.zip" `
+            "${{ github.workspace }}\packages\chimera\dist\chimera-windows-arm64.zip" `
+            "${{ github.workspace }}\packages\chimera\dist\chimera-windows-x64.zip" `
+            "${{ github.workspace }}\packages\chimera\dist\chimera-windows-x64-baseline.zip" `
             --clobber `
             --repo "${{ needs.version.outputs.repo }}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: chimera-cli-signed-windows-no-webui
-          path: packages/chimera/dist/no-webui/chimera-windows*
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: chimera-cli-signed-windows-with-webui
-          path: packages/chimera/dist/with-webui/chimera-windows*
+          name: chimera-cli-signed-windows
+          path: packages/chimera/dist/@coding-chimera/chimera-windows*
 
   build-electron:
     needs:
@@ -774,7 +734,7 @@ jobs:
         env:
           OPENCODE_VERSION: ${{ needs.version.outputs.version }}
           OPENCODE_CHANNEL: prod
-          OPENCODE_CLI_ARTIFACT: ${{ (runner.os == 'Windows' && 'chimera-cli-windows-no-webui') || 'chimera-cli-no-webui' }}
+          OPENCODE_CLI_ARTIFACT: ${{ (runner.os == 'Windows' && 'chimera-cli-windows') || 'chimera-cli' }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_RUN_ID: ${{ github.run_id }}
 
@@ -897,18 +857,18 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: chimera-cli-no-webui
+          name: chimera-cli
           path: packages/chimera/dist
 
       - uses: actions/download-artifact@v4
         with:
-          name: chimera-cli-windows-no-webui
-          path: packages/chimera/dist
+          name: chimera-cli-windows
+          path: packages/chimera/dist/@coding-chimera
 
       - uses: actions/download-artifact@v4
         with:
-          name: chimera-cli-signed-windows-no-webui
-          path: packages/chimera/dist
+          name: chimera-cli-signed-windows
+          path: packages/chimera/dist/@coding-chimera
 
       - uses: actions/download-artifact@v4
         with:
@@ -934,8 +894,7 @@ jobs:
           GH_TOKEN: ${{ steps.committer.outputs.token }}
         run: |
           gh release upload "v${{ needs.version.outputs.version }}" \
-            packages/chimera/dist/npm-tarballs/*-no-webui-*.tgz \
-            packages/chimera/dist/npm-tarballs/*-with-webui-*.tgz \
+            packages/chimera/dist/npm-tarballs/*.tgz \
             --clobber \
             --repo "${{ needs.version.outputs.repo }}"
 

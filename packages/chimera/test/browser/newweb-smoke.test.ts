@@ -66,8 +66,11 @@ smoke(
         const response = await fetch(baseUrl).catch(() => undefined)
         if (response?.ok) {
           const html = await response.text()
-          if (html.includes("Chimera NewWeb assets are not embedded in this build"))
-            throw new Error("The selected Chimera binary does not contain embedded NewWeb assets")
+          if (
+            html.includes("Chimera NewWeb assets are not installed") ||
+            html.includes("Chimera NewWeb assets are not embedded in this build")
+          )
+            throw new Error("The selected Chimera server could not resolve NewWeb assets")
           ready = true
           break
         }

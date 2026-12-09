@@ -305,4 +305,54 @@ process.stdout.write(JSON.stringify({ entry, marker: playwright.chromium.marker,
     expect(result.status).toBe(1)
     expect(result.stderr).toContain("Failed to verify Chimera installation")
   })
+
+  test("resolves CHIMERA_WEBUI_PACKAGE_DIR preferring sibling global @coding-chimera/chimera-webui over nested copy", async () => {
+    await using tmp = await tmpdir()
+    const globalModules = path.join(tmp.path, "lib", "node_modules")
+    const packageDir = path.join(globalModules, "@coding-chimera", "chimera")
+    const wrapper = path.join(packageDir, "bin", "chimera")
+    const nestedWebuiDist = path.join(packageDir, "node_modules", "@coding-chimera", "chimera-webui", "dist")
+    const siblingWebuiDist = path.join(globalModules, "@coding-chimera", "chimera-webui", "dist")
+    const probe = path.join(tmp.path, "webui-probe.mjs")
+
+    await Promise.all([
+      fs.mkdir(path.dirname(wrapper), { recursive: true }),
+      fs.mkdir(nestedWebuiDist, { recursive: true }),
+      fs.mkdir(siblingWebuiDist, { recursive: true }),
+    ])
+    await Promise.all([
+      fs.copyFile(sourceWrapper, wrapper),
+      Bun.write(path.join(packageDir, "package.json"), JSON.stringify({ name: "@coding-chimera/chimera", type: "module" })),
+      Bun.write(path.join(nestedWebuiDist, "index.html"), "<!doctype html><title>nested</title>"),
+      Bun.write(path.join(siblingWebuiDist, "index.html"), "<!doctype html><title>sibling</title>"),
+      Bun.write(
+        probe,
+        'process.stdout.write(JSON.stringify({ webuiDir: process.env.CHIMERA_WEBUI_PACKAGE_DIR ?? null }))\n',
+      ),
+    ])
+
+    const env = cleanEnv()
+    env.CHIMERA_BIN_PATH = process.execPath
+    env.CHIMERA_WEBUI_PACKAGE_DIR = path.join(tmp.path, "stale-webui-dir")
+    const run = () =>
+      childProcess.spawnSync(process.execPath, [wrapper, probe], {
+        cwd: tmp.path,
+        env,
+        encoding: "utf8",
+      })
+
+    const withBoth = run()
+    expect(withBoth.status, withBoth.stderr).toBe(0)
+    expect(JSON.parse(withBoth.stdout)).toEqual({ webuiDir: await fs.realpath(siblingWebuiDist) })
+
+    await fs.rm(siblingWebuiDist, { recursive: true, force: true })
+    const withNestedOnly = run()
+    expect(withNestedOnly.status, withNestedOnly.stderr).toBe(0)
+    expect(JSON.parse(withNestedOnly.stdout)).toEqual({ webuiDir: await fs.realpath(nestedWebuiDist) })
+
+    await fs.rm(nestedWebuiDist, { recursive: true, force: true })
+    const withNone = run()
+    expect(withNone.status, withNone.stderr).toBe(0)
+    expect(JSON.parse(withNone.stdout)).toEqual({ webuiDir: null })
+  })
 })

@@ -19,10 +19,59 @@ const playwrightCoreEntry = (() => {
   }
 })()
 
+const ownPkg = JSON.parse(fs.readFileSync(packagePath, "utf8"))
+const pkgShortName = (ownPkg.name || "@coding-chimera/chimera").split("/").pop()
+const pkgFullName = ownPkg.name || "@coding-chimera/chimera"
+const webuiPkgNames =
+  pkgFullName !== pkgShortName ? [`${pkgFullName}-webui`, `${pkgShortName}-webui`] : [`${pkgFullName}-webui`]
+
+function findWebUiDir(startDir) {
+  const packageDir = path.resolve(startDir, "..")
+  const parentDir = path.dirname(packageDir)
+  const enclosingNodeModules =
+    path.basename(parentDir).startsWith("@") && path.basename(path.dirname(parentDir)) === "node_modules"
+      ? path.dirname(parentDir)
+      : path.basename(parentDir) === "node_modules"
+        ? parentDir
+        : path.join(parentDir, "node_modules")
+
+  // 1. Prefer a sibling `@coding-chimera/chimera-webui` in the same enclosing
+  //    `node_modules` so standalone `npm install -g @coding-chimera/chimera-webui`
+  //    upgrades win over any older copy nested inside `@coding-chimera/chimera`.
+  for (const name of webuiPkgNames) {
+    const sibling = path.join(enclosingNodeModules, name, "dist")
+    if (fs.existsSync(path.join(sibling, "index.html"))) return sibling
+  }
+
+  // 2. Next check a copy nested directly inside `@coding-chimera/chimera/node_modules`.
+  for (const name of webuiPkgNames) {
+    const nested = path.join(packageDir, "node_modules", name, "dist")
+    if (fs.existsSync(path.join(nested, "index.html"))) return nested
+  }
+
+  // 3. Walk upward nearest-first for hoisted workspace / monorepo layouts.
+  let current = parentDir
+  for (;;) {
+    for (const name of webuiPkgNames) {
+      const direct = path.join(current, name, "dist")
+      if (fs.existsSync(path.join(direct, "index.html"))) return direct
+      const modules = path.join(current, "node_modules", name, "dist")
+      if (fs.existsSync(path.join(modules, "index.html"))) return modules
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return
+    current = parent
+  }
+}
+
+const webuiPackageDir = findWebUiDir(scriptDir)
+
 function run(target) {
   const env = { ...process.env }
   delete env.CHIMERA_PLAYWRIGHT_CORE_ENTRY
   if (playwrightCoreEntry) env.CHIMERA_PLAYWRIGHT_CORE_ENTRY = playwrightCoreEntry
+  delete env.CHIMERA_WEBUI_PACKAGE_DIR
+  if (webuiPackageDir) env.CHIMERA_WEBUI_PACKAGE_DIR = webuiPackageDir
   const result = childProcess.spawnSync(target, process.argv.slice(2), {
     stdio: "inherit",
     env,
@@ -51,10 +100,6 @@ const envPath = chimeraEnv("BIN_PATH")
 if (envPath) {
   run(envPath)
 }
-
-const ownPkg = JSON.parse(fs.readFileSync(packagePath, "utf8"))
-const pkgShortName = (ownPkg.name || "@coding-chimera/chimera").split("/").pop()
-const pkgFullName = ownPkg.name || "@coding-chimera/chimera"
 
 
 const platformMap = {

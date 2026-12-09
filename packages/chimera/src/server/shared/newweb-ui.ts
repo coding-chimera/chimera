@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { gzipSync } from "node:zlib"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
@@ -6,12 +8,13 @@ import { Effect } from "effect"
 import { HttpServerResponse } from "effect/unstable/http"
 import { csp, cspForHtml } from "./ui"
 
-const embeddedNewWebUIPromise = Flag.OPENCODE_DISABLE_EMBEDDED_WEB_UI
-  ? Promise.resolve(null)
-  : // @ts-expect-error - generated file at build time
-    import("chimera-newweb-ui.gen.ts").then((module) => module.default as Record<string, string>).catch(() => null)
+declare const CHIMERA_BUNDLED_RUNTIME: boolean | undefined
 
-const MISSING_EMBEDDED_NEW_WEB_UI_MESSAGE = "Chimera NewWeb assets are not embedded in this build. Run the NewWeb dev server separately or rebuild Chimera with embedded WebUI assets."
+const WEBUI_PACKAGE_NAMES = ["@coding-chimera/chimera-webui", "chimera-webui"] as const
+const EXTERNAL_STAT_TTL_MS = 1000
+
+const MISSING_EMBEDDED_NEW_WEB_UI_MESSAGE =
+  "Chimera NewWeb assets are not installed. Install @coding-chimera/chimera-webui, set CHIMERA_WEBUI_DIR to a built NewWeb dist directory, or run the NewWeb dev server separately."
 
 /**
  * `assets/*` filenames carry a content hash from the WebUI build, so a release
@@ -33,32 +36,150 @@ type CachedAsset = {
   bytes: number
 }
 
-// Keyed by cache policy + embedded file, so a document and an asset can never
-// share an entry. Reset wholesale when a different embedded manifest is served,
-// which keeps test manifests (fresh temp files per case) from reading a stale
-// entry while production reuses the single generated manifest for the process
-// lifetime.
+type CachedExternalManifest = {
+  distDir: string
+  stamp: string
+  checkedAt: number
+  manifest: Record<string, string>
+}
+
+// Keyed by cache policy + file path, so a document and an asset can never
+// share an entry. Reset wholesale when a different manifest is served, which
+// keeps test manifests and hot-upgraded `@coding-chimera/chimera-webui`
+// installs from serving stale bytes without restarting `chimera web`.
 const assets = new Map<string, CachedAsset>()
 let manifest: Record<string, string> | undefined
 let cachedBytes = 0
+let cachedExternal: CachedExternalManifest | undefined
 
-export function embeddedNewWebUI() {
-  if (Flag.OPENCODE_DISABLE_EMBEDDED_WEB_UI) return Promise.resolve(null)
-  return embeddedNewWebUIPromise
+async function resolveDistDirectory(candidate: string): Promise<string | null> {
+  const directIndex = path.join(candidate, "index.html")
+  const directStat = await fs.stat(directIndex).catch(() => null)
+  if (directStat?.isFile()) return candidate
+
+  const nestedDist = path.join(candidate, "dist")
+  const nestedStat = await fs.stat(path.join(nestedDist, "index.html")).catch(() => null)
+  if (nestedStat?.isFile()) return nestedDist
+
+  return null
 }
 
-export function newWebAssetPath(path: string) {
-  const stripped = path.replace(/^\//, "")
+async function discoverExecAdjacentWebUiDir(execPath = process.execPath): Promise<string | null> {
+  let current = path.dirname(execPath)
+  for (;;) {
+    for (const pkgName of WEBUI_PACKAGE_NAMES) {
+      const sibling = path.join(current, pkgName, "dist")
+      const siblingStat = await fs.stat(path.join(sibling, "index.html")).catch(() => null)
+      if (siblingStat?.isFile()) return sibling
+
+      const nested = path.join(current, "node_modules", pkgName, "dist")
+      const nestedStat = await fs.stat(path.join(nested, "index.html")).catch(() => null)
+      if (nestedStat?.isFile()) return nested
+    }
+    const parent = path.dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return null
+}
+
+async function resolveWebUiDistDir(): Promise<string | null> {
+  const explicitDir = Flag.OPENCODE_WEBUI_DIR?.trim()
+  if (explicitDir) {
+    return resolveDistDirectory(path.resolve(explicitDir))
+  }
+
+  const launcherDir = Flag.OPENCODE_WEBUI_PACKAGE_DIR?.trim()
+  if (launcherDir) {
+    const resolved = await resolveDistDirectory(path.resolve(launcherDir))
+    if (resolved) return resolved
+  }
+
+  const adjacent = await discoverExecAdjacentWebUiDir()
+  if (adjacent) return adjacent
+
+  if (typeof CHIMERA_BUNDLED_RUNTIME === "undefined") {
+    const checkoutDist = path.resolve(import.meta.dir, "../../../../newweb/dist")
+    const resolved = await resolveDistDirectory(checkoutDist)
+    if (resolved) return resolved
+  }
+
+  return null
+}
+
+export async function loadNewWebUIManifestFromDir(
+  distDir: string,
+  options?: { forceRefresh?: boolean },
+): Promise<Record<string, string> | null> {
+  const normalizedDir = path.resolve(distDir)
+  const now = performance.now()
+  if (
+    !options?.forceRefresh &&
+    cachedExternal &&
+    cachedExternal.distDir === normalizedDir &&
+    now - cachedExternal.checkedAt < EXTERNAL_STAT_TTL_MS
+  ) {
+    return cachedExternal.manifest
+  }
+
+  const indexStat = await fs.stat(path.join(normalizedDir, "index.html")).catch(() => null)
+  if (!indexStat?.isFile()) return null
+
+  const stamp = `${normalizedDir}\u0000${indexStat.mtimeMs}\u0000${indexStat.size}`
+  if (!options?.forceRefresh && cachedExternal && cachedExternal.distDir === normalizedDir && cachedExternal.stamp === stamp) {
+    cachedExternal.checkedAt = now
+    return cachedExternal.manifest
+  }
+
+  const entries = await fs.readdir(normalizedDir, { recursive: true, withFileTypes: true }).catch(() => null)
+  if (!entries) return null
+
+  const nextManifest: Record<string, string> = {}
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.endsWith(".map")) continue
+    const fullPath = path.join(entry.parentPath, entry.name)
+    const rel = path.relative(normalizedDir, fullPath).replaceAll("\\", "/")
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue
+    nextManifest[rel] = fullPath
+  }
+
+  if (!Object.hasOwn(nextManifest, "index.html")) return null
+
+  cachedExternal = {
+    distDir: normalizedDir,
+    stamp,
+    checkedAt: now,
+    manifest: nextManifest,
+  }
+  return nextManifest
+}
+
+export function resetNewWebUICache() {
+  cachedExternal = undefined
+  manifest = undefined
+  assets.clear()
+  cachedBytes = 0
+}
+
+export async function embeddedNewWebUI(): Promise<Record<string, string> | null> {
+  if (Flag.OPENCODE_DISABLE_EMBEDDED_WEB_UI) return null
+  const distDir = await resolveWebUiDistDir()
+  if (!distDir) return null
+  return loadNewWebUIManifestFromDir(distDir)
+}
+
+export function newWebAssetPath(requestPath: string) {
+  const stripped = requestPath.replace(/^\//, "")
   if (!stripped) return "index.html"
   return stripped
 }
 
 export function resolveNewWebUIFile(requestPath: string, embeddedWebUI: Record<string, string>) {
   const assetPath = newWebAssetPath(requestPath)
-  const file = embeddedWebUI[assetPath]
+  const file = Object.hasOwn(embeddedWebUI, assetPath) ? embeddedWebUI[assetPath] : undefined
   if (file) return file
   if (assetPath.startsWith("assets/") || assetPath.split("/").at(-1)?.includes(".")) return null
-  return embeddedWebUI["index.html"] ?? null
+  return Object.hasOwn(embeddedWebUI, "index.html") ? embeddedWebUI["index.html"]! : null
 }
 
 function missingEmbeddedNewWebUI() {
@@ -179,7 +300,7 @@ function assetKey(requestPath: string, file: string) {
 }
 
 /**
- * Cached response for an embedded asset, or undefined when its bytes are not
+ * Cached response for a WebUI asset, or undefined when its bytes are not
  * cached yet and the caller has to read them with its own filesystem and pass
  * them to `cacheNewWebAsset`. Both HTTP backends share this policy so their
  * cache headers cannot drift apart.
@@ -212,7 +333,7 @@ function effectResponse(asset: NewWebAsset) {
 
 export function serveEmbeddedNewWebUIEffect(
   requestPath: string,
-  fs: AppFileSystem.Interface,
+  appFs: AppFileSystem.Interface,
   embeddedWebUI: Record<string, string>,
   request?: RequestHeaders,
 ) {
@@ -222,7 +343,7 @@ export function serveEmbeddedNewWebUIEffect(
   const hit = cachedNewWebAsset(requestPath, embeddedWebUI, request)
   if (hit) return Effect.succeed(effectResponse(hit))
 
-  return fs.readFile(file).pipe(
+  return appFs.readFile(file).pipe(
     Effect.map((body) => effectResponse(cacheNewWebAsset(requestPath, embeddedWebUI, file, body, request))),
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(notFound())),
   )
@@ -234,8 +355,8 @@ export function serveNewWebUIEffect(
 ) {
   return Effect.gen(function* () {
     const embeddedWebUI = yield* Effect.promise(() => embeddedNewWebUI())
-    const path = new URL(request.url, "http://localhost").pathname
-    if (embeddedWebUI) return yield* serveEmbeddedNewWebUIEffect(path, services.fs, embeddedWebUI, request)
+    const requestPath = new URL(request.url, "http://localhost").pathname
+    if (embeddedWebUI) return yield* serveEmbeddedNewWebUIEffect(requestPath, services.fs, embeddedWebUI, request)
     return missingEmbeddedNewWebUI()
   })
 }
