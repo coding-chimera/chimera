@@ -344,7 +344,11 @@ function parseEvents(stdout: string, run: ParsedRun): void {
     switch (event.type) {
       case "prompt_stats": {
         const fingerprints = event.stats?.fingerprints
-        if (typeof fingerprints?.request === "string") run.prefixHashes.push(fingerprints.request)
+        // Prefix stability is a property of the system bytes and the wire tool
+        // array only; the chained `request` id also folds history, runtime and
+        // the current message, which change every step by design.
+        if (typeof fingerprints?.system === "string" && typeof fingerprints?.tools === "string")
+          run.prefixHashes.push(`${fingerprints.system}:${fingerprints.tools}`)
         break
       }
       case "step_finish": {
