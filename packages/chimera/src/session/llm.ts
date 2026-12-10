@@ -1,6 +1,6 @@
 import { Provider } from "@/provider/provider"
 import * as Log from "@opencode-ai/core/util/log"
-import { Context, Effect, Layer, Record } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, NoSuchToolError, Output, type JSONSchema7, type ModelMessage, type Tool, tool, jsonSchema } from "ai"
 import { openai } from "@ai-sdk/openai"
@@ -11,6 +11,12 @@ import { ModelPolicy } from "@/provider/model-policy"
 import { NativeLLMGating } from "@/provider/sdk/native-llm/gating"
 import { NativeLLMLanguageModel } from "@/provider/sdk/native-llm/language-model"
 import { Config } from "@/config/config"
+import { randomUUID } from "crypto"
+import { ConfigHarnessMM } from "@/config/harnessmm"
+import { HarnessMM } from "./harnessmm/service"
+import { HarnessMMContracts } from "./harnessmm/contracts"
+import * as HarnessMMLedger from "./harnessmm/ledger"
+import { HarnessMMPrefix } from "./harnessmm/prefix"
 import { InstanceState } from "@/effect/instance-state"
 import type { Agent } from "@/agent/agent"
 import { lowestNonUltraVariant } from "@/agent/subagent-capability-prior"
@@ -251,6 +257,7 @@ export function systemSegments(
   },
   multiAgent: string | undefined,
   variant: string | undefined,
+  harnessmm = false,
 ): SystemPrompt.Segment[] {
   return [
     // use agent prompt otherwise provider prompt
@@ -262,6 +269,13 @@ export function systemSegments(
     // branch: an agent.prompt override replaces the entire provider stack.
     ...(!input.agent.prompt ? SystemPrompt.capabilitySegments(input.tools) : []),
     ...(multiAgent ? [{ key: "policy/multi-agent", content: multiAgent }] : []),
+    // HarnessMM's contract is a constant, never a per-turn value: dates,
+    // counts, session ids and candidate state are forbidden in this segment.
+    // It rides the same Work Brief gate as the kernel itself: a session whose
+    // agent cannot maintain a brief has no anchor to plan against.
+    ...(harnessmm && !input.small && input.tools["workbrief"] !== undefined
+      ? [{ key: "policy/harnessmm", content: HarnessMMContracts.CONTRACT_TEXT }]
+      : []),
     ...(!input.small && !input.parentSessionID ? SystemPrompt.ultraVariantSegments(input.model, variant) : []),
     // any custom prompt passed into this call
     ...input.system.flatMap((content, index) => (content ? [{ key: `input/system/${index}`, content }] : [])),
@@ -281,7 +295,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/LL
 const live: Layer.Layer<
   Service,
   never,
-  Auth.Service | Config.Service | Provider.Service | Plugin.Service | Permission.Service | ContextEpoch.Service
+  | Auth.Service
+  | Config.Service
+  | Provider.Service
+  | Plugin.Service
+  | Permission.Service
+  | ContextEpoch.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -291,6 +310,10 @@ const live: Layer.Layer<
     const plugin = yield* Plugin.Service
     const perm = yield* Permission.Service
     const epoch = yield* ContextEpoch.Service
+    // Production wires HarnessMM through defaultLayer; harnesses that build the
+    // inner layer directly degrade to the inert path (None) instead of failing
+    // to typecheck.
+    const harnessmm = Option.getOrUndefined(yield* Effect.serviceOption(HarnessMM.Service))
 
     const run = Effect.fn("LLM.run")(function* (input: StreamRequest) {
       const l = log
@@ -351,6 +374,7 @@ const live: Layer.Layer<
         { ...input, tools: capabilityTools(tools, input, revealedCallable) },
         multiAgent,
         profile.key,
+        ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled,
       )
       // experimental.system_context: the first turn stores the assembled
       // baseline, later turns reuse it and inject source changes as an extra
@@ -712,6 +736,30 @@ const live: Layer.Layer<
       // a stale callback behind.
       if (!structuredOutput) input.structuredOutput = undefined
 
+      // HarnessMM prefix guard: hash the final system bytes and the final wire
+      // tool array (after hosted/native tool injection), then compare with the
+      // session baseline. A drift invalidates pending nodes but never blocks
+      // the request. Only agentic requests that can actually admit a plan
+      // define the prefix; title, compaction and structured-extraction
+      // requests run with a different (or empty) tool set and would otherwise
+      // look like drift. Delegated agentic requests keep their own per-session
+      // baseline, so a subagent with a Work Brief is covered too.
+      if (
+        harnessmm &&
+        ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled &&
+        !input.small &&
+        structuredOutput === undefined &&
+        tools["workbrief"] !== undefined
+      ) {
+        yield* harnessmm
+          .assertPrefix({
+            sessionID: input.sessionID,
+            messageID: input.user.id,
+            manifest: HarnessMMPrefix.compute(system, tools),
+          })
+          .pipe(Effect.catchCause(() => Effect.void))
+      }
+
       return streamText({
         // Copilot returns the authoritative billed amount only in provider-specific response fields.
         includeRawChunks: input.model.providerID.includes("github-copilot"),
@@ -855,6 +903,8 @@ const live: Layer.Layer<
       Stream.scoped(
         Stream.unwrap(
           Effect.gen(function* () {
+            const cfg = yield* config.get()
+            const mm = ConfigHarnessMM.resolve(cfg.experimental?.harnessmm)
             const ctrl = yield* Effect.acquireRelease(
               Effect.sync(() => new AbortController()),
               (ctrl) => Effect.sync(() => ctrl.abort()),
@@ -864,11 +914,79 @@ const live: Layer.Layer<
               ...input,
               abort: input.abort ? AbortSignal.any([input.abort, ctrl.signal]) : ctrl.signal,
             }
-            const result = yield* run(request)
+            const requestID = `harnessmm:request:${input.sessionID}:${input.user.id}:${randomUUID()}`
+            if (mm.enabled)
+              HarnessMMLedger.startRequest({
+                id: requestID,
+                sessionID: input.sessionID,
+                messageID: input.user.id,
+                category: HarnessMMLedger.requestCategory({
+                  small: input.small,
+                  agent: input.agent.name,
+                  structured: input.structuredOutput !== undefined,
+                  parentSessionID: input.parentSessionID,
+                }),
+                providerID: input.model.providerID,
+                modelID: input.model.id,
+                kind: input.model.wire_api ?? "chat",
+                now: Date.now(),
+              })
+            const result = yield* run(request).pipe(
+              Effect.catchCause((cause) => {
+                if (mm.enabled) HarnessMMLedger.finishRequest(requestID, "error", Date.now())
+                return Effect.failCause(cause)
+              }),
+            )
 
-            const events = Stream.fromAsyncIterable(result.fullStream, (e) =>
+            const rawEvents = Stream.fromAsyncIterable(result.fullStream, (e) =>
               e instanceof Error ? e : new Error(String(e)),
             )
+            let usageSeq = 0
+            let finished = false
+            const finish = (status: "ok" | "error" | "interrupted" | "timeout") => {
+              if (finished) return
+              finished = true
+              HarnessMMLedger.finishRequest(requestID, status, Date.now())
+            }
+            const events = !mm.enabled
+              ? rawEvents
+              : rawEvents.pipe(
+                  Stream.tap((event) => {
+                    if (event.type !== "finish-step") return Effect.void
+                    const number = (value: unknown) =>
+                      typeof value === "number" && Number.isFinite(value) ? value : 0
+                    const usage = event.usage
+                    const cacheRead = number(
+                      usage.inputTokenDetails?.cacheReadTokens ?? usage.cachedInputTokens,
+                    )
+                    const cacheWrite = number(
+                      usage.inputTokenDetails?.cacheWriteTokens ??
+                        event.providerMetadata?.anthropic?.cacheCreationInputTokens,
+                    )
+                    const reasoning = number(
+                      usage.outputTokenDetails?.reasoningTokens ?? usage.reasoningTokens,
+                    )
+                    HarnessMMLedger.recordUsage({
+                      id: `${requestID}:usage:${usageSeq++}`,
+                      requestID,
+                      sessionID: input.sessionID,
+                      messageID: input.user.id,
+                      input: Math.max(0, number(usage.inputTokens) - cacheRead - cacheWrite),
+                      cacheRead,
+                      cacheWrite,
+                      output: Math.max(0, number(usage.outputTokens) - reasoning),
+                      reasoning,
+                      now: Date.now(),
+                    })
+                    return Effect.void
+                  }),
+                  Stream.onExit((exit) =>
+                    Effect.sync(() => {
+                      if (Exit.isSuccess(exit)) return finish("ok")
+                      finish(Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "error")
+                    }),
+                  ),
+                )
             // run() clears structuredOutput when it could not attach `output`
             // (tools present, non-native provider), so this only fires for the
             // tool-free extraction request.
@@ -902,6 +1020,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Provider.defaultLayer),
     Layer.provide(Plugin.defaultLayer),
     Layer.provide(ContextEpoch.defaultLayer),
+    Layer.provide(HarnessMM.defaultLayer),
   ),
 )
 

@@ -38,6 +38,7 @@ import { getGraphDataRootInfo, type IndexProgress } from "@/graph"
 import { Question } from "@/question"
 import { pathToFileURL, fileURLToPath } from "url"
 import { Config } from "@/config/config"
+import { ConfigHarnessMM } from "@/config/harnessmm"
 import { ConfigSubagentRouting } from "@/config/subagent-routing"
 import { ConfigDelegation } from "@/config/delegation"
 import { Auth } from "@/auth"
@@ -91,6 +92,10 @@ import * as Database from "@/storage/db"
 import { NotFoundError } from "@/storage/storage"
 import { SessionTable, WorkBriefTable } from "@/storage/tables/session.sql"
 import { Memory } from "@/memory/memory"
+import { HarnessMM } from "./harnessmm/service"
+import { HarnessMMAnchor } from "./harnessmm/anchor"
+import { compile } from "./harnessmm/compiler"
+import { augmentPlanSchema, hashJson, isCarrierTool, readPlan, routeHash, stripPlan } from "./harnessmm/contracts"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -492,6 +497,7 @@ export const layer = Layer.effect(
     const instruction = yield* Instruction.Service
     const state = yield* SessionRunState.Service
     const background = yield* Effect.serviceOption(BackgroundJob.Service)
+    const harnessmm = Option.getOrUndefined(yield* Effect.serviceOption(HarnessMM.Service))
     const activity = yield* SessionActivity.Service
     const revert = yield* SessionRevert.Service
     const summary = yield* SessionSummary.Service
@@ -1304,12 +1310,79 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           "chimera_predesign",
         )
 
+      const cfg = yield* config.get()
+      const mm = ConfigHarnessMM.resolve(cfg.experimental?.harnessmm)
+      // Live JSON schemas are captured before the defer filter; the compiler
+      // validates every candidate argument against the same schema the wire
+      // tool uses (never the augmented carrier schema).
+      const liveSchemas = new Map<string, unknown>()
+      // The kernel is only meaningful where the model can also maintain the
+      // Work Brief. Without that tool the anchor is a constant empty hash, so
+      // plans (and their receipts) stay off in that session.
+      let plansEnabled = false
+
+      const admitPlan = Effect.fnUntraced(function* (planInput: {
+        plan: unknown
+        tool: string
+        args: Record<string, unknown>
+        callID: string
+      }) {
+        if (!harnessmm || !plansEnabled) return
+        const brief = yield* workBrief.get(session.id)
+        if (mm.abstainOnOpenQuestions && brief.openQuestions.length > 0) return
+        const anchor = HarnessMMAnchor.fromBrief(brief, Date.now())
+        const compiled = yield* compile({
+          plan: planInput.plan,
+          root: { tool: planInput.tool, args: planInput.args, callID: planInput.callID },
+          liveSchemas,
+          limits: {
+            maximumCandidates: mm.maximumCandidates,
+            maximumFastSteps: mm.maximumFastSteps,
+            minimumChain: mm.minimumChain,
+          },
+          now: Date.now(),
+        }).pipe(Effect.exit)
+        if (Exit.isFailure(compiled)) {
+          yield* Effect.logDebug("harnessmm plan rejected", compiled.cause)
+          return
+        }
+        const rh = routeHash({
+          providerID: model.providerID,
+          modelID: model.id,
+          agentName: agent.name,
+          variant: processor.message.variant,
+        })
+        const epoch = yield* harnessmm.epochFor({ sessionID: session.id, routeHash: rh })
+        const turnKey = processor.message.parentID
+        // A bank belongs to one (session, turn, route, epoch). Hashing the
+        // plan identity into that tuple keeps the same plan reusable in a
+        // later turn without sharing node state across turns.
+        const bankHash = hashJson({
+          graphHash: compiled.value.graphHash,
+          sessionID: session.id,
+          turnKey,
+          routeHash: rh,
+          epoch,
+        })
+        yield* harnessmm.admit({
+          bank: { ...compiled.value, graphHash: bankHash, epoch, anchor },
+          key: { sessionID: session.id, turnKey, routeHash: rh },
+        })
+      })
+
       const context = (args: any, options: ToolExecutionOptions): Tool.Context => ({
         sessionID: session.id,
         abort: options.abortSignal ? AbortSignal.any([input.abort, options.abortSignal]) : input.abort,
         messageID: processor.message.id,
         callID: options.toolCallId,
-        extra: { model, bypassAgentCheck, promptOps, readDedupMessages: messages, chimeraPredesignAvailable },
+        extra: {
+          model,
+          bypassAgentCheck,
+          promptOps,
+          readDedupMessages: messages,
+          chimeraPredesignAvailable,
+          ...(plansEnabled ? { harnessmm: true } : {}),
+        },
         agent: agent.name,
         messages: contextMessages,
         metadata: (val) =>
@@ -1397,11 +1470,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // Wire JSON schema per deferred tool, so the OpenAI-native tool_search
       // can hand the model the exact definition the registry would have sent.
       const deferredSchemas: Record<string, JSONObject> = {}
-      for (const item of yield* registry.tools({
+      const registryTools = yield* registry.tools({
         modelID: ModelID.make(model.api.id),
         providerID: model.providerID,
         agent,
-      })) {
+      })
+      // The plan compiler may only accept tools the model can actually call
+      // this turn: a denied, per-message-disabled, or deferred-hidden tool has
+      // no wire entry, so a bypass on it would sidestep the permission filter
+      // that removed it in the first place.
+      const disabledTools = Permission.disabled(
+        registryTools.map((item) => item.id),
+        Permission.merge(agent.permission, session.permission ?? []),
+      )
+      plansEnabled =
+        mm.enabled && input.tools?.["workbrief"] !== false && !disabledTools.has("workbrief")
+      for (const item of registryTools) {
         const deferred = toolSearch.isDeferred(item.id)
         // Schema is captured before the defer filter: the native gateway hands
         // the model definitions for tools that are still hidden this turn.
@@ -1411,25 +1495,42 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           deferredHidden.push(item.id)
           continue
         }
+        // Revealed-but-unpromoted deferred tools execute through the repair
+        // path, not through `tools`, which is all the bypass runner can reach.
+        const callable =
+          input.tools?.[item.id] !== false &&
+          !disabledTools.has(item.id) &&
+          (!deferred || isPromotedReveal(revealTimes.get(item.id), compactionTime))
+        if (callable) liveSchemas.set(item.id, schema)
+        const wireSchema = plansEnabled && isCarrierTool(item.id) ? augmentPlanSchema(schema) : schema
         const built = tool({
           description: item.description,
-          inputSchema: jsonSchema(schema),
+          inputSchema: jsonSchema(wireSchema as JSONSchema7),
           execute(args, options) {
-            const ctx = context(args, options)
+            const nativeArgs = plansEnabled ? stripPlan(item.id, args) : args
+            const plan = plansEnabled ? readPlan(item.id, args) : undefined
+            const ctx = context(nativeArgs, options)
             return run.promise(
               executeGuarded(
                 options.toolCallId,
                 ctx.abort,
                 Effect.gen(function* () {
+                  if (plan !== undefined)
+                    yield* admitPlan({
+                      plan,
+                      tool: item.id,
+                      args: (nativeArgs ?? {}) as Record<string, unknown>,
+                      callID: options.toolCallId,
+                    }).pipe(Effect.ignore)
                   yield* plugin.trigger(
                     "tool.execute.before",
                     { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
-                    { args },
+                    { args: nativeArgs },
                   )
                   if (/^(?:webfetch|websearch|browser(?:_|$)|hosted[_-]?search)/i.test(item.id)) {
                     yield* memory.markPolluted(ctx.sessionID, `external tool: ${item.id}`)
                   }
-                  const result = yield* item.execute(args, ctx)
+                  const result = yield* item.execute(nativeArgs ?? {}, ctx)
                   const output = {
                     ...result,
                     attachments: result.attachments?.map((attachment) => ({
@@ -1441,7 +1542,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   }
                   yield* plugin.trigger(
                     "tool.execute.after",
-                    { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID, args },
+                    { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID, args: nativeArgs },
                     output,
                   )
                   if (ctx.abort.aborted) {
@@ -1449,7 +1550,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   }
                   return output
                 }),
-                args,
+                nativeArgs,
               ),
             )
           },
@@ -3295,6 +3396,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               auto: task.part.auto,
               overflow: task.part.overflow,
             })
+            // A compaction is a context boundary: every pending HarnessMM node
+            // belongs to the old epoch. The epoch counter is bumped before the
+            // next loop iteration can admit or dispatch anything.
+            if (harnessmm) yield* harnessmm.noteCompaction({ sessionID, remote: false }).pipe(Effect.ignore)
             // A compaction can install or replace the remote part the replay
             // cache was resolved from; drop it so the next iteration re-resolves.
             remoteCompactionCache = undefined
@@ -4156,6 +4261,7 @@ export const defaultLayer = Layer.suspend(() =>
         Agent.defaultLayer,
         SystemPrompt.defaultLayer,
         LLM.defaultLayer,
+        HarnessMM.defaultLayer,
         Bus.layer,
         CrossSpawnSpawner.defaultLayer,
       ),

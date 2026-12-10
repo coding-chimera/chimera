@@ -1,0 +1,1 @@
+Look up the host-authenticated receipt recorded for one tool call id. Use it to verify which callback ran, whether the physical-request ledger contains a matching request, and which recent substitution certificates exist. Read-only.

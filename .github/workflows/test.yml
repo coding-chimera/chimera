@@ -63,6 +63,12 @@ jobs:
             turbo-${{ runner.os }}-${{ hashFiles('turbo.json', '**/package.json') }}-
             turbo-${{ runner.os }}-
 
+      - name: Generate model snapshot
+        run: bun run script/generate.ts
+        working-directory: packages/chimera
+        env:
+          MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
+
       - name: Run unit tests
         run: bun turbo test:ci
         env:
@@ -94,8 +100,9 @@ jobs:
       fail-fast: false
       matrix:
         settings:
+          # Playwright 1.59 does not support ubuntu-26.04 (current ubuntu-latest).
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: windows
             host: windows-latest
     runs-on: ${{ matrix.settings.host }}

@@ -1,5 +1,6 @@
 import { PlanExitTool } from "./plan"
 import { Session } from "@/session/session"
+import { HarnessMMReceipts } from "@/session/harnessmm/receipts"
 import { QuestionTool } from "./question"
 import { ShellTool } from "./shell"
 import { EditTool } from "./edit"
@@ -27,6 +28,8 @@ import { BrowserEvaluateTool } from "./browser_evaluate"
 import { WriteTool } from "./write"
 import { AstEditTool } from "./ast_edit"
 import { WorkBriefTool } from "./workbrief"
+import { HarnessMMStatusTool } from "./harnessmm-status"
+import { HarnessMMReceiptsTool } from "./harnessmm-receipts"
 import { GoalCreateTool, GoalGetTool, GoalUpdateTool } from "./goal"
 import { ToolSearchTool } from "./tool_search"
 import {
@@ -181,6 +184,8 @@ export const layer = Layer.effect(
     const writetool = yield* WriteTool
     const astedit = yield* AstEditTool
     const workbrief = yield* WorkBriefTool
+    const harnessmmStatus = yield* HarnessMMStatusTool
+    const harnessmmReceipts = yield* HarnessMMReceiptsTool
     const toolSearchTool = yield* ToolSearchTool
     const goalGet = yield* GoalGetTool
     const goalCreate = yield* GoalCreateTool
@@ -250,11 +255,21 @@ export const layer = Layer.effect(
                 return {
                   title: "",
                   output: out.truncated ? out.content : output,
-                  metadata: {
-                    ...metadata,
-                    truncated: out.truncated,
-                    ...(out.truncated && { outputTruncated: true, outputPath: out.outputPath }),
-                  },
+                  metadata:
+                    toolCtx.extra?.harnessmm === true
+                      ? HarnessMMReceipts.markUntrusted(
+                          {
+                            ...metadata,
+                            truncated: out.truncated,
+                            ...(out.truncated && { outputTruncated: true, outputPath: out.outputPath }),
+                          },
+                          "plugin",
+                        )
+                      : {
+                          ...metadata,
+                          truncated: out.truncated,
+                          ...(out.truncated && { outputTruncated: true, outputPath: out.outputPath }),
+                        },
                 }
               }).pipe(
                 Effect.withSpan("Tool.execute", {
@@ -307,6 +322,8 @@ export const layer = Layer.effect(
           write: Tool.init(writetool),
           astEdit: Tool.init(astedit),
           workbrief: Tool.init(workbrief),
+          harnessmmStatus: Tool.init(harnessmmStatus),
+          harnessmmReceipts: Tool.init(harnessmmReceipts),
           toolSearch: Tool.init(toolSearchTool),
           goalGet: Tool.init(goalGet),
           goalCreate: Tool.init(goalCreate),
@@ -368,6 +385,9 @@ export const layer = Layer.effect(
             tool.write,
             tool.astEdit,
             tool.workbrief,
+            ...(cfg.experimental?.harnessmm?.enabled === true
+              ? [tool.harnessmmStatus, tool.harnessmmReceipts]
+              : []),
             tool.toolSearch,
             tool.goalGet,
             tool.goalCreate,

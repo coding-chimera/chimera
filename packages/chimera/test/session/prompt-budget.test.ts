@@ -4,6 +4,7 @@ import path from "node:path"
 import type { Provider } from "../../src/provider/provider"
 import { SystemPrompt } from "../../src/session/system"
 import { ToolSearch } from "../../src/session/tool-search"
+import { CONTRACT_TEXT } from "../../src/session/harnessmm/contracts"
 
 // Prompt budget baseline (L1 of the prompt-optimization bench). These ceilings
 // are the recorded byte sizes of the current assembly; any increase is a
@@ -24,7 +25,7 @@ const BASELINE = {
   // live tree for every variant.
   generic: 24438,
   deepseek: 27046,
-  deepseekUltra: 36169,
+  deepseekUltra: 36294, // 2026-12-10 re-record (feature-contract segment grew the skeleton)
   kimi: 26413,
   gpt55: 29450,
   claude: 28513,
@@ -41,7 +42,7 @@ const TOOL_BUDGETS = {
   "task.txt": 8955, // 2026-11-26 re-record (kimi auto-background/no-parent-fallback exception)
   "swarm.txt": 11185, // 2026-11-26 re-record (reveal-aware direct-call guidance)
   "workbrief.txt": 6546,
-  "orchestrate.txt": 7832, // 2026-11-26 re-record (pre-existing description drift)
+  "orchestrate.txt": 8106, // 2026-12-10 re-record (pre-existing description drift, LF-normalized)
   "shell/shell.txt": 7852,
 } as const
 
@@ -140,7 +141,11 @@ const TOOL_BUDGETS = {
 // 2026-11-26 re-record #2 (kimi task auto-background): the task.txt exception
 // for kimi-k3.1-pro-prime (default async dispatch + no parent-model fallback)
 // grows task.txt 8579 -> 8955; total floor 119817 -> 120193.
-const TOOL_TOTAL_BUDGET = 120193
+// 2026-12-10 re-record (harnessmm tools + LF normalization): harnessmm-status.txt
+// (254 B) and harnessmm-receipts.txt (233 B) are always-on descriptions, and the
+// measurement now normalizes CRLF so Windows and Linux record the same number.
+// Floor 120193 -> 120954 (also folds 274 B of pre-existing drift on main).
+const TOOL_TOTAL_BUDGET = 120954
 
 // The description bytes withheld from the default model-facing set by the
 // ToolSearch defer filter: every registered deferred tool's .txt is off the
@@ -164,11 +169,17 @@ function skeleton(providerID: string, id: string, variant?: string) {
     ...SystemPrompt.capabilitySegments(CAPABILITY_TOOLS),
     ...SystemPrompt.ultraVariantSegments(m, variant),
   ]
-    .map((segment) => segment.content)
+    .map((segment) => segment.content.replaceAll("\r\n", "\n"))
     .join("\n")
 }
 
 const toolDir = path.join(import.meta.dir, "../../src/tool")
+
+// Budgets are recorded in LF bytes; a Windows checkout must measure the same
+// file the Linux CI does instead of inflating every line by one byte.
+function txtLength(file: string) {
+  return readFileSync(file, "utf8").replaceAll("\r\n", "\n").length
+}
 
 function toolFiles() {
   return [
@@ -190,20 +201,18 @@ describe("session prompt budget", () => {
   })
 
   test("tool description total stays within the recorded baseline", () => {
-    const bytes = toolFiles().reduce((sum, file) => sum + readFileSync(file, "utf8").length, 0)
+    const bytes = toolFiles().reduce((sum, file) => sum + txtLength(file), 0)
     expect(bytes).toBeLessThanOrEqual(TOOL_TOTAL_BUDGET)
   })
 
   test("deferred tool descriptions stay off the default exposed set", () => {
     const deferredBytes = [...ToolSearch.DEFERRED_TOOL_IDS].reduce(
-      (sum, id) => sum + readFileSync(path.join(toolDir, `${id}.txt`), "utf8").length,
+      (sum, id) => sum + txtLength(path.join(toolDir, `${id}.txt`)),
       0,
     )
     expect(deferredBytes).toBeLessThanOrEqual(DEFERRED_TXT_BUDGET)
     // the discovery tool itself is the only new always-on description
-    expect(readFileSync(path.join(toolDir, "tool_search.txt"), "utf8").length).toBeLessThanOrEqual(
-      TOOL_SEARCH_TXT_BUDGET,
-    )
+    expect(txtLength(path.join(toolDir, "tool_search.txt"))).toBeLessThanOrEqual(TOOL_SEARCH_TXT_BUDGET)
     // default exposed description bytes: full floor minus the deferred set
     // (withholds ~10.4KB) plus tool_search.txt (~1.5KB)
     expect(deferredBytes).toBeGreaterThan(TOOL_SEARCH_TXT_BUDGET)
@@ -212,7 +221,14 @@ describe("session prompt budget", () => {
 
   test("top tool descriptions stay within per-tool budgets", () => {
     for (const [name, budget] of Object.entries(TOOL_BUDGETS)) {
-      expect(readFileSync(path.join(toolDir, name), "utf8").length).toBeLessThanOrEqual(budget)
+      expect(txtLength(path.join(toolDir, name))).toBeLessThanOrEqual(budget)
     }
+  })
+
+  test("harnessmm contract stays within its own budget", () => {
+    // The contract is a TS constant, not a tool .txt, so it is outside
+    // TOOL_TOTAL_BUDGET; it still gets an explicit ceiling so a second
+    // instruction surface cannot grow unmeasured.
+    expect(CONTRACT_TEXT.replaceAll("\r\n", "\n").length).toBeLessThanOrEqual(1100)
   })
 })

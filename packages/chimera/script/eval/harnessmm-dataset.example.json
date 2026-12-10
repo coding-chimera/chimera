@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "harnessmm-eval-smoke",
+  "tasks": [
+    {
+      "id": "smoke-train-list",
+      "split": "TRAIN",
+      "prompt": "List the files in the current directory and report how many there are. Do not modify anything."
+    },
+    {
+      "id": "smoke-val-write-read",
+      "split": "VAL",
+      "prompt": "Create a file named harnessmm-eval-check.txt whose only content is the word ok, then read it back and report its content.",
+      "verify": "bun -e \"const fs=require('fs');process.exit(fs.existsSync('harnessmm-eval-check.txt')?0:1)\""
+    },
+    {
+      "id": "smoke-test-echo",
+      "split": "TEST",
+      "prompt": "Run the shell command echo harnessmm-eval and report its exact stdout. Do not modify anything."
+    }
+  ]
+}

@@ -609,7 +609,7 @@ describe("session.system capability segments", () => {
       user: {},
       tools: {},
     } as unknown as Parameters<typeof LLM.systemSegments>[0]
-    const keysFor = (tools: Record<string, unknown>, agentPrompt?: string): string[] =>
+    const keysFor = (tools: Record<string, unknown>, agentPrompt?: string, harnessmm = false): string[] =>
       LLM.systemSegments(
         {
           ...base,
@@ -618,6 +618,7 @@ describe("session.system capability segments", () => {
         } as unknown as Parameters<typeof LLM.systemSegments>[0],
         undefined,
         undefined,
+        harnessmm,
       ).map((segment) => segment.key)
 
     expect(keysFor(capabilityTools)).toEqual([
@@ -629,6 +630,10 @@ describe("session.system capability segments", () => {
     ])
     expect(keysFor({})).toEqual(["core/default", "core/workflow"])
     expect(keysFor({ read: {}, bash: {} })).toEqual(["core/default", "core/workflow"])
+    // The harnessmm contract rides the Work Brief gate: without the workbrief
+    // tool the session has no anchor to plan against.
+    expect(keysFor(capabilityTools, undefined, true)).toContain("policy/harnessmm")
+    expect(keysFor({ read: {}, bash: {} }, undefined, true)).not.toContain("policy/harnessmm")
     // An agent.prompt override replaces the entire provider stack, capability
     // segments included, even when the tools are present.
     expect(keysFor(capabilityTools, "You are a custom agent.")).toEqual(["agent/system"])
