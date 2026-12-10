@@ -52,7 +52,15 @@ export type AuthenticatedReceipt = {
   readonly finishedAt: number
 }
 
-export type CompileRule = "empty" | "root_fg_sync" | "bounds" | "dag" | "no_root_duplicate" | "tool_and_args" | "guard_keys"
+export type CompileRule =
+  | "empty"
+  | "root_fg_sync"
+  | "bounds"
+  | "dag"
+  | "no_root_duplicate"
+  | "session_state"
+  | "tool_and_args"
+  | "guard_keys"
 
 export type CompileRejection = { readonly code: CompileRule; readonly detail: string; readonly nodeID?: string }
 
@@ -71,6 +79,7 @@ export type WorkBriefAnchor = {
   readonly confirmedDecisions: ReadonlyArray<string>
   readonly constraints: ReadonlyArray<string>
   readonly acceptanceCriteria: ReadonlyArray<string>
+  readonly openQuestions: ReadonlyArray<string>
   readonly closeout: ReadonlyArray<string>
   readonly capturedAt: number
 }
@@ -141,6 +150,15 @@ export type HarnessMMReceipt = {
 
 export const CARRIER_TOOLS = ["bash", "edit", "write", "apply_patch"] as const
 export type CarrierTool = (typeof CARRIER_TOOLS)[number]
+
+// Tools that mutate session steering state rather than physical state. A plan
+// node must never target one: executing the workbrief tool publishes
+// WorkBrief.Event.Updated, which invalidates the very graph that dispatched it.
+export const SESSION_STATE_TOOLS = ["workbrief"] as const
+
+export function isSessionStateTool(tool: string): boolean {
+  return (SESSION_STATE_TOOLS as ReadonlyArray<string>).includes(tool)
+}
 
 export const GUARD_KEYS = [
   "return_code",
@@ -222,6 +240,7 @@ export const CONTRACT_TEXT = [
   "<harnessmm_contract>",
   "A tool call may carry an optional `chisel_plan` object describing a small dependency graph of follow-up tool calls whose arguments are already fully known.",
   "Rules: the graph must be literal (no placeholders), acyclic, within the configured candidate limit (hard ceiling 16), and every candidate must name a tool visible in this session; `predecessor_id` is either `root` or another candidate id.",
+  "A plan is subordinate to the session Work Brief. If the brief records a constraint or acceptance criterion the plan would violate, or leaves an open question unresolved, omit `chisel_plan` instead of planning past it; plan candidates may not target `workbrief` itself.",
   "A candidate guard may only use host receipt fields this build can produce: return_code, json_equals, diagnostics_clean, or all of these. Other guard keys are rejected at compile time.",
   "Omit `chisel_plan` whenever any argument is still unknown. An omitted, empty, or rejected plan runs the normal tool call unchanged; the plan itself is never shown back to you in history.",
   "</harnessmm_contract>",

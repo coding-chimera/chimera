@@ -24,7 +24,7 @@ export const Info = Schema.Struct({
   }),
   abstainOnOpenQuestions: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Abstain from admitting a plan while the session Work Brief still has open questions. Defaults to false (MVP D19).",
+      "Abstain from admitting a plan while the session Work Brief still has open questions. Defaults to true: the brief's unresolved questions must stop the fast path.",
   }),
   tier: Schema.optional(Schema.Literals([1, 2])).annotate({
     description: "Selector tier. Tier 1 abstains unless exactly one candidate is eligible; tier 2 also requires a unique strong candidate. Defaults to 1.",
@@ -46,7 +46,7 @@ export const Defaults = {
   maximumCandidates: 8,
   maximumFastSteps: 8,
   minimumChain: 1,
-  abstainOnOpenQuestions: false,
+  abstainOnOpenQuestions: true,
   tier: 1 as const,
   bypass: true,
   oncePerGraph: false,

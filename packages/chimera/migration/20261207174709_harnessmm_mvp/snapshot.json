@@ -71,10 +71,6 @@
       "entityType": "tables"
     },
     {
-      "name": "harnessmm_brief_evidence",
-      "entityType": "tables"
-    },
-    {
       "name": "harnessmm_callback",
       "entityType": "tables"
     },
@@ -1835,96 +1831,6 @@
       "name": "created_at",
       "entityType": "columns",
       "table": "harnessmm_bank"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "id",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "session_id",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "graph_hash",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "certificate_id",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "commitment_index",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "commitment_hash",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "tool",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "exit_code",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "table": "harnessmm_brief_evidence"
     },
     {
       "type": "text",
@@ -4768,15 +4674,6 @@
         "id"
       ],
       "nameExplicit": false,
-      "name": "harnessmm_brief_evidence_pk",
-      "table": "harnessmm_brief_evidence",
-      "entityType": "pks"
-    },
-    {
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
       "name": "harnessmm_callback_pk",
       "table": "harnessmm_callback",
       "entityType": "pks"
@@ -5367,24 +5264,6 @@
       "name": "harnessmm_bank_key_idx",
       "entityType": "indexes",
       "table": "harnessmm_bank"
-    },
-    {
-      "columns": [
-        {
-          "value": "graph_hash",
-          "isExpression": false
-        },
-        {
-          "value": "created_at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "name": "harnessmm_brief_evidence_graph_idx",
-      "entityType": "indexes",
-      "table": "harnessmm_brief_evidence"
     },
     {
       "columns": [

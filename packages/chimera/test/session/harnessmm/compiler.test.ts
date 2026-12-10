@@ -37,6 +37,7 @@ function input(overrides: Partial<CompileInput> = {}): CompileInput {
     liveSchemas: new Map<string, unknown>([
       ["bash", bashSchema],
       ["read", readSchema],
+      ["workbrief", { type: "object", properties: {}, additionalProperties: true }],
     ]),
     limits: { maximumCandidates: 8, maximumFastSteps: 8, minimumChain: 1 },
     now: 1_700_000_000_000,
@@ -172,6 +173,16 @@ describe("HarnessMM compiler", () => {
     )
     expect(rejection.code).toBe("dag")
     expect(rejection.detail).toContain("reserved")
+  })
+
+  test("rejects a candidate that mutates session state", async () => {
+    const rejection = await expectRejection(
+      input({
+        plan: { candidates: [candidate({ tool: "workbrief", arguments: { constraints: ["only read"] } })] },
+      }),
+    )
+    expect(rejection.code).toBe("session_state")
+    expect(rejection.nodeID).toBe("c1")
   })
 
   test("rejects duplicate candidate ids", async () => {

@@ -9,9 +9,9 @@ The driver sets `experimental.harnessmm` through `OPENCODE_CONFIG_CONTENT` for e
 | Group | Configuration | Purpose |
 | --- | --- | --- |
 | `A0` | `{ enabled: false }` | Baseline; every path stays byte-identical to the pre-feature behavior. |
-| `A1` | `{ enabled: true, bypass: false }` | Plans compile and admit, but the model executes every step. |
-| `A2` | `{ enabled: true, oncePerGraph: true }` | At most one bypass per compiled graph, then the rest of the graph is discarded. |
-| `A3` | `{ enabled: true }` | Full MVP kernel. |
+| `A1` | `{ enabled: true, bypass: false, abstainOnOpenQuestions: false }` | Plans compile and admit, but the model executes every step. |
+| `A2` | `{ enabled: true, oncePerGraph: true, abstainOnOpenQuestions: false }` | At most one bypass per compiled graph, then the rest of the graph is discarded. |
+| `A3` | `{ enabled: true, abstainOnOpenQuestions: false }` | Full MVP kernel without the open-question abstain policy. |
 | `A4` | `{ enabled: true, abstainOnOpenQuestions: true }` | Full kernel plus the open-question abstain policy. |
 
 A0 must be measured before A1–A4: its cost variation coefficient is the reproducibility floor.

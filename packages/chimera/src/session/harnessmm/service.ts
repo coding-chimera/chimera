@@ -18,7 +18,6 @@ import {
   type CompiledNode,
   type EligibleSet,
   type InvalidateReason,
-  type WorkBriefAnchor,
 } from "./contracts"
 import * as Ledger from "./ledger"
 import { compare, type PrefixManifest } from "./prefix"
@@ -66,6 +65,7 @@ export interface Interface {
   readonly intercept: (input: {
     readonly key: BankKey
     readonly receipt?: AuthenticatedReceipt
+    readonly currentAnchorHash?: string
   }) => Effect.Effect<Bypass | undefined>
   readonly observeSettled: (input: {
     readonly callID: string
@@ -84,8 +84,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ha
 // disjoint, and the state is rebuilt from the ledger on restart.
 const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
 const dispatchByCall = new Map<string, Dispatch>()
-const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
 const graphSessions = new Map<string, string>()
+// Only banks admitted under the latest (turn, route, epoch) scope can still be
+// dispatched; older rows are history and must not drive anchor drift.
+const latestScopes = new Map<string, { turnKey: string; routeHash: string; epoch: string }>()
 const compaction = new Map<string, { seq: number; remote: number }>()
 const baselines = new Map<string, string>()
 const prefixBaselines = new Map<string, PrefixManifest>()
@@ -96,12 +98,12 @@ function forgetSession(sessionID: string) {
   for (const [graphHash, owner] of graphSessions) {
     if (owner !== sessionID) continue
     receipts.delete(graphHash)
-    anchorsByGraph.delete(graphHash)
     graphSessions.delete(graphHash)
   }
   for (const [callID, dispatch] of dispatchByCall) {
     if (dispatch.sessionID === sessionID) dispatchByCall.delete(callID)
   }
+  latestScopes.delete(sessionID)
   compaction.delete(sessionID)
   baselines.delete(sessionID)
   prefixBaselines.delete(sessionID)
@@ -111,11 +113,11 @@ function clearSessionReceipts(sessionID: string) {
   for (const [graphHash, owner] of graphSessions) {
     if (owner !== sessionID) continue
     receipts.get(graphHash)?.clear()
-    anchorsByGraph.delete(graphHash)
   }
   for (const [callID, dispatch] of dispatchByCall) {
     if (dispatch.sessionID === sessionID) dispatchByCall.delete(callID)
   }
+  latestScopes.delete(sessionID)
 }
 
 // A long-lived process must not accumulate one entry per session forever; the
@@ -123,6 +125,14 @@ function clearSessionReceipts(sessionID: string) {
 function evictIfNeeded() {
   while (baselines.size > MAX_TRACKED_SESSIONS) {
     const oldest = baselines.keys().next().value
+    if (oldest === undefined) return
+    forgetSession(oldest)
+  }
+  // latestScopes is populated on admit, which can happen before any prefix
+  // baseline exists; cap it independently so a session that only admits plans
+  // cannot grow the map without bound.
+  while (latestScopes.size > MAX_TRACKED_SESSIONS) {
+    const oldest = latestScopes.keys().next().value
     if (oldest === undefined) return
     forgetSession(oldest)
   }
@@ -148,29 +158,41 @@ export const layer = Layer.effect(
     const settings = Effect.map(config.get(), (cfg) => ConfigHarnessMM.resolve(cfg.experimental?.harnessmm))
 
     // Anchor drift is a session-wide invalidation trigger. The subscription is
-    // event-driven, so there is no TOCTOU window and no re-read of the brief.
-    // It is installed on first admission: Bus subscriptions resolve the current
+    // event-driven; intercept separately re-checks the loaded bank against the
+    // current brief so a missed event cannot keep a stale plan alive. It is
+    // installed on first admission: Bus subscriptions resolve the current
     // instance, which does not exist while a bare service layer is built.
     let unsubscribe: (() => void) | undefined
     const subscribeAnchorDrift = Effect.sync(() => {
       if (unsubscribe) return
       try {
         unsubscribe = Bus.subscribe(WorkBrief.Event.Updated, (event) => {
-          if (anchorsByGraph.size === 0) return
           Effect.runSync(
             Effect.sync(() => {
               const sessionID = event.properties.sessionID
+              const scope = latestScopes.get(sessionID)
+              if (!scope) return
               const next = HarnessMMAnchor.fromBrief(event.properties.brief, Date.now()).anchorHash
-              const rows = Ledger.nodeSnapshot(sessionID)
-              if (!rows.some((row) => row.bank.anchor_hash !== "" && row.bank.anchor_hash !== next)) return
+              // Bank rows are append-only history. Only the latest admitted
+              // (turn, route, epoch) scope can still dispatch, so only its
+              // pending nodes are evidence that the brief really drifted.
+              const rows = Ledger.nodeSnapshot(sessionID).filter(
+                (row) =>
+                  row.bank.turn_key === scope.turnKey &&
+                  row.bank.route_hash === scope.routeHash &&
+                  row.bank.epoch === scope.epoch,
+              )
+              const pending = rows.filter((row) =>
+                row.nodes.some((node) => node.state === "unresolved" || node.state === "eligible"),
+              )
+              if (!pending.some((row) => row.bank.anchor_hash !== "" && row.bank.anchor_hash !== next)) return
               Ledger.invalidateAll({ sessionID, reason: "anchor-drift", now: Date.now() })
               for (const row of rows) {
-                receipts.get(row.bank.graph_hash)?.clear()
-                anchorsByGraph.delete(row.bank.graph_hash)
+                // A dispatched node already ran under the old brief; keep its
+                // receipt map so observeSettled can still certify it.
+                if (row.nodes.some((node) => node.state === "dispatched")) continue
+                receipts.delete(row.bank.graph_hash)
                 graphSessions.delete(row.bank.graph_hash)
-                dispatchByCall.forEach((dispatch, callID) => {
-                  if (dispatch.graphHash === row.bank.graph_hash) dispatchByCall.delete(callID)
-                })
               }
             }).pipe(Effect.ignoreCause({ log: true })),
           )
@@ -189,8 +211,15 @@ export const layer = Layer.effect(
       // Re-admission of an already admitted graph must keep its receipts:
       // wiping them would strand nodes that already completed.
       if (!receipts.has(input.bank.graphHash)) receipts.set(input.bank.graphHash, new Map())
-      anchorsByGraph.set(input.bank.graphHash, input.bank.anchor)
       graphSessions.set(input.bank.graphHash, input.key.sessionID)
+      // Re-insert so the cap evicts the least recently admitted session, not
+      // the one that happened to be created first.
+      latestScopes.delete(input.key.sessionID)
+      latestScopes.set(input.key.sessionID, {
+        turnKey: input.key.turnKey,
+        routeHash: input.key.routeHash,
+        epoch: input.bank.epoch,
+      })
       evictIfNeeded()
     })
 
@@ -269,6 +298,26 @@ export const layer = Layer.effect(
       // several plans admitted in the same turn share the bank key otherwise.
       const loaded = Ledger.loadBank({ ...input.key, rootCallID: input.receipt?.callID })
       if (!loaded) return undefined
+      // Dispatch-time anchor check: the event subscription is the fast path,
+      // not the only guard. A bank admitted under a brief that has since
+      // changed must not keep bypassing even when the update event was missed
+      // (another directory's Bus, a swallowed callback, or a restart).
+      const bankAnchor = loaded.bank.anchor?.anchorHash ?? ""
+      if (
+        input.currentAnchorHash &&
+        bankAnchor !== "" &&
+        bankAnchor !== input.currentAnchorHash
+      ) {
+        // Invalidate only this graph's pending nodes: sibling graphs in the
+        // same (session, epoch) may still be anchored to the current brief.
+        // The bank row is immutable, so a later step re-enters this branch;
+        // with no pending node left it writes nothing.
+        for (const [nodeID, state] of loaded.states) {
+          if (state !== "unresolved" && state !== "eligible") continue
+          yield* HarnessMMBank.markInvalidated({ graphHash: loaded.bank.graphHash, nodeID })
+        }
+        return undefined
+      }
       if (cfg.oncePerGraph && [...loaded.states.values()].some((state) => state === "completed")) {
         // The ablation allows one bypass per graph, then discards the rest of
         // that graph; other graphs in the same session are untouched.
@@ -364,19 +413,6 @@ export const layer = Layer.effect(
         slowCallsAfter,
         verifiedAbsent: true,
         epoch: dispatch.epoch,
-        now: Date.now(),
-      })
-      const anchor = anchorsByGraph.get(dispatch.graphHash)
-      const commitment = Ledger.receiptCommitment(anchor, input.receipt)
-      Ledger.recordBriefEvidence({
-        id: `harnessmm:evidence:${certificateID}`,
-        sessionID: dispatch.sessionID,
-        graphHash: dispatch.graphHash,
-        certificateID,
-        commitmentIndex: commitment.index,
-        commitmentHash: commitment.hash,
-        tool: dispatch.node.tool,
-        exitCode: input.receipt.exitCode,
         now: Date.now(),
       })
       yield* HarnessMMBank.markCompleted({

@@ -1316,6 +1316,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // validates every candidate argument against the same schema the wire
       // tool uses (never the augmented carrier schema).
       const liveSchemas = new Map<string, unknown>()
+      // The kernel is only meaningful where the model can also maintain the
+      // Work Brief. Without that tool the anchor is a constant empty hash, so
+      // plans (and their receipts) stay off in that session.
+      let plansEnabled = false
 
       const admitPlan = Effect.fnUntraced(function* (planInput: {
         plan: unknown
@@ -1323,7 +1327,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         args: Record<string, unknown>
         callID: string
       }) {
-        if (!harnessmm || !mm.enabled) return
+        if (!harnessmm || !plansEnabled) return
         const brief = yield* workBrief.get(session.id)
         if (mm.abstainOnOpenQuestions && brief.openQuestions.length > 0) return
         const anchor = HarnessMMAnchor.fromBrief(brief, Date.now())
@@ -1377,7 +1381,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           promptOps,
           readDedupMessages: messages,
           chimeraPredesignAvailable,
-          ...(mm.enabled ? { harnessmm: true } : {}),
+          ...(plansEnabled ? { harnessmm: true } : {}),
         },
         agent: agent.name,
         messages: contextMessages,
@@ -1479,6 +1483,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         registryTools.map((item) => item.id),
         Permission.merge(agent.permission, session.permission ?? []),
       )
+      plansEnabled =
+        mm.enabled && input.tools?.["workbrief"] !== false && !disabledTools.has("workbrief")
       for (const item of registryTools) {
         const deferred = toolSearch.isDeferred(item.id)
         // Schema is captured before the defer filter: the native gateway hands
@@ -1496,13 +1502,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           !disabledTools.has(item.id) &&
           (!deferred || isPromotedReveal(revealTimes.get(item.id), compactionTime))
         if (callable) liveSchemas.set(item.id, schema)
-        const wireSchema = mm.enabled && isCarrierTool(item.id) ? augmentPlanSchema(schema) : schema
+        const wireSchema = plansEnabled && isCarrierTool(item.id) ? augmentPlanSchema(schema) : schema
         const built = tool({
           description: item.description,
           inputSchema: jsonSchema(wireSchema as JSONSchema7),
           execute(args, options) {
-            const nativeArgs = mm.enabled ? stripPlan(item.id, args) : args
-            const plan = mm.enabled ? readPlan(item.id, args) : undefined
+            const nativeArgs = plansEnabled ? stripPlan(item.id, args) : args
+            const plan = plansEnabled ? readPlan(item.id, args) : undefined
             const ctx = context(nativeArgs, options)
             return run.promise(
               executeGuarded(

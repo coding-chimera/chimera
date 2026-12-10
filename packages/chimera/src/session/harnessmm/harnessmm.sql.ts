@@ -125,19 +125,3 @@ export const PrefixTable = sqliteTable(
   },
   (table) => [index("harnessmm_prefix_session_idx").on(table.session_id, table.created_at)],
 )
-
-export const BriefEvidenceTable = sqliteTable(
-  "harnessmm_brief_evidence",
-  {
-    id: text().primaryKey(),
-    session_id: text().notNull(),
-    graph_hash: text().notNull(),
-    certificate_id: text().notNull(),
-    commitment_index: integer(),
-    commitment_hash: text(),
-    tool: text().notNull(),
-    exit_code: integer(),
-    created_at: integer().notNull(),
-  },
-  (table) => [index("harnessmm_brief_evidence_graph_idx").on(table.graph_hash, table.created_at)],
-)

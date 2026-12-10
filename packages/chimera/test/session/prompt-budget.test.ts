@@ -4,6 +4,7 @@ import path from "node:path"
 import type { Provider } from "../../src/provider/provider"
 import { SystemPrompt } from "../../src/session/system"
 import { ToolSearch } from "../../src/session/tool-search"
+import { CONTRACT_TEXT } from "../../src/session/harnessmm/contracts"
 
 // Prompt budget baseline (L1 of the prompt-optimization bench). These ceilings
 // are the recorded byte sizes of the current assembly; any increase is a
@@ -222,5 +223,12 @@ describe("session prompt budget", () => {
     for (const [name, budget] of Object.entries(TOOL_BUDGETS)) {
       expect(txtLength(path.join(toolDir, name))).toBeLessThanOrEqual(budget)
     }
+  })
+
+  test("harnessmm contract stays within its own budget", () => {
+    // The contract is a TS constant, not a tool .txt, so it is outside
+    // TOOL_TOTAL_BUDGET; it still gets an explicit ceiling so a second
+    // instruction surface cannot grow unmeasured.
+    expect(CONTRACT_TEXT.replaceAll("\r\n", "\n").length).toBeLessThanOrEqual(1100)
   })
 })

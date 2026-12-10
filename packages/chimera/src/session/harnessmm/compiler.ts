@@ -5,6 +5,7 @@ import {
   canonicalJson,
   hashJson,
   isCarrierTool,
+  isSessionStateTool,
   SUPPORTED_GUARD_KEYS,
   type ChiselCandidate,
   type CompileRejection,
@@ -203,6 +204,12 @@ export function compile(input: CompileInput): Effect.Effect<CompiledBank, Compil
     const schema = input.liveSchemas.get(candidate.tool)
     if (schema === undefined)
       return Effect.fail(reject("tool_and_args", `tool ${candidate.tool} is not available`, candidate.candidate_id))
+    // Session-state tools publish WorkBrief.Event.Updated, which is the anchor
+    // drift trigger; a plan node targeting one would invalidate its own graph.
+    if (isSessionStateTool(candidate.tool))
+      return Effect.fail(
+        reject("session_state", `tool ${candidate.tool} mutates session state and cannot run in a plan`, candidate.candidate_id),
+      )
     const placeholder = hasPlaceholder(candidate.arguments)
     if (placeholder)
       return Effect.fail(

@@ -4,7 +4,6 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import {
   BankTable,
-  BriefEvidenceTable,
   CallbackTable,
   CertificateTable,
   NodeTable,
@@ -12,8 +11,8 @@ import {
   RequestTable,
   UsageTable,
 } from "./harnessmm.sql"
-import type { AuthenticatedReceipt, CompiledBank, InvalidateReason, NodeState, WorkBriefAnchor } from "./contracts"
-import { canonicalJson, hashJson, sha256 } from "./contracts"
+import type { AuthenticatedReceipt, CompiledBank, InvalidateReason, NodeState } from "./contracts"
+import { canonicalJson, hashJson } from "./contracts"
 
 export type RequestCategory = "main" | "title" | "compaction" | "structured" | "agent" | "memory"
 
@@ -340,35 +339,6 @@ export function recordCertificate(input: {
   )
 }
 
-export function recordBriefEvidence(input: {
-  id: string
-  sessionID: string
-  graphHash: string
-  certificateID: string
-  commitmentIndex: number | null
-  commitmentHash: string | null
-  tool: string
-  exitCode: number | null
-  now: number
-}): void {
-  Database.use((db) =>
-    db
-      .insert(BriefEvidenceTable)
-      .values({
-        id: input.id,
-        session_id: input.sessionID,
-        graph_hash: input.graphHash,
-        certificate_id: input.certificateID,
-        commitment_index: input.commitmentIndex,
-        commitment_hash: input.commitmentHash,
-        tool: input.tool,
-        exit_code: input.exitCode,
-        created_at: input.now,
-      })
-      .run(),
-  )
-}
-
 export function callbackAbsent(callbackID: string): boolean {
   return Database.use((db) => {
     const rows = db
@@ -381,15 +351,22 @@ export function callbackAbsent(callbackID: string): boolean {
   })
 }
 
-// Only main requests carry the full tool set and can therefore originate a
-// bypassed callback. Title, compaction and structured requests run with small
-// models and must not spoil the "no extra request happened" check.
+// Main requests and delegated agentic requests (category "agent", which is
+// what a subagent's own loop records) carry the full tool set and can
+// therefore originate a bypassed callback. Title, compaction and structured
+// requests run with small models and must not spoil the "no extra request
+// happened" check.
 export function requestCount(sessionID: string): number {
   return Database.use((db) =>
     db
       .select({ id: RequestTable.id })
       .from(RequestTable)
-      .where(and(eq(RequestTable.session_id, sessionID), eq(RequestTable.category, "main")))
+      .where(
+        and(
+          eq(RequestTable.session_id, sessionID),
+          inArray(RequestTable.category, ["main", "agent"]),
+        ),
+      )
       .all().length,
   )
 }
@@ -420,18 +397,6 @@ export function nodeSnapshot(sessionID: string) {
       nodes: db.select().from(NodeTable).where(eq(NodeTable.graph_hash, bank.graph_hash)).all(),
     }))
   })
-}
-
-export function receiptCommitment(anchor: WorkBriefAnchor | undefined, receipt: AuthenticatedReceipt) {
-  if (!anchor || anchor.closeout.length === 0) return { index: null, hash: null }
-  const haystack = [
-    receipt.tool,
-    receipt.exitCode === null ? "" : String(receipt.exitCode),
-    typeof receipt.exactArgs.command === "string" ? receipt.exactArgs.command : "",
-  ].join(" ")
-  const index = anchor.closeout.findIndex((item) => item.length > 0 && haystack.includes(item.slice(0, 24)))
-  if (index < 0) return { index: null, hash: null }
-  return { index, hash: sha256(anchor.closeout[index]) }
 }
 
 export function hashArgs(args: Record<string, unknown>): string {

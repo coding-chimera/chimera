@@ -9,18 +9,6 @@ CREATE TABLE `harnessmm_bank` (
 	`created_at` integer NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE `harnessmm_brief_evidence` (
-	`id` text PRIMARY KEY,
-	`session_id` text NOT NULL,
-	`graph_hash` text NOT NULL,
-	`certificate_id` text NOT NULL,
-	`commitment_index` integer,
-	`commitment_hash` text,
-	`tool` text NOT NULL,
-	`exit_code` integer,
-	`created_at` integer NOT NULL
-);
---> statement-breakpoint
 CREATE TABLE `harnessmm_callback` (
 	`id` text PRIMARY KEY,
 	`session_id` text NOT NULL,
@@ -98,7 +86,6 @@ CREATE TABLE `harnessmm_usage` (
 );
 --> statement-breakpoint
 CREATE INDEX `harnessmm_bank_key_idx` ON `harnessmm_bank` (`session_id`,`turn_key`,`route_hash`,`epoch`);--> statement-breakpoint
-CREATE INDEX `harnessmm_brief_evidence_graph_idx` ON `harnessmm_brief_evidence` (`graph_hash`,`created_at`);--> statement-breakpoint
 CREATE INDEX `harnessmm_callback_session_idx` ON `harnessmm_callback` (`session_id`,`created_at`);--> statement-breakpoint
 CREATE INDEX `harnessmm_certificate_graph_idx` ON `harnessmm_certificate` (`graph_hash`,`created_at`);--> statement-breakpoint
 CREATE INDEX `harnessmm_certificate_callback_idx` ON `harnessmm_certificate` (`bypassed_callback_id`);--> statement-breakpoint

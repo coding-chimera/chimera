@@ -271,7 +271,11 @@ export function systemSegments(
     ...(multiAgent ? [{ key: "policy/multi-agent", content: multiAgent }] : []),
     // HarnessMM's contract is a constant, never a per-turn value: dates,
     // counts, session ids and candidate state are forbidden in this segment.
-    ...(harnessmm && !input.small ? [{ key: "policy/harnessmm", content: HarnessMMContracts.CONTRACT_TEXT }] : []),
+    // It rides the same Work Brief gate as the kernel itself: a session whose
+    // agent cannot maintain a brief has no anchor to plan against.
+    ...(harnessmm && !input.small && input.tools["workbrief"] !== undefined
+      ? [{ key: "policy/harnessmm", content: HarnessMMContracts.CONTRACT_TEXT }]
+      : []),
     ...(!input.small && !input.parentSessionID ? SystemPrompt.ultraVariantSegments(input.model, variant) : []),
     // any custom prompt passed into this call
     ...input.system.flatMap((content, index) => (content ? [{ key: `input/system/${index}`, content }] : [])),
@@ -735,18 +739,17 @@ const live: Layer.Layer<
       // HarnessMM prefix guard: hash the final system bytes and the final wire
       // tool array (after hosted/native tool injection), then compare with the
       // session baseline. A drift invalidates pending nodes but never blocks
-      // the request. Only the agentic main request defines the prefix; title,
-      // compaction and structured-extraction requests run with a different (or
-      // empty) tool set and would otherwise look like drift.
+      // the request. Only agentic requests that can actually admit a plan
+      // define the prefix; title, compaction and structured-extraction
+      // requests run with a different (or empty) tool set and would otherwise
+      // look like drift. Delegated agentic requests keep their own per-session
+      // baseline, so a subagent with a Work Brief is covered too.
       if (
         harnessmm &&
         ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled &&
-        HarnessMMLedger.requestCategory({
-          small: input.small,
-          agent: input.agent.name,
-          structured: input.structuredOutput !== undefined,
-          parentSessionID: input.parentSessionID,
-        }) === "main"
+        !input.small &&
+        structuredOutput === undefined &&
+        tools["workbrief"] !== undefined
       ) {
         yield* harnessmm
           .assertPrefix({

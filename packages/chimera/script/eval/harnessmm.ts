@@ -59,9 +59,11 @@ type Options = {
 
 const GROUPS: Record<Group, Record<string, unknown>> = {
   A0: { enabled: false },
-  A1: { enabled: true, bypass: false },
-  A2: { enabled: true, oncePerGraph: true },
-  A3: { enabled: true },
+  // A1–A3 pin the abstain policy off so the production default (on) does not
+  // silently collapse them into A4.
+  A1: { enabled: true, bypass: false, abstainOnOpenQuestions: false },
+  A2: { enabled: true, oncePerGraph: true, abstainOnOpenQuestions: false },
+  A3: { enabled: true, abstainOnOpenQuestions: false },
   A4: { enabled: true, abstainOnOpenQuestions: true },
 }
 

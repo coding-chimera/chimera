@@ -6,11 +6,12 @@ const base = {
   confirmedDecisions: ["D1 carrier field"],
   constraints: ["prefix byte frozen"],
   acceptanceCriteria: ["tests green"],
+  openQuestions: [],
   closeout: ["run the eval"],
 }
 
 describe("HarnessMM Work Brief anchor", () => {
-  test("hashes the five semantic fields", () => {
+  test("hashes the six steering fields", () => {
     const first = fromBrief(base, 1)
     const second = fromBrief({ ...base, confirmedDecisions: [...base.confirmedDecisions] }, 2)
     expect(second.anchorHash).toBe(first.anchorHash)
@@ -24,13 +25,14 @@ describe("HarnessMM Work Brief anchor", () => {
     expect(fromBrief({ ...base, confirmedDecisions: ["D2 another"] }, 1).anchorHash).not.toBe(original)
     expect(fromBrief({ ...base, constraints: ["prefix may drift"] }, 1).anchorHash).not.toBe(original)
     expect(fromBrief({ ...base, acceptanceCriteria: ["tests optional"] }, 1).anchorHash).not.toBe(original)
+    expect(fromBrief({ ...base, openQuestions: ["which branch?"] }, 1).anchorHash).not.toBe(original)
     expect(fromBrief({ ...base, closeout: ["skip the eval"] }, 1).anchorHash).not.toBe(original)
   })
 
-  test("an absent intent is distinct from an empty intent", () => {
+  test("an empty intent hashes like an absent one", () => {
     const absent = fromBrief({ ...base, intent: undefined }, 1).anchorHash
     const empty = fromBrief({ ...base, intent: "" }, 1).anchorHash
-    expect(absent).not.toBe(empty)
+    expect(absent).toBe(empty)
   })
 
   test("copies the arrays so later mutation cannot drift the anchor", () => {

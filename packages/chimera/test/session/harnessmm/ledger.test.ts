@@ -3,8 +3,8 @@ import { randomUUID } from "crypto"
 import { eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import * as Ledger from "@/session/harnessmm/ledger"
-import { BriefEvidenceTable, PrefixTable, UsageTable } from "@/session/harnessmm/harnessmm.sql"
-import type { AuthenticatedReceipt, CompiledBank, WorkBriefAnchor } from "@/session/harnessmm/contracts"
+import { PrefixTable, UsageTable } from "@/session/harnessmm/harnessmm.sql"
+import type { CompiledBank } from "@/session/harnessmm/contracts"
 import { hashJson } from "@/session/harnessmm/contracts"
 
 function sessionID() {
@@ -20,24 +20,6 @@ function bank(graphHash: string, callID: string): CompiledBank {
     nodes: [],
     limits: { maximumCandidates: 8, maximumFastSteps: 8, minimumChain: 1 },
     createdAt: 1,
-  }
-}
-
-function rcpt(overrides: Partial<AuthenticatedReceipt> = {}): AuthenticatedReceipt {
-  return {
-    source: "shell",
-    trusted: true,
-    sessionID: "s",
-    messageID: "m",
-    callID: "c",
-    tool: "bash",
-    exactArgs: { command: "bun test" },
-    outcome: "completed",
-    exitCode: 0,
-    signal: null,
-    httpStatus: null,
-    finishedAt: 1,
-    ...overrides,
   }
 }
 
@@ -154,43 +136,23 @@ describe("HarnessMM ledger", () => {
     expect(row.slow_calls_before).toBe(row.slow_calls_after)
   })
 
-  test("brief evidence rows carry the commitment index", () => {
+  test("requestCount counts delegated agentic requests but not auxiliary ones", () => {
     const session = sessionID()
-    const id = `evidence_${randomUUID()}`
-    Ledger.recordBriefEvidence({
-      id,
-      sessionID: session,
-      graphHash: "graph",
-      certificateID: "cert",
-      commitmentIndex: 2,
-      commitmentHash: "commitment",
-      tool: "bash",
-      exitCode: 0,
-      now: 1,
-    })
-    const rows = Database.use((db) =>
-      db.select().from(BriefEvidenceTable).where(eq(BriefEvidenceTable.id, id)).all(),
-    )
-    expect(rows).toHaveLength(1)
-    expect(rows[0].commitment_index).toBe(2)
-  })
-
-  test("receipt commitments match closeout items against the receipt text", () => {
-    const anchor: WorkBriefAnchor = {
-      anchorHash: "anchor",
-      intent: "intent",
-      confirmedDecisions: [],
-      constraints: [],
-      acceptanceCriteria: [],
-      closeout: ["bun test", "check the eval"],
-      capturedAt: 1,
+    for (const category of ["main", "agent", "title", "compaction", "structured"] as const) {
+      Ledger.startRequest({
+        id: `req_${category}_${randomUUID()}`,
+        sessionID: session,
+        messageID: "message",
+        category,
+        providerID: "provider",
+        modelID: "model",
+        kind: "chat",
+        now: 1,
+      })
     }
-    const matched = Ledger.receiptCommitment(anchor, rcpt({ exactArgs: { command: "bun test --timeout 30000" } }))
-    expect(matched.index).toBe(0)
-    expect(matched.hash).toMatch(/^[0-9a-f]{64}$/)
-    expect(Ledger.receiptCommitment(anchor, rcpt({ exactArgs: { command: "echo nope" } })).index).toBeNull()
-    expect(Ledger.receiptCommitment(undefined, rcpt()).index).toBeNull()
-    expect(Ledger.receiptCommitment({ ...anchor, closeout: [] }, rcpt()).index).toBeNull()
+    // "agent" carries a subagent's own loop request; without it the
+    // slow-path check would be vacuously true in delegated sessions.
+    expect(Ledger.requestCount(session)).toBe(2)
   })
 
   test("bank lookup disambiguates several plans in one turn by root call id", () => {

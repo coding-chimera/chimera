@@ -34,7 +34,9 @@ import { getNote, markSessionPolluted, projectScope, recordNoteUsage, recordStag
 import type { ProjectID } from "@/project/schema"
 import { Image } from "@/image/image"
 import { ConfigHarnessMM } from "@/config/harnessmm"
+import { WorkBrief } from "./work-brief"
 import { HarnessMM } from "./harnessmm/service"
+import { HarnessMMAnchor } from "./harnessmm/anchor"
 import { HarnessMMBypass } from "./harnessmm/bypass"
 import { readPlan, routeHash, stripPlan, type AuthenticatedReceipt } from "./harnessmm/contracts"
 import * as HarnessMMLedger from "./harnessmm/ledger"
@@ -321,6 +323,7 @@ export const layer: Layer.Layer<
     const status = yield* SessionStatus.Service
     const sync = yield* SyncEvent.Service
     const harnessmm = Option.getOrUndefined(yield* Effect.serviceOption(HarnessMM.Service))
+    const workBrief = Option.getOrUndefined(yield* Effect.serviceOption(WorkBrief.Service))
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       if (input.memory && !input.assistantMessage.memory) {
@@ -1269,19 +1272,30 @@ export const layer: Layer.Layer<
             agentName: streamInput.agent.name,
             variant: streamInput.user.model.variant,
           })
+          const mm = harnessmm
           const bypass =
-            harnessmm && mmCfg.enabled && !streamInput.small && !ctx.assistantMessage.summary
-              ? yield* harnessmm
-                  .intercept({
+            mm !== undefined && mmCfg.enabled && !streamInput.small && !ctx.assistantMessage.summary
+              ? yield* Effect.gen(function* () {
+                  // Dispatch-time anchor check: read the brief from the single
+                  // source of truth instead of trusting the event subscription,
+                  // so a missed WorkBrief update cannot keep a stale plan alive.
+                  const currentAnchorHash = workBrief
+                    ? HarnessMMAnchor.fromBrief(
+                        yield* workBrief.get(streamInput.sessionID as SessionID),
+                        Date.now(),
+                      ).anchorHash
+                    : undefined
+                  return yield* mm.intercept({
                     key: {
                       sessionID: streamInput.sessionID,
                       turnKey,
                       routeHash: rh,
-                      epoch: yield* harnessmm.epochFor({ sessionID: streamInput.sessionID, routeHash: rh }),
+                      epoch: yield* mm.epochFor({ sessionID: streamInput.sessionID, routeHash: rh }),
                     },
                     receipt: lastReceipt,
+                    currentAnchorHash,
                   })
-                  .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+                }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
               : undefined
           if (bypass) {
             // A bypass step replaces the provider call, but it must reach the
@@ -1398,6 +1412,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Bus.layer),
     Layer.provide(Config.defaultLayer),
     Layer.provide(HarnessMM.defaultLayer),
+    Layer.provide(WorkBrief.defaultLayer.pipe(Layer.provide(Bus.layer))),
   ),
 )
 
