@@ -190,9 +190,10 @@ export function loadBank(key: {
   turnKey: string
   routeHash: string
   epoch: string
+  rootCallID?: string
 }): { bank: CompiledBank; states: Map<string, NodeState> } | undefined {
   return Database.use((db) => {
-    const row = db
+    const rows = db
       .select()
       .from(BankTable)
       .where(
@@ -204,8 +205,20 @@ export function loadBank(key: {
         ),
       )
       .orderBy(desc(BankTable.created_at))
-      .limit(1)
-      .get()
+      .limit(8)
+      .all()
+    // Several plans can be admitted under one (session, turn, route, epoch)
+    // tuple. The root call id is the only identity the caller always has, so
+    // prefer the bank it names instead of shadowing on creation order.
+    const row = key.rootCallID
+      ? (rows.find((item) => {
+          try {
+            return (JSON.parse(item.plan_json) as CompiledBank).root.callID === key.rootCallID
+          } catch {
+            return false
+          }
+        }) ?? rows[0])
+      : rows[0]
     if (!row) return undefined
     const nodes = db.select().from(NodeTable).where(eq(NodeTable.graph_hash, row.graph_hash)).all()
     return {
@@ -368,8 +381,17 @@ export function callbackAbsent(callbackID: string): boolean {
   })
 }
 
+// Only main requests carry the full tool set and can therefore originate a
+// bypassed callback. Title, compaction and structured requests run with small
+// models and must not spoil the "no extra request happened" check.
 export function requestCount(sessionID: string): number {
-  return Database.use((db) => db.select({ id: RequestTable.id }).from(RequestTable).where(eq(RequestTable.session_id, sessionID)).all().length)
+  return Database.use((db) =>
+    db
+      .select({ id: RequestTable.id })
+      .from(RequestTable)
+      .where(and(eq(RequestTable.session_id, sessionID), eq(RequestTable.category, "main")))
+      .all().length,
+  )
 }
 
 export function recentCertificates(limit = 10) {

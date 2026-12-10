@@ -4,11 +4,23 @@ import { eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import * as Ledger from "@/session/harnessmm/ledger"
 import { BriefEvidenceTable, PrefixTable, UsageTable } from "@/session/harnessmm/harnessmm.sql"
-import type { AuthenticatedReceipt, WorkBriefAnchor } from "@/session/harnessmm/contracts"
+import type { AuthenticatedReceipt, CompiledBank, WorkBriefAnchor } from "@/session/harnessmm/contracts"
 import { hashJson } from "@/session/harnessmm/contracts"
 
 function sessionID() {
   return `ses_ledger_${randomUUID()}`
+}
+
+function bank(graphHash: string, callID: string): CompiledBank {
+  return {
+    version: 1,
+    graphHash,
+    epoch: "",
+    root: { tool: "bash", args: { command: "echo root" }, callID },
+    nodes: [],
+    limits: { maximumCandidates: 8, maximumFastSteps: 8, minimumChain: 1 },
+    createdAt: 1,
+  }
 }
 
 function rcpt(overrides: Partial<AuthenticatedReceipt> = {}): AuthenticatedReceipt {
@@ -179,6 +191,37 @@ describe("HarnessMM ledger", () => {
     expect(Ledger.receiptCommitment(anchor, rcpt({ exactArgs: { command: "echo nope" } })).index).toBeNull()
     expect(Ledger.receiptCommitment(undefined, rcpt()).index).toBeNull()
     expect(Ledger.receiptCommitment({ ...anchor, closeout: [] }, rcpt()).index).toBeNull()
+  })
+
+  test("bank lookup disambiguates several plans in one turn by root call id", () => {
+    const session = sessionID()
+    const key = { sessionID: session, turnKey: "turn", routeHash: "route" }
+    Ledger.recordBank(bank("graph_a", "call_a"), key)
+    Ledger.recordBank(bank("graph_b", "call_b"), key)
+    expect(Ledger.loadBank({ ...key, epoch: "", rootCallID: "call_a" })?.bank.graphHash).toBe("graph_a")
+    expect(Ledger.loadBank({ ...key, epoch: "", rootCallID: "call_b" })?.bank.graphHash).toBe("graph_b")
+    // An unknown root id falls back to the newest bank instead of returning undefined.
+    expect(Ledger.loadBank({ ...key, epoch: "", rootCallID: "call_missing" })?.bank.graphHash).toBeDefined()
+  })
+
+  test("requestCount ignores auxiliary requests that cannot originate a callback", () => {
+    const session = sessionID()
+    const insert = (category: Ledger.RequestCategory) =>
+      Ledger.startRequest({
+        id: `req_${randomUUID()}`,
+        sessionID: session,
+        messageID: "message",
+        category,
+        providerID: "provider",
+        modelID: "model",
+        kind: "chat",
+        now: 1,
+      })
+    insert("main")
+    insert("title")
+    insert("compaction")
+    insert("structured")
+    expect(Ledger.requestCount(session)).toBe(1)
   })
 
   test("hashArgs is canonical across key order", () => {

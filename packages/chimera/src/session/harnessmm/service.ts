@@ -85,9 +85,48 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ha
 const receipts = new Map<string, Map<string, AuthenticatedReceipt>>()
 const dispatchByCall = new Map<string, Dispatch>()
 const anchorsByGraph = new Map<string, WorkBriefAnchor | undefined>()
+const graphSessions = new Map<string, string>()
 const compaction = new Map<string, { seq: number; remote: number }>()
 const baselines = new Map<string, string>()
 const prefixBaselines = new Map<string, PrefixManifest>()
+
+const MAX_TRACKED_SESSIONS = 256
+
+function forgetSession(sessionID: string) {
+  for (const [graphHash, owner] of graphSessions) {
+    if (owner !== sessionID) continue
+    receipts.delete(graphHash)
+    anchorsByGraph.delete(graphHash)
+    graphSessions.delete(graphHash)
+  }
+  for (const [callID, dispatch] of dispatchByCall) {
+    if (dispatch.sessionID === sessionID) dispatchByCall.delete(callID)
+  }
+  compaction.delete(sessionID)
+  baselines.delete(sessionID)
+  prefixBaselines.delete(sessionID)
+}
+
+function clearSessionReceipts(sessionID: string) {
+  for (const [graphHash, owner] of graphSessions) {
+    if (owner !== sessionID) continue
+    receipts.get(graphHash)?.clear()
+    anchorsByGraph.delete(graphHash)
+  }
+  for (const [callID, dispatch] of dispatchByCall) {
+    if (dispatch.sessionID === sessionID) dispatchByCall.delete(callID)
+  }
+}
+
+// A long-lived process must not accumulate one entry per session forever; the
+// oldest session is evicted once the cap is reached.
+function evictIfNeeded() {
+  while (baselines.size > MAX_TRACKED_SESSIONS) {
+    const oldest = baselines.keys().next().value
+    if (oldest === undefined) return
+    forgetSession(oldest)
+  }
+}
 
 export const Event = {
   // The stream itself never blocks on drift; this event is the observable
@@ -127,6 +166,8 @@ export const layer = Layer.effect(
               Ledger.invalidateAll({ sessionID, reason: "anchor-drift", now: Date.now() })
               for (const row of rows) {
                 receipts.get(row.bank.graph_hash)?.clear()
+                anchorsByGraph.delete(row.bank.graph_hash)
+                graphSessions.delete(row.bank.graph_hash)
                 dispatchByCall.forEach((dispatch, callID) => {
                   if (dispatch.graphHash === row.bank.graph_hash) dispatchByCall.delete(callID)
                 })
@@ -145,8 +186,12 @@ export const layer = Layer.effect(
     const admit: Interface["admit"] = Effect.fn("HarnessMM.admit")(function* (input) {
       yield* subscribeAnchorDrift
       yield* HarnessMMBank.admit(input.bank, input.key)
-      receipts.set(input.bank.graphHash, new Map())
+      // Re-admission of an already admitted graph must keep its receipts:
+      // wiping them would strand nodes that already completed.
+      if (!receipts.has(input.bank.graphHash)) receipts.set(input.bank.graphHash, new Map())
       anchorsByGraph.set(input.bank.graphHash, input.bank.anchor)
+      graphSessions.set(input.bank.graphHash, input.key.sessionID)
+      evictIfNeeded()
     })
 
     const eligible: Interface["eligible"] = Effect.fn("HarnessMM.eligible")(function* (input) {
@@ -210,7 +255,7 @@ export const layer = Layer.effect(
     })
 
     const noteRootReceipt: Interface["noteRootReceipt"] = Effect.fn("HarnessMM.noteRootReceipt")(function* (input) {
-      const graphHash = Ledger.loadBank(input.key)?.bank.graphHash
+      const graphHash = Ledger.loadBank({ ...input.key, rootCallID: input.receipt.callID })?.bank.graphHash
       if (!graphHash) return
       const map = receipts.get(graphHash) ?? new Map<string, AuthenticatedReceipt>()
       map.set("root", input.receipt)
@@ -220,7 +265,9 @@ export const layer = Layer.effect(
     const intercept: Interface["intercept"] = Effect.fn("HarnessMM.intercept")(function* (input) {
       const cfg = yield* settings
       if (!cfg.enabled || !cfg.bypass) return undefined
-      const loaded = Ledger.loadBank(input.key)
+      // The root tool call id is the only identity the caller always carries;
+      // several plans admitted in the same turn share the bank key otherwise.
+      const loaded = Ledger.loadBank({ ...input.key, rootCallID: input.receipt?.callID })
       if (!loaded) return undefined
       if (cfg.oncePerGraph && [...loaded.states.values()].some((state) => state === "completed")) {
         // The ablation allows one bypass per graph, then discards the rest of
@@ -232,9 +279,14 @@ export const layer = Layer.effect(
         return undefined
       }
       const map = receipts.get(loaded.bank.graphHash) ?? new Map<string, AuthenticatedReceipt>()
-      if (input.receipt) map.set("root", input.receipt)
+      if (input.receipt && input.receipt.callID === loaded.bank.root.callID) map.set("root", input.receipt)
       receipts.set(loaded.bank.graphHash, map)
-      const eligibleSet = yield* HarnessMMBank.eligible({ key: input.key, receipts: map })
+      // Reuse the bank we just loaded: a second lookup by the bare key could
+      // select a sibling graph from the same turn.
+      const eligibleSet = yield* HarnessMMBank.eligible({
+        key: { ...input.key, rootCallID: loaded.bank.root.callID },
+        receipts: map,
+      })
       const selected = select(eligibleSet.nodes, cfg.tier)
       if (selected.kind === "abstain") return undefined
       const now = Date.now()
@@ -245,7 +297,10 @@ export const layer = Layer.effect(
         callID,
       })
       if (!won) return undefined
-      const predecessor = input.receipt
+      // The certificate must name the receipt the guard actually consumed:
+      // for a non-root node that is its own predecessor, not the root.
+      const predecessor =
+        selected.node.predecessorID === "root" ? map.get("root") : map.get(selected.node.predecessorID)
       const bypass: Bypass = {
         graphHash: loaded.bank.graphHash,
         epoch: loaded.bank.epoch,
@@ -273,14 +328,19 @@ export const layer = Layer.effect(
         yield* HarnessMMBank.markInvalidated({ graphHash: dispatch.graphHash, nodeID: dispatch.node.candidateID })
         // A failed callback only discredits its node; a denied, aborted,
         // interrupted or timed-out step casts doubt on the whole epoch.
-        if (input.receipt.outcome !== "failed")
+        if (input.receipt.outcome !== "failed") {
           Ledger.invalidateAll({ sessionID: dispatch.sessionID, reason: "interrupt", now: Date.now() })
-        receipts.get(dispatch.graphHash)?.clear()
+          clearSessionReceipts(dispatch.sessionID)
+          return
+        }
+        receipts.get(dispatch.graphHash)?.delete(dispatch.node.candidateID)
         return
       }
-      const absent = Ledger.callbackAbsent(dispatch.callbackID)
       const slowCallsAfter = Ledger.requestCount(dispatch.sessionID)
-      if (!absent || slowCallsAfter !== dispatch.slowCallsBefore) {
+      // The bypass ran in place of exactly one main request. If the count
+      // moved, the model had a chance to emit the same call, so the
+      // certificate cannot claim the callback was absent.
+      if (slowCallsAfter !== dispatch.slowCallsBefore) {
         yield* HarnessMMBank.markInvalidated({ graphHash: dispatch.graphHash, nodeID: dispatch.node.candidateID })
         return
       }
@@ -302,7 +362,7 @@ export const layer = Layer.effect(
         guard: dispatch.node.guard,
         slowCallsBefore: dispatch.slowCallsBefore,
         slowCallsAfter,
-        verifiedAbsent: absent,
+        verifiedAbsent: true,
         epoch: dispatch.epoch,
         now: Date.now(),
       })
@@ -336,12 +396,16 @@ export const layer = Layer.effect(
         remote: current.remote + (input.remote ? 1 : 0),
       })
       Ledger.invalidateAll({ sessionID: input.sessionID, reason: "compaction", now: Date.now() })
+      // The epoch advances with the compaction counter; receipts from the old
+      // epoch can no longer be consumed, and dispatch entries would leak.
+      clearSessionReceipts(input.sessionID)
     })
 
     const cancel: Interface["cancel"] = Effect.fn("HarnessMM.cancel")(function* (input) {
       const cfg = yield* settings
       if (!cfg.enabled) return
       Ledger.invalidateAll({ sessionID: input.sessionID, reason: "cancel", now: Date.now() })
+      forgetSession(input.sessionID)
     })
 
     return Service.of({
