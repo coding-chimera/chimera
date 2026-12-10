@@ -1466,11 +1466,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // Wire JSON schema per deferred tool, so the OpenAI-native tool_search
       // can hand the model the exact definition the registry would have sent.
       const deferredSchemas: Record<string, JSONObject> = {}
-      for (const item of yield* registry.tools({
+      const registryTools = yield* registry.tools({
         modelID: ModelID.make(model.api.id),
         providerID: model.providerID,
         agent,
-      })) {
+      })
+      // The plan compiler may only accept tools the model can actually call
+      // this turn: a denied, per-message-disabled, or deferred-hidden tool has
+      // no wire entry, so a bypass on it would sidestep the permission filter
+      // that removed it in the first place.
+      const disabledTools = Permission.disabled(
+        registryTools.map((item) => item.id),
+        Permission.merge(agent.permission, session.permission ?? []),
+      )
+      for (const item of registryTools) {
         const deferred = toolSearch.isDeferred(item.id)
         // Schema is captured before the defer filter: the native gateway hands
         // the model definitions for tools that are still hidden this turn.
@@ -1480,7 +1489,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           deferredHidden.push(item.id)
           continue
         }
-        liveSchemas.set(item.id, schema)
+        // Revealed-but-unpromoted deferred tools execute through the repair
+        // path, not through `tools`, which is all the bypass runner can reach.
+        const callable =
+          input.tools?.[item.id] !== false &&
+          !disabledTools.has(item.id) &&
+          (!deferred || isPromotedReveal(revealTimes.get(item.id), compactionTime))
+        if (callable) liveSchemas.set(item.id, schema)
         const wireSchema = mm.enabled && isCarrierTool(item.id) ? augmentPlanSchema(schema) : schema
         const built = tool({
           description: item.description,
@@ -1509,7 +1524,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   if (/^(?:webfetch|websearch|browser(?:_|$)|hosted[_-]?search)/i.test(item.id)) {
                     yield* memory.markPolluted(ctx.sessionID, `external tool: ${item.id}`)
                   }
-                  const result = yield* item.execute(nativeArgs as any, ctx)
+                  const result = yield* item.execute(nativeArgs ?? {}, ctx)
                   const output = {
                     ...result,
                     attachments: result.attachments?.map((attachment) => ({

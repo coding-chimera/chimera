@@ -446,24 +446,28 @@ export const layer: Layer.Layer<
           variant: streamInput.user.model.variant,
         })
         const epoch = yield* harnessmm.epochFor({ sessionID: streamInput.sessionID, routeHash: rh })
-        HarnessMMLedger.recordCallback({
-          id: `harnessmm:tool:${input.part.callID}`,
-          sessionID: streamInput.sessionID,
-          turnKey,
-          routeHash: rh,
-          epoch,
-          tool: input.part.tool,
-          argsHash: HarnessMMLedger.hashArgs(input.args),
-          now: Date.now(),
-        })
+        // Ledger writes hit SQLite synchronously; a lock or I/O failure must
+        // not become an unhandled defect on the tool-settle path.
+        yield* Effect.sync(() =>
+          HarnessMMLedger.recordCallback({
+            id: `harnessmm:tool:${input.part.callID}`,
+            sessionID: streamInput.sessionID,
+            turnKey,
+            routeHash: rh,
+            epoch,
+            tool: input.part.tool,
+            argsHash: HarnessMMLedger.hashArgs(input.args),
+            now: Date.now(),
+          }),
+        ).pipe(Effect.ignoreCause({ log: true }))
         if (isRoot)
           yield* harnessmm
             .noteRootReceipt({
               key: { sessionID: streamInput.sessionID, turnKey, routeHash: rh, epoch },
               receipt,
             })
-            .pipe(Effect.ignore)
-        yield* harnessmm.observeSettled({ callID: input.part.callID, receipt }).pipe(Effect.ignore)
+            .pipe(Effect.ignoreCause({ log: true }))
+        yield* harnessmm.observeSettled({ callID: input.part.callID, receipt }).pipe(Effect.ignoreCause({ log: true }))
       })
 
       const completeToolCall = Effect.fn("SessionProcessor.completeToolCall")(function* (
@@ -1280,14 +1284,21 @@ export const layer: Layer.Layer<
                   .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
               : undefined
           if (bypass) {
-            const exit = yield* Effect.exit(
-              Effect.gen(function* () {
-                yield* runBypass(bypass, streamInput)
-                yield* cleanup()
-              }),
+            // A bypass step replaces the provider call, but it must reach the
+            // same terminal state as one: cleanup always runs, errors halt the
+            // turn, and a blocked or compaction-flagged step reports stop.
+            yield* Effect.gen(function* () {
+              yield* runBypass(bypass, streamInput)
+            }).pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) => Effect.fail(Cause.squash(cause)),
+              ),
+              Effect.catch(halt),
+              Effect.ensuring(cleanup()),
             )
-            if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-              yield* halt(Cause.squash(exit.cause))
+            if (ctx.needsCompaction) return "compact" as const
+            if (ctx.blocked || ctx.assistantMessage.error) return "stop" as const
             return "continue" as const
           }
           yield* Effect.gen(function* () {

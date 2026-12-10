@@ -735,8 +735,19 @@ const live: Layer.Layer<
       // HarnessMM prefix guard: hash the final system bytes and the final wire
       // tool array (after hosted/native tool injection), then compare with the
       // session baseline. A drift invalidates pending nodes but never blocks
-      // the request.
-      if (harnessmm && !input.small && !input.parentSessionID && ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled) {
+      // the request. Only the agentic main request defines the prefix; title,
+      // compaction and structured-extraction requests run with a different (or
+      // empty) tool set and would otherwise look like drift.
+      if (
+        harnessmm &&
+        ConfigHarnessMM.resolve(cfg.experimental?.harnessmm).enabled &&
+        HarnessMMLedger.requestCategory({
+          small: input.small,
+          agent: input.agent.name,
+          structured: input.structuredOutput !== undefined,
+          parentSessionID: input.parentSessionID,
+        }) === "main"
+      ) {
         yield* harnessmm
           .assertPrefix({
             sessionID: input.sessionID,
