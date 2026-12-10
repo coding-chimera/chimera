@@ -65,15 +65,6 @@ jobs:
         env:
           MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
 
-      - name: Cache Turbo
-        uses: actions/cache@v4
-        with:
-          path: node_modules/.cache/turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('turbo.json', '**/package.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('turbo.json', '**/package.json') }}-
-            turbo-${{ runner.os }}-
-
       - name: Run unit tests
         run: bun turbo test:ci --continue=dependencies-successful
         env:
@@ -105,15 +96,13 @@ jobs:
       fail-fast: false
       matrix:
         settings:
-          # Playwright 1.59.1 (workspaces.catalog) does not support ubuntu-26.04,
-          # which ubuntu-latest now resolves to ("Playwright does not support
-          # chromium on ubuntu26.04-x64"). Pin this leg to the supported LTS
-          # until the catalog version is raised.
+          # Playwright 1.59 does not support ubuntu-26.04 (current ubuntu-latest).
           - name: linux
             host: ubuntu-24.04
           - name: windows
-            host: windows-latest
+            host: windows-2025
     runs-on: ${{ matrix.settings.host }}
+    timeout-minutes: 40
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
     defaults:
@@ -133,26 +122,12 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
-      - name: Read Playwright version
-        id: playwright-version
-        run: |
-          version=$(node -e 'console.log(require("./package.json").workspaces.catalog["@playwright/test"])')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/.playwright-browsers
-          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright-version.outputs.version }}-chromium
-
       - name: Install Playwright system dependencies
         if: runner.os == 'Linux'
         working-directory: packages/app
         run: bunx playwright install-deps chromium
 
       - name: Install Playwright browsers
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: packages/app
         run: bunx playwright install chromium
 
@@ -185,10 +160,11 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: macos
             host: macos-26
     runs-on: ${{ matrix.settings.host }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -223,7 +199,8 @@ jobs:
   # prebuild leg (publish.yml transport-prebuild), not this test job.
   transport-rust:
     name: transport-rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
