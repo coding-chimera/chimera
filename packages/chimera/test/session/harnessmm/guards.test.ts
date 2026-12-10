@@ -70,11 +70,26 @@ describe("HarnessMM guards", () => {
     expect(status({ diagnostics_clean: true }, receipt({ structured: dirty }))).toBe("false")
     expect(status({ diagnostics_clean: true }, receipt({ structured: normalized }))).toBe("false")
     expect(status({ diagnostics_clean: true }, receipt({ structured: {} }))).toBe("unsupported")
+    // Host receipts normalize the LSP map to a count object.
+    expect(status({ diagnostics_clean: true }, receipt({ structured: { diagnostics: { errors: 0, warnings: 2 } } }))).toBe(
+      "true",
+    )
+    expect(status({ diagnostics_clean: true }, receipt({ structured: { diagnostics: { errors: 1, warnings: 0 } } }))).toBe(
+      "false",
+    )
   })
 
   test("hash and pixel guards require the matching host field", () => {
-    expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt({ contentHash: "abc" }))).toBe("true")
-    expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt({ contentHash: "def" }))).toBe("false")
+    const args = { exactArgs: { filePath: "a.txt" } }
+    expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt({ contentHash: "abc", ...args }))).toBe(
+      "true",
+    )
+    expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt({ contentHash: "def", ...args }))).toBe(
+      "false",
+    )
+    expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt({ contentHash: "abc" }))).toBe(
+      "unsupported",
+    )
     expect(status({ file_hash_eq: { path: "a.txt", hash: "abc" } }, receipt())).toBe("unsupported")
     expect(
       status({ roi_pixel_hash_eq: { region: [0, 0, 10, 10], hash: "px" } }, receipt({ pixelHash: "px" })),

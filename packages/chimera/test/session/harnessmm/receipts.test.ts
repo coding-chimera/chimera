@@ -23,6 +23,13 @@ describe("HarnessMM receipts", () => {
     expect(receipt?.signal).toBe("SIGABRT")
   })
 
+  test("timeouts and external signal deaths keep their real outcome", () => {
+    expect(read(augmentBuiltin("bash", { exit: null, timedOut: true }))?.outcome).toBe("timeout")
+    const killed = read(augmentBuiltin("bash", { exit: null, signal: "SIGKILL" }))
+    expect(killed?.outcome).toBe("interrupted")
+    expect(killed?.signal).toBe("SIGKILL")
+  })
+
   test("non-shell builtins are trusted builtin receipts", () => {
     expect(read(augmentBuiltin("read", { filePath: "a" }))?.source).toBe("builtin")
   })
@@ -47,6 +54,12 @@ describe("HarnessMM receipts", () => {
     expect(read({})).toBeUndefined()
     expect(read({ harnessmm: { version: 2, source: "shell", trusted: true, outcome: "completed" } })).toBeUndefined()
     expect(read({ harnessmm: { version: 1, source: "shell", trusted: true, outcome: "weird" } })).toBeUndefined()
+    expect(
+      read({ harnessmm: { version: 1, source: "shell", trusted: true, outcome: "completed", exitCode: "0" } }),
+    ).toBeUndefined()
+    expect(
+      read({ harnessmm: { version: 1, source: "unknown", trusted: true, outcome: "completed" } }),
+    ).toBeUndefined()
   })
 
   test("toAuthenticated downgrades a missing receipt to untrusted", () => {
@@ -75,6 +88,20 @@ describe("HarnessMM receipts", () => {
       finishedAt: 1,
     })
     expect(receipt.structured).toEqual({ diagnostics: { errors: 0, warnings: 2 } })
+  })
+
+  test("LSP diagnostic maps are normalized to error and warning counts", () => {
+    const receipt = read(
+      augmentBuiltin("edit", {
+        diagnostics: {
+          "/a.ts": [{ severity: 1 }, { severity: 2 }],
+          "/b.ts": [{ severity: "error" }, { severity: "hint" }],
+        },
+      }),
+    )
+    expect(receipt?.diagnostics).toEqual({ errors: 2, warnings: 1 })
+    // A deferred diagnostics map carries no signal and must not claim clean.
+    expect(read(augmentBuiltin("edit", { diagnostics: {} }))?.diagnostics).toBeUndefined()
   })
 
   test("the receipt hash is sensitive to args and outcome", () => {

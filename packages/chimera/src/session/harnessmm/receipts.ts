@@ -22,12 +22,23 @@ const OUTCOMES: ReadonlyArray<string> = [
   "unknown",
 ]
 
+const SOURCES: ReadonlyArray<string> = ["builtin", "shell", "task", "plugin", "mcp"]
+
+const nullableNumber = (value: unknown) => value === undefined || value === null || typeof value === "number"
+
 export function read(metadata: unknown): HarnessMMReceipt | undefined {
   if (!isRecord(metadata)) return undefined
   const receipt = metadata.harnessmm
   if (!isRecord(receipt) || receipt.version !== 1) return undefined
-  if (typeof receipt.source !== "string" || typeof receipt.trusted !== "boolean") return undefined
+  if (typeof receipt.source !== "string" || !SOURCES.includes(receipt.source)) return undefined
+  if (typeof receipt.trusted !== "boolean") return undefined
   if (typeof receipt.outcome !== "string" || !OUTCOMES.includes(receipt.outcome)) return undefined
+  if (!nullableNumber(receipt.exitCode) || !nullableNumber(receipt.httpStatus)) return undefined
+  if (receipt.signal !== undefined && receipt.signal !== null && typeof receipt.signal !== "string") return undefined
+  if (receipt.contentHash !== undefined && receipt.contentHash !== null && typeof receipt.contentHash !== "string")
+    return undefined
+  if (receipt.diagnostics !== undefined && receipt.diagnostics !== null && !isRecord(receipt.diagnostics))
+    return undefined
   return receipt as unknown as HarnessMMReceipt
 }
 
@@ -91,29 +102,51 @@ export function hash(receipt: AuthenticatedReceipt): string {
   )
 }
 
+// Builtins report diagnostics either as a legacy count object or as the LSP
+// map edit/write/apply_patch actually return: absolute path -> Diagnostic[].
+function countDiagnostics(value: unknown): { errors: number; warnings: number } | undefined {
+  if (!isRecord(value)) return undefined
+  if (typeof value.errors === "number" || typeof value.warnings === "number")
+    return {
+      errors: typeof value.errors === "number" ? value.errors : 0,
+      warnings: typeof value.warnings === "number" ? value.warnings : 0,
+    }
+  const lists = Object.values(value)
+  if (!lists.some(Array.isArray)) return undefined
+  let errors = 0
+  let warnings = 0
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      if (!isRecord(item)) continue
+      // LSP DiagnosticSeverity: 1 = Error, 2 = Warning.
+      if (item.severity === 1 || item.severity === "error" || item.severity === "Error") errors++
+      else if (item.severity === 2 || item.severity === "warning" || item.severity === "Warning") warnings++
+    }
+  }
+  return { errors, warnings }
+}
+
 /**
  * Host-side receipt for builtin tools. Callers gate on
  * `ctx.extra.harnessmm === true`, so a disabled kernel leaves metadata
  * byte-identical to the pre-feature path.
  */
-export function augmentBuiltin(tool: string, metadata: Record<string, any>): Record<string, any> {
+export function augmentBuiltin(tool: string, metadata: Record<string, unknown>): Record<string, unknown> {
   if (read(metadata)) return metadata
   const exitCode = typeof metadata.exit === "number" ? metadata.exit : null
   const interrupted = metadata.interrupted === true
+  const timedOut = metadata.timedOut === true
+  const signal = typeof metadata.signal === "string" ? metadata.signal : null
   const source = tool === "bash" ? "shell" : "builtin"
-  const diagnostics = isRecord(metadata.diagnostics)
-    ? {
-        errors: typeof metadata.diagnostics.errors === "number" ? metadata.diagnostics.errors : 0,
-        warnings: typeof metadata.diagnostics.warnings === "number" ? metadata.diagnostics.warnings : 0,
-      }
-    : undefined
+  const diagnostics = countDiagnostics(metadata.diagnostics)
   const receipt: HarnessMMReceipt = {
     version: 1,
     source,
     trusted: true,
-    outcome: interrupted ? "interrupted" : "completed",
+    outcome: interrupted ? "interrupted" : timedOut ? "timeout" : exitCode === null && signal !== null ? "interrupted" : "completed",
     exitCode,
-    signal: typeof metadata.signal === "string" ? metadata.signal : null,
+    signal,
     httpStatus: typeof metadata.httpStatus === "number" ? metadata.httpStatus : null,
     contentHash: typeof metadata.contentHash === "string" ? metadata.contentHash : null,
     ...(diagnostics ? { diagnostics } : {}),
@@ -122,9 +155,9 @@ export function augmentBuiltin(tool: string, metadata: Record<string, any>): Rec
 }
 
 export function markUntrusted(
-  metadata: Record<string, any>,
+  metadata: Record<string, unknown>,
   source: "plugin" | "mcp" | "task",
-): Record<string, any> {
+): Record<string, unknown> {
   const existing = read(metadata)
   if (existing?.trusted === true) return metadata
   const receipt: HarnessMMReceipt = {

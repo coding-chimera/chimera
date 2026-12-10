@@ -37,6 +37,12 @@ function pickPath(value: unknown, path: string | undefined): { found: boolean; v
 function errorDiagnostics(structured: unknown): number | undefined {
   if (!isRecord(structured)) return undefined
   const diagnostics = structured.diagnostics
+  // Host receipts normalize both shapes to a count object; raw arrays stay
+  // accepted so guard evaluation can also run against a live tool metadata.
+  if (isRecord(diagnostics)) {
+    if (typeof diagnostics.errors !== "number" || typeof diagnostics.warnings !== "number") return undefined
+    return diagnostics.errors
+  }
   if (!Array.isArray(diagnostics)) return undefined
   return diagnostics.filter((item) => {
     if (!isRecord(item)) return false
@@ -93,6 +99,9 @@ export function evaluate(guard: GuardExpr, receipt: AuthenticatedReceipt): Guard
   }
   if ("file_hash_eq" in guard) {
     if (receipt.contentHash === undefined) return unsupported("receipt has no content hash")
+    const target = receipt.exactArgs.filePath ?? receipt.exactArgs.path
+    if (typeof target !== "string" || target !== guard.file_hash_eq.path)
+      return unsupported("receipt does not address the guarded path")
     return truth(receipt.contentHash === guard.file_hash_eq.hash, "file content hash")
   }
   if ("roi_pixel_hash_eq" in guard) {

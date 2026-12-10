@@ -102,6 +102,9 @@ export type BankKey = {
   readonly turnKey: string
   readonly routeHash: string
   readonly epoch: string
+  // Disambiguates several plans admitted in one turn: the root tool call id is
+  // recorded inside the bank, so lookup can select the graph the caller owns.
+  readonly rootCallID?: string
 }
 
 export type NodeState = "unresolved" | "eligible" | "dispatched" | "completed" | "invalidated"
@@ -151,6 +154,12 @@ export const GUARD_KEYS = [
   "all",
 ] as const
 
+// Guard primitives whose fields the host actually populates in this build.
+// The others stay in the type union for future producers, but plans cannot
+// select them: a guard that can never leave "unsupported" would silently
+// disable the fast path instead of failing fast.
+export const SUPPORTED_GUARD_KEYS = ["return_code", "json_equals", "diagnostics_clean", "all"] as const
+
 export function isCarrierTool(tool: string): tool is CarrierTool {
   return (CARRIER_TOOLS as ReadonlyArray<string>).includes(tool)
 }
@@ -176,12 +185,12 @@ export function readPlan(tool: string, input: unknown): unknown {
 // `required`, and stays byte-identical for the whole session.
 export const PLAN_SCHEMA = {
   type: "object",
-  description:
-    "Optional executable decision graph for the deterministic fast path. Omit it freely; an omitted or empty plan always falls back to the normal model loop without penalty.",
+  description: "Optional executable decision graph for the deterministic fast path.",
   properties: {
     candidates: {
       type: "array",
-      description: "At most eight candidates; each argument object must be literal and complete.",
+      description: "Literal, complete candidate calls.",
+      maxItems: 16,
       items: {
         type: "object",
         properties: {
@@ -190,7 +199,6 @@ export const PLAN_SCHEMA = {
           tool: { type: "string", description: "A live tool id available in this session." },
           arguments: { type: "object", description: "Exact native arguments for that tool." },
           guard: { type: "object", description: "Guard expression over the predecessor receipt." },
-          required_receipt_fields: { type: "array", items: { type: "string" } },
         },
         required: ["candidate_id", "predecessor_id", "tool", "arguments", "guard"],
         additionalProperties: false,
@@ -213,8 +221,8 @@ export function augmentPlanSchema(schema: unknown): unknown {
 export const CONTRACT_TEXT = [
   "<harnessmm_contract>",
   "A tool call may carry an optional `chisel_plan` object describing a small dependency graph of follow-up tool calls whose arguments are already fully known.",
-  "Rules: the graph must be literal (no placeholders), acyclic, at most eight candidates, and every candidate must name a tool visible in this session; `predecessor_id` is either `root` or another candidate id.",
-  "A candidate guard may only use host receipt fields: return_code, stdout_contains, stdout_equals, stderr_empty, json_equals, diagnostics_clean, file_hash_eq, roi_pixel_hash_eq, or all of these.",
+  "Rules: the graph must be literal (no placeholders), acyclic, within the configured candidate limit (hard ceiling 16), and every candidate must name a tool visible in this session; `predecessor_id` is either `root` or another candidate id.",
+  "A candidate guard may only use host receipt fields this build can produce: return_code, json_equals, diagnostics_clean, or all of these. Other guard keys are rejected at compile time.",
   "Omit `chisel_plan` whenever any argument is still unknown. An omitted, empty, or rejected plan runs the normal tool call unchanged; the plan itself is never shown back to you in history.",
   "</harnessmm_contract>",
 ].join("\n")

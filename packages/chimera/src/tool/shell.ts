@@ -485,6 +485,7 @@ export const ShellTool = Tool.define(
       let cut = false
       let expired = false
       let aborted = false
+      let exitSignal: string | null = null
 
       yield* ctx.metadata({
         metadata: {
@@ -610,6 +611,7 @@ export const ShellTool = Tool.define(
             expired = true
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
           }
+          exitSignal = exit.kind === "exit" ? (exit.signal ?? null) : null
 
           // Registry transition for the race outcome: the tool's own timeout or
           // abort kill is owner-initiated and records a plain exit; a signal
@@ -675,10 +677,11 @@ export const ShellTool = Tool.define(
           exit: code,
           description: input.description,
           truncated: cut,
-          // A detached or aborted shell has no trustworthy exit code; the
-          // receipt folds it into interrupted/aborted instead of guessing.
+          // A detached, timed-out, or aborted shell has no trustworthy exit
+          // code; the receipt folds it into timeout/interrupted instead of
+          // guessing, and external signal deaths keep their real signal name.
           ...(ctx.extra?.harnessmm === true
-            ? { interrupted: aborted, signal: aborted ? "SIGABRT" : null }
+            ? { interrupted: aborted, timedOut: expired, signal: aborted ? "SIGABRT" : exitSignal }
             : {}),
           // The tail above is already bounded to the configured output limits and
           // the full text is saved to `outputPath`; skipping the unified limit keeps
