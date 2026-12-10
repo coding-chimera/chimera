@@ -3,9 +3,9 @@ export * as HarnessMMCompiler from "./compiler"
 import { Effect } from "effect"
 import {
   canonicalJson,
-  GUARD_KEYS,
   hashJson,
   isCarrierTool,
+  SUPPORTED_GUARD_KEYS,
   type ChiselCandidate,
   type CompileRejection,
   type CompileRule,
@@ -15,7 +15,7 @@ import {
 } from "./contracts"
 import { validate } from "./schema-check"
 
-const PLACEHOLDER = /\{\{[^}]*\}\}|<[A-Z][A-Z0-9_]*>/
+const PLACEHOLDER = /\{\{[^}]*\}\}/
 
 function reject(code: CompileRule, detail: string, nodeID?: string): CompileRejection {
   return { code, detail, ...(nodeID ? { nodeID } : {}) }
@@ -27,9 +27,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // A detached root would outlive the turn while the bank already treated it as
 // complete. `&&` is a sequencing operator, not detachment; only a bare `&`,
-// nohup/disown, or a Windows `start` invocation detaches.
+// nohup/disown, or a Windows `start` invocation detaches. Redirections
+// (`2>&1`, `&>file`, `>&file`) and quoted ampersands do not.
 export function isSelfDetaching(command: string): boolean {
-  if (/(^|[^&])&([^&]|$)/.test(command)) return true
+  let quote: '"' | "'" | undefined
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]
+    if (quote) {
+      if (char === quote) quote = undefined
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (char !== "&") continue
+    const previous = command[index - 1]
+    const next = command[index + 1]
+    if (previous === "\\" || previous === "&" || next === "&") continue
+    if (previous === ">" || next === ">") continue
+    return true
+  }
   if (/\b(nohup|disown)\b/.test(command)) return true
   if (/^\s*start(\s|$)/i.test(command)) return true
   return false
@@ -58,7 +76,8 @@ function guardKeysValid(guard: unknown): string | undefined {
   const keys = Object.keys(guard)
   if (keys.length !== 1) return `guard must contain exactly one key, got ${keys.join(", ")}`
   const key = keys[0]
-  if (!(GUARD_KEYS as ReadonlyArray<string>).includes(key)) return `guard key "${key}" is not allowed`
+  if (!(SUPPORTED_GUARD_KEYS as ReadonlyArray<string>).includes(key))
+    return `guard key "${key}" is not supported by host receipts`
   const value = guard[key]
   if (key === "all") {
     if (!Array.isArray(value) || value.length === 0) return "all must be a non-empty array"
@@ -144,6 +163,8 @@ export function compile(input: CompileInput): Effect.Effect<CompiledBank, Compil
   for (const candidate of candidates) {
     if (!isRecord(candidate) || typeof candidate.candidate_id !== "string" || candidate.candidate_id.length === 0)
       return Effect.fail(reject("dag", "every candidate needs a non-empty candidate_id"))
+    if (candidate.candidate_id === "root")
+      return Effect.fail(reject("dag", `candidate_id "root" is reserved`, candidate.candidate_id))
     if (ids.has(candidate.candidate_id)) return Effect.fail(reject("dag", `duplicate candidate_id ${candidate.candidate_id}`))
     ids.add(candidate.candidate_id)
     byID.set(candidate.candidate_id, candidate)
@@ -162,11 +183,10 @@ export function compile(input: CompileInput): Effect.Effect<CompiledBank, Compil
       return Effect.fail(
         reject("bounds", `chain length ${value} exceeds ${input.limits.maximumFastSteps}`, candidate.candidate_id),
       )
-    if (value < input.limits.minimumChain)
-      return Effect.fail(
-        reject("bounds", `chain length ${value} is below ${input.limits.minimumChain}`, candidate.candidate_id),
-      )
   }
+  const longestChain = Math.max(...candidates.map((candidate) => depth.get(candidate.candidate_id) ?? 0))
+  if (longestChain < input.limits.minimumChain)
+    return Effect.fail(reject("bounds", `chain length ${longestChain} is below ${input.limits.minimumChain}`))
 
   const nodes: CompiledNode[] = []
   for (const candidate of candidates) {

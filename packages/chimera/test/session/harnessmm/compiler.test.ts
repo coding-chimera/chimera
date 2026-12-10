@@ -100,6 +100,14 @@ describe("HarnessMM compiler", () => {
     expect(isSelfDetaching("start notepad")).toBe(true)
   })
 
+  test("redirections and quoted ampersands are not detachment", () => {
+    expect(isSelfDetaching("bun test 2>&1")).toBe(false)
+    expect(isSelfDetaching("bun test &> out.log")).toBe(false)
+    expect(isSelfDetaching("bun test >& out.log")).toBe(false)
+    expect(isSelfDetaching("echo 'a & b'")).toBe(false)
+    expect(isSelfDetaching('bash -c "sleep 1 & wait"')).toBe(false)
+  })
+
   test("rejects an empty candidate list", async () => {
     const rejection = await expectRejection(input({ plan: { candidates: [] } }))
     expect(rejection.code).toBe("empty")
@@ -140,6 +148,30 @@ describe("HarnessMM compiler", () => {
       input({ limits: { maximumCandidates: 8, maximumFastSteps: 8, minimumChain: 2 } }),
     )
     expect(rejection.code).toBe("bounds")
+  })
+
+  test("minimumChain is a graph-level floor, not a per-node one", async () => {
+    const compiled = await expectSuccess(
+      input({
+        plan: {
+          candidates: [
+            candidate({ candidate_id: "c1" }),
+            candidate({ candidate_id: "c2", predecessor_id: "c1", arguments: { command: "echo two" } }),
+            candidate({ candidate_id: "s1", arguments: { command: "echo side" } }),
+          ],
+        },
+        limits: { maximumCandidates: 8, maximumFastSteps: 8, minimumChain: 2 },
+      }),
+    )
+    expect(compiled.nodes.map((node) => node.candidateID)).toEqual(["c1", "c2", "s1"])
+  })
+
+  test("rejects the reserved root candidate id", async () => {
+    const rejection = await expectRejection(
+      input({ plan: { candidates: [candidate({ candidate_id: "root" })] } }),
+    )
+    expect(rejection.code).toBe("dag")
+    expect(rejection.detail).toContain("reserved")
   })
 
   test("rejects duplicate candidate ids", async () => {
@@ -192,6 +224,13 @@ describe("HarnessMM compiler", () => {
     )
     expect(rejection.code).toBe("tool_and_args")
     expect(rejection.detail).toContain("placeholder")
+  })
+
+  test("angle brackets are literal shell text, not placeholders", async () => {
+    const compiled = await expectSuccess(
+      input({ plan: { candidates: [candidate({ arguments: { command: "echo <T> > note" } })] } }),
+    )
+    expect(compiled.nodes[0].args.command).toBe("echo <T> > note")
   })
 
   test("rejects arguments that violate the live schema", async () => {
