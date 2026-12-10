@@ -94,8 +94,12 @@ jobs:
       fail-fast: false
       matrix:
         settings:
+          # Playwright 1.59.1 (workspaces.catalog) does not support ubuntu-26.04,
+          # which ubuntu-latest now resolves to ("Playwright does not support
+          # chromium on ubuntu26.04-x64"). Pin this leg to the supported LTS
+          # until the catalog version is raised.
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: windows
             host: windows-latest
     runs-on: ${{ matrix.settings.host }}
