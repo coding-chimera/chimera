@@ -189,28 +189,31 @@ describe("Session writer to history view", () => {
           writerDrop: () => true,
         }
         SessionDataPlane.setWriterDriverForTests(writer)
-        const session = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create({})))
         try {
-          const msg = {
-            id: MessageID.ascending(),
-            sessionID: session.id,
-            role: "user",
-            time: { created: Date.now() },
-            agent: "test",
-            model: { providerID: "test", modelID: "test" },
-            tools: {},
-          } as unknown as MessageV2.Info
-          await AppRuntime.runPromise(Session.Service.use((svc) => svc.updateMessage(msg)))
-          expect(recorded?.id).toBe(msg.id)
-          const view = await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id }))
-          expect(view?.messages.map((item) => item.info.id)).toEqual([msg.id])
-          expect(view?.historyHash).toBe("hh1:view")
+          const session = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create({})))
+          try {
+            const msg = {
+              id: MessageID.ascending(),
+              sessionID: session.id,
+              role: "user",
+              time: { created: Date.now() },
+              agent: "test",
+              model: { providerID: "test", modelID: "test" },
+              tools: {},
+            } as unknown as MessageV2.Info
+            await AppRuntime.runPromise(Session.Service.use((svc) => svc.updateMessage(msg)))
+            expect(recorded?.id).toBe(msg.id)
+            const view = await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id }))
+            expect(view?.messages.map((item) => item.info.id)).toEqual([msg.id])
+            expect(view?.historyHash).toBe("hh1:view")
+          } finally {
+            await AppRuntime.runPromise(Session.Service.use((svc) => svc.remove(session.id))).catch((error) => {
+              if (error instanceof NotFoundError) return
+              throw error
+            })
+          }
         } finally {
           restore()
-          await AppRuntime.runPromise(Session.Service.use((svc) => svc.remove(session.id))).catch((error) => {
-            if (error instanceof NotFoundError) return
-            throw error
-          })
         }
       },
     })
@@ -224,19 +227,22 @@ describe("Session history reader defaults", () => {
       fn: async () => {
         const fixture = viewDriver("[]")
         const restore = arm(fixture.driver)
-        const session = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create({})))
         try {
-          delete process.env.CHIMERA_SESSION_DATA_READER
-          delete process.env.CHIMERA_SESSION_DATA_WRITER
-          const view = await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id }))
-          expect(view).toBeDefined()
-          process.env.CHIMERA_SESSION_DATA_READER = "0"
-          expect(
-            await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id })),
-          ).toBeUndefined()
+          const session = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create({})))
+          try {
+            delete process.env.CHIMERA_SESSION_DATA_READER
+            delete process.env.CHIMERA_SESSION_DATA_WRITER
+            const view = await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id }))
+            expect(view).toBeDefined()
+            process.env.CHIMERA_SESSION_DATA_READER = "0"
+            expect(
+              await Effect.runPromise(SessionHistoryView.readCompactionView({ sessionID: session.id })),
+            ).toBeUndefined()
+          } finally {
+            await AppRuntime.runPromise(Session.Service.use((svc) => svc.remove(session.id)))
+          }
         } finally {
           restore()
-          await AppRuntime.runPromise(Session.Service.use((svc) => svc.remove(session.id)))
         }
       },
     })
