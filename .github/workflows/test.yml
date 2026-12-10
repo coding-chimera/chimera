@@ -28,9 +28,9 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: windows
-            host: windows-latest
+            host: windows-2025
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -40,6 +40,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: recursive
+
+      - name: Verify newweb submodule
+        run: test -f packages/newweb/package.json
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -54,17 +58,14 @@ jobs:
           git config --global user.email "chimera-ci@users.noreply.github.com"
           git config --global user.name "Chimera CI"
 
-      - name: Cache Turbo
-        uses: actions/cache@v4
-        with:
-          path: node_modules/.cache/turbo
-          key: turbo-${{ runner.os }}-${{ hashFiles('turbo.json', '**/package.json') }}-${{ github.sha }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ hashFiles('turbo.json', '**/package.json') }}-
-            turbo-${{ runner.os }}-
+      - name: Generate model snapshot
+        run: bun run script/generate.ts
+        working-directory: packages/chimera
+        env:
+          MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
 
       - name: Run unit tests
-        run: bun turbo test:ci
+        run: bun turbo test:ci --continue=always
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
@@ -94,10 +95,11 @@ jobs:
       fail-fast: false
       matrix:
         settings:
+          # Playwright 1.59 does not support ubuntu-26.04 (current ubuntu-latest).
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: windows
-            host: windows-latest
+            host: windows-2025
     runs-on: ${{ matrix.settings.host }}
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
@@ -118,26 +120,12 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
-      - name: Read Playwright version
-        id: playwright-version
-        run: |
-          version=$(node -e 'console.log(require("./package.json").workspaces.catalog["@playwright/test"])')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/.playwright-browsers
-          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright-version.outputs.version }}-chromium
-
       - name: Install Playwright system dependencies
         if: runner.os == 'Linux'
         working-directory: packages/app
         run: bunx playwright install-deps chromium
 
       - name: Install Playwright browsers
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: packages/app
         run: bunx playwright install chromium
 
@@ -170,7 +158,7 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: ubuntu-latest
+            host: ubuntu-24.04
           - name: macos
             host: macos-26
     runs-on: ${{ matrix.settings.host }}
@@ -208,7 +196,7 @@ jobs:
   # prebuild leg (publish.yml transport-prebuild), not this test job.
   transport-rust:
     name: transport-rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         shell: bash
