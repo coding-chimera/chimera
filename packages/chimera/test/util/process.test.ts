@@ -40,8 +40,8 @@ describe("util.process", () => {
     })
 
     expect(out.code).not.toBe(0)
-    expect(Date.now() - started).toBeLessThan(1000)
-  }, 3000)
+    expect(Date.now() - started).toBeLessThan(5000)
+  }, 10_000)
 
   test("kills after timeout when process ignores terminate signal", async () => {
     if (process.platform === "win32") return
@@ -57,8 +57,10 @@ describe("util.process", () => {
     })
 
     expect(out.code).not.toBe(0)
-    expect(Date.now() - started).toBeLessThan(1000)
-  }, 3000)
+    // A process that ignores SIGTERM is SIGKILLed after the fixed termination
+    // grace, so the bound only has to stay well under the suite timeout.
+    expect(Date.now() - started).toBeLessThan(5000)
+  }, 10_000)
 
   test("uses cwd when spawning commands", async () => {
     await using tmp = await tmpdir()

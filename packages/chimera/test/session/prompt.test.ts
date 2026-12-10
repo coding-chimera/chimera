@@ -125,6 +125,23 @@ function toolPart(parts: MessageV2.Part[]) {
   return parts.find((part): part is MessageV2.ToolPart => part.type === "tool")
 }
 
+// Cancelling before the run is registered leaves it running to its own timeout,
+// so wait for the tool part to reach the running state instead of assuming a
+// fixed sleep was enough under suite load.
+function waitForRunningTool(sessionID: SessionID) {
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const messages = yield* MessageV2.filterCompactedEffect(sessionID)
+      const running = messages
+        .flatMap((message) => message.parts)
+        .some((part) => part.type === "tool" && part.state.status === "running")
+      if (running) return
+      yield* Effect.sleep("25 millis")
+    }
+    yield* Effect.fail(new Error("tool never reached the running state"))
+  })
+}
+
 function runtimeContextParts(messages: MessageV2.WithParts[]) {
   return messages
     .flatMap((msg) => msg.parts)
@@ -2856,7 +2873,7 @@ unix(
             const sh = yield* prompt
               .shell({ sessionID: chat.id, agent: "build", command: "sleep 30" })
               .pipe(Effect.forkChild)
-            yield* Effect.sleep(50)
+            yield* waitForRunningTool(chat.id)
 
             yield* prompt.cancel(chat.id)
 
@@ -2878,7 +2895,7 @@ unix(
         { git: true, config: cfg },
       ),
     ),
-  30_000,
+  60_000,
 )
 
 unix(
@@ -2893,7 +2910,7 @@ unix(
             const sh = yield* prompt
               .shell({ sessionID: chat.id, agent: "build", command: "trap '' TERM; sleep 30" })
               .pipe(Effect.forkChild)
-            yield* Effect.sleep(50)
+            yield* waitForRunningTool(chat.id)
 
             yield* prompt.cancel(chat.id)
 
@@ -2910,7 +2927,7 @@ unix(
         { git: true, config: cfg },
       ),
     ),
-  30_000,
+  60_000,
 )
 
 unix(
@@ -2943,7 +2960,22 @@ unix(
 
           const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
           yield* llm.wait(1)
-          yield* Effect.sleep(150)
+          // Cancel only after the shell emitted the whole line range: the tool
+          // must finalize real output through truncation, and a fixed sleep
+          // races process startup on a loaded machine.
+          yield* Effect.gen(function* () {
+            for (let attempt = 0; attempt < 400; attempt++) {
+              const messages = yield* MessageV2.filterCompactedEffect(chat.id)
+              const ready = messages.flatMap((message) => message.parts).some((part) => {
+                if (part.type !== "tool" || part.state.status !== "running") return false
+                const output = part.state.metadata?.output
+                return typeof output === "string" && output.includes("03999")
+              })
+              if (ready) return
+              yield* Effect.sleep(25)
+            }
+            throw new Error("shell output never reached the final line before cancel")
+          })
           yield* prompt.cancel(chat.id)
 
           const exit = yield* Fiber.await(run)
@@ -2961,7 +2993,7 @@ unix(
         }),
       { git: true, config: providerCfg },
     ),
-  30_000,
+  60_000,
 )
 
 unix(
@@ -2975,7 +3007,7 @@ unix(
           const sh = yield* prompt
             .shell({ sessionID: chat.id, agent: "build", command: "sleep 30" })
             .pipe(Effect.forkChild)
-          yield* Effect.sleep(50)
+          yield* waitForRunningTool(chat.id)
 
           const loop = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
           yield* Effect.sleep(50)
@@ -2993,7 +3025,7 @@ unix(
         }),
       { git: true, config: cfg },
     ),
-  30_000,
+  60_000,
 )
 
 unix(

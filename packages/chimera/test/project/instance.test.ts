@@ -736,17 +736,23 @@ describe("InstanceStore", () => {
       await Effect.runPromise(
         Effect.gen(function* () {
           yield* InstanceStore.Service
-          // No loaded instances: nothing is evictable, so every pressure sweep misses.
-          yield* Effect.sleep("200 millis")
+          // Sweep cadence follows wall-clock timers, which can slip under suite
+          // load; wait for the backoff to reach three warnings instead of
+          // assuming it happens within 200ms.
+          for (let attempt = 0; attempt < 200 && warnings.length < 3; attempt++) {
+            yield* Effect.sleep("25 millis")
+          }
           expect(warnings).toHaveLength(3)
           expect(warnings.some((message) => message.includes("eviction not converging"))).toBe(false)
           // A sweep below the budget resets the backoff...
           rss = 1024 * 1024
-          yield* Effect.sleep("40 millis")
+          yield* Effect.sleep("200 millis")
           expect(warnings).toHaveLength(3)
           // ...so the next pressure sweep warns immediately again.
           rss = 512 * 1024 * 1024
-          yield* Effect.sleep("40 millis")
+          for (let attempt = 0; attempt < 200 && warnings.length <= 3; attempt++) {
+            yield* Effect.sleep("25 millis")
+          }
           expect(warnings.length).toBeGreaterThan(3)
           expect(warnings.at(-1)).not.toContain("eviction not converging")
         }).pipe(

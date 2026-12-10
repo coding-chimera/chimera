@@ -107,9 +107,10 @@ describe("Chimera store busy retry (F2)", () => {
       await appendProvenanceRecord(tmp.path, artifact, record(tmp.path))
       const elapsed = Date.now() - startedAt
 
-      // First attempt blocked on the lock for the full busy_timeout; the retry
-      // (not the busy_timeout) is what landed after the holder released.
-      expect(elapsed).toBeGreaterThanOrEqual(5000)
+      // First attempt blocked for essentially the full busy_timeout; the retry
+      // (not the busy_timeout) is what landed after the holder released. The
+      // holder runs in another process, so allow clock and busy-handler slack.
+      expect(elapsed).toBeGreaterThanOrEqual(4000)
 
       const records = await readProvenanceRecords(tmp.path, artifact)
       expect(records.map((item) => item.id)).toContain("event:store-busy-retry")

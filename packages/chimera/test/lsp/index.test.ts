@@ -134,6 +134,14 @@ describe("lsp.request", () => {
         {
           config: {
             lsp: {
+              // Disable every builtin server that claims ".ts" so the fake
+              // server is the only client and its per-client results are the
+              // whole result array.
+              deno: { disabled: true },
+              typescript: { disabled: true },
+              eslint: { disabled: true },
+              oxlint: { disabled: true },
+              biome: { disabled: true },
               fake: {
                 command: [process.execPath, fakeServerPath],
                 extensions: [".ts"],
