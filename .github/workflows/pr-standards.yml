@@ -1,11 +1,17 @@
 name: pr-standards
 
+# GitHub blocks `pull_request_target` by default in public repositories since
+# 2026-12-02 (default Actions event policy), so every run failed at startup with
+# zero jobs. This workflow only reads the pull request and writes labels and
+# comments with GITHUB_TOKEN, so `pull_request` is the safer equivalent. Fork
+# pull requests get a read-only token, so the job-level guard skips them.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize]
 
 jobs:
   check-standards:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -153,6 +159,7 @@ jobs:
             console.log('PR meets all standards');
 
   check-compliance:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
