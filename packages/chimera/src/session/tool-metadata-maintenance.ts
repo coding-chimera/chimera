@@ -177,7 +177,11 @@ export async function run(input: Input): Promise<Result> {
       db.transaction(() => {
         for (const change of changes) {
           const updated = (change.surface === "part" ? updatePart : updateEvent).run(change.next, change.id, change.previous)
-          if (updated.changes !== 1) throw new Error(`metadata row changed during maintenance: ${change.surface}:${change.id}`)
+          // bun:sqlite reports every row the connection changed, including rows
+          // an AFTER UPDATE trigger touched. The CAS only cares that this row
+          // still matched (>= 1); a trailing trigger increment must not read as
+          // a lost race.
+          if (updated.changes < 1) throw new Error(`metadata row changed during maintenance: ${change.surface}:${change.id}`)
         }
       })()
     }
