@@ -7,15 +7,31 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  # Keep every run on main so cancelled checks do not pollute the default branch
+  # commit history. PRs and other branches share a group and cancel stale runs.
+  group: ${{ (github.ref == 'refs/heads/main' && format('{0}-{1}', github.workflow, github.run_id)) || format('{0}-{1}', github.workflow, github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   typecheck:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+
+      - name: Generate model snapshot
+        run: bun run script/generate.ts
+        working-directory: packages/chimera
+        env:
+          MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
 
       - name: Run typecheck
         run: bun typecheck
