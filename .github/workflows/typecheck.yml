@@ -17,6 +17,13 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      # src/provider/models-snapshot.js is generated, gitignored, and imported by
+      # the provider tests that tsgo checks. Without this step the package fails
+      # with TS2307 on every run; use the tracked fixture instead of models.dev
+      # so the gate stays offline and reproducible.
+      - name: Generate models snapshot
+        run: MODELS_DEV_API_JSON="$GITHUB_WORKSPACE/packages/chimera/test/tool/fixtures/models-api.json" bun run --cwd packages/chimera script/generate.ts
+
       - name: Run typecheck
         run: bun typecheck
 
