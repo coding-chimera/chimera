@@ -109,7 +109,7 @@ describe("memory migration", () => {
           name: item.name,
           type: item.type,
           notNull: item.notNull,
-          default: item.default,
+          default: item.default === null || item.default === undefined ? null : Number(item.default),
         }))
       expect(recorded).toEqual(
         actual.map((item) => ({

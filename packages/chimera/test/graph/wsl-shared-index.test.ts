@@ -140,6 +140,11 @@ async function makeProject(dir: string): Promise<void> {
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'src', 'sample.ts'), 'export function parseToken() { return 1; }\n');
   await (await CodeGraph.init(dir, { index: true })).close();
+  // The index offload worker releases its WAL sidecars a beat after close().
+  // Opening while they are still there succeeds without ever touching the
+  // planted FIFO, so wait for the worker to let go before the tests break it.
+  const wal = path.join(dir, '.chimera', 'codegraph.db-wal');
+  for (let i = 0; i < 100 && fs.existsSync(wal); i++) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 describe('the data directory on a Windows drive under WSL', () => {
@@ -228,7 +233,7 @@ describe('the data directory on a Windows drive under WSL', () => {
 
 /** Replace the index's `-shm` with a FIFO: SQLite's first read then fails with a real SQLITE_IOERR. */
 function breakSharedMemory(dbPath: string): void {
-  fs.rmSync(`${dbPath}-shm`, { force: true });
+  for (const suffix of ['-shm', '-wal', '-journal']) fs.rmSync(`${dbPath}${suffix}`, { force: true });
   execFileSync('mkfifo', [`${dbPath}-shm`]);
 }
 
@@ -337,16 +342,23 @@ describe('ToolHandler answers the shared-index error success-shaped', () => {
   });
 
   it('when an explicit projectPath open fails', async () => {
-    __setWslWindowsDriveForTests(onWslDrive);
+    // A dedicated project: the fixture connection opened in beforeEach shares
+    // its in-process -shm mapping, which hides the planted FIFO.
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-wsl-open-'));
     try {
-      breakSharedMemory(path.join(root, '.chimera', 'codegraph.db'));
+      // Build the index with detection off so it lands in `.chimera`; turning
+      // it on first would route a fresh WSL project to `.chimera-wsl`.
+      await makeProject(other);
+      __setWslWindowsDriveForTests(onWslDrive);
+      breakSharedMemory(path.join(other, '.chimera', 'codegraph.db'));
       const handler = new ToolHandler(null);
-      const result = await handler.execute('codegraph_search', { query: 'parseToken', projectPath: root });
+      const result = await handler.execute('codegraph_search', { query: 'parseToken', projectPath: other });
       expect(result.isError).not.toBe(true);
       expect((result.content[0] as { text: string }).text).toContain('CHIMERA_DATA_DIR=.chimera-wsl');
       handler.closeAll();
     } finally {
       __setWslWindowsDriveForTests(null);
+      fs.rmSync(other, { recursive: true, force: true });
     }
   });
 

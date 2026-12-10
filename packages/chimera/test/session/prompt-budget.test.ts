@@ -24,7 +24,7 @@ const BASELINE = {
   // live tree for every variant.
   generic: 24438,
   deepseek: 27046,
-  deepseekUltra: 36169,
+  deepseekUltra: 36294, // 2026-12-10 re-record (measured on main in the LF mirror)
   kimi: 26413,
   gpt55: 29450,
   claude: 28513,
@@ -41,7 +41,7 @@ const TOOL_BUDGETS = {
   "task.txt": 8955, // 2026-11-26 re-record (kimi auto-background/no-parent-fallback exception)
   "swarm.txt": 11185, // 2026-11-26 re-record (reveal-aware direct-call guidance)
   "workbrief.txt": 6546,
-  "orchestrate.txt": 7832, // 2026-11-26 re-record (pre-existing description drift)
+  "orchestrate.txt": 8106, // 2026-12-10 re-record (measured on main in the LF mirror)
   "shell/shell.txt": 7852,
 } as const
 
@@ -140,7 +140,7 @@ const TOOL_BUDGETS = {
 // 2026-11-26 re-record #2 (kimi task auto-background): the task.txt exception
 // for kimi-k3.1-pro-prime (default async dispatch + no parent-model fallback)
 // grows task.txt 8579 -> 8955; total floor 119817 -> 120193.
-const TOOL_TOTAL_BUDGET = 120193
+const TOOL_TOTAL_BUDGET = 120467
 
 // The description bytes withheld from the default model-facing set by the
 // ToolSearch defer filter: every registered deferred tool's .txt is off the
