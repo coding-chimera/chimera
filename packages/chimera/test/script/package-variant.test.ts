@@ -24,6 +24,9 @@ import pkg from "../../package.json"
 
 const dirs: string[] = []
 const projectDir = path.resolve(import.meta.dir, "../..")
+// CI checks out without submodules on some jobs; the with-WebUI license is
+// vendored from packages/newweb, so this case can only run when it exists.
+const hasNewWebLicense = await Bun.file(path.join(projectDir, "..", "newweb", "LICENSE")).exists()
 
 const expectedPlatformPackages = [
   "@coding-chimera/chimera-linux-arm64",
@@ -94,7 +97,7 @@ describe("script.package-variant", () => {
     )
   })
 
-  test("writes GPL-primary files, the root MIT license, and notice for with-WebUI", async () => {
+  test.skipIf(!hasNewWebLicense)("writes GPL-primary files, the root MIT license, and notice for with-WebUI", async () => {
     const files = await packageFiles("with-webui")
     expect(files).toEqual(new Set(["LICENSE", "LICENSE-MIT", "NOTICE"]))
     const packageDir = dirs.at(-1)!

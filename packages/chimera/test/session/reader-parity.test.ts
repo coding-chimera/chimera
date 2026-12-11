@@ -43,6 +43,7 @@ import { Database } from "../../src/storage/db"
 import { ProjectTable } from "../../src/project/project.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/storage/tables/session.sql"
 import { cases, type FixtureQuery, type FixtureSeed } from "./reader-fixtures"
+import { resetDatabase } from "../fixture/db"
 
 const fixturesDir = path.join(import.meta.dirname, "../../../../chimera-session-data/fixtures/reader")
 const casesDir = path.join(fixturesDir, "cases")
@@ -124,8 +125,8 @@ const caseFiles = cases.map((item) => loadCase(item.id))
 // ---------------------------------------------------------------------------
 // TS reference arm (pure TS, in-memory DB)
 // ---------------------------------------------------------------------------
-function seedTsDatabase(seed: FixtureSeed) {
-  Database.close()
+async function seedTsDatabase(seed: FixtureSeed) {
+  await resetDatabase()
   Database.transaction((db) => {
     db.insert(ProjectTable)
       .values(seed.project as never)
@@ -630,7 +631,9 @@ function normalizeSidecar(media: SessionDataPlane.ReaderMediaOmission[]): Sideca
 const nativeAvailable = SessionDataPlane.getReaderDriver() !== null
 const expectNative = process.env.SESSION_DATA_READER_RUST_EXPECT === "1"
 
-afterAll(() => Database.close())
+afterAll(async () => {
+  await resetDatabase()
+})
 
 if (expectNative && !nativeAvailable) {
   test("SESSION_DATA_READER_RUST_EXPECT=1 requires the native reader driver", () => {
@@ -648,7 +651,7 @@ describe.skipIf(!nativeAvailable)("reader dual-arm parity", () => {
       const sessionID = SessionID.make(fixture.seed.session?.id ?? "ses_test_missing")
 
       // --- TS arm (pure TS reference over its own :memory: copy) ---
-      seedTsDatabase(fixture.seed)
+      await seedTsDatabase(fixture.seed)
       const previous = process.env.CHIMERA_SESSION_DATA_READER
       process.env.CHIMERA_SESSION_DATA_READER = "0"
       let tsResults: unknown[]

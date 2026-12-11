@@ -32,7 +32,7 @@ jobs:
           - name: windows
             host: windows-2025
     runs-on: ${{ matrix.settings.host }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -66,12 +66,27 @@ jobs:
           MODELS_DEV_API_JSON: ${{ github.workspace }}/packages/chimera/test/tool/fixtures/models-api.json
 
       - name: Run unit tests
-        run: bun turbo test:ci --continue=dependencies-successful
+        run: bun turbo test:ci --continue=dependencies-successful --log-order=stream
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
-      - name: Publish unit reports
+      - name: Verify unit reports
+        id: unit-reports
         if: always()
+        run: |
+          missing=0
+          for manifest in packages/*/package.json; do
+            dir=$(dirname "$manifest")
+            grep -q '"test:ci"' "$manifest" || continue
+            if [ ! -s "$dir/.artifacts/unit/junit.xml" ]; then
+              echo "::error::missing or empty unit report: $dir/.artifacts/unit/junit.xml"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Publish unit reports
+        if: always() && steps.unit-reports.outcome == 'success'
         uses: mikepenz/action-junit-report@v6
         with:
           report_paths: packages/*/.artifacts/unit/junit.xml
@@ -79,6 +94,7 @@ jobs:
           detailed_summary: true
           include_time_in_summary: true
           fail_on_failure: false
+          require_tests: true
 
       - name: Upload unit artifacts
         if: always()

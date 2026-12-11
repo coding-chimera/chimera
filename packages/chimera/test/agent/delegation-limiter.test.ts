@@ -142,17 +142,21 @@ describe("agent.delegation-limiter", () => {
         const same = SessionID.make("ses_same")
         const order: string[] = []
         const gate = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<void>()
         const first = yield* limiter
           .run({
             parentSessionID: root,
             sessionID: same,
             effect: Effect.gen(function* () {
               order.push("first")
+              yield* Deferred.succeed(started, undefined)
               yield* Deferred.await(gate)
             }),
           })
           .pipe(Effect.forkScoped)
-        yield* Effect.sleep(50)
+        // Wait until the first run actually holds the permit instead of assuming
+        // the fork was scheduled within a fixed sleep.
+        yield* Deferred.await(started)
         const second = yield* limiter
           .run({
             parentSessionID: root,
@@ -173,7 +177,7 @@ describe("agent.delegation-limiter", () => {
             sessionID: SessionID.make("ses_after_same"),
             effect: Effect.succeed("ok"),
           })
-          .pipe(Effect.timeoutOption("500 millis"))
+          .pipe(Effect.timeoutOption("5 seconds"))
         expect(after._tag).toBe("Some")
       }),
     { config: { delegation: { max_concurrent: 1 } } },

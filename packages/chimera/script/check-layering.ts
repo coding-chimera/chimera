@@ -17,6 +17,19 @@ const PKG = join(ROOT, "..")
 const maxFileScc = arg("max-file-scc", 246)
 const maxModuleScc = arg("max-module-scc", 36)
 
+// Ratchet mode. The repository already carries a few known cycles; a size-only
+// threshold either lets new cycles in under the cap or stays red forever. With a
+// baseline, the gate records the current cycle sets and fails only when a cycle
+// appears that is not in the baseline (including a known cycle that grew).
+// Regenerate deliberately with --update-baseline after the change is reviewed.
+const baselineArg = argText("baseline")
+const updateBaseline = process.argv.includes("--update-baseline")
+const baselineFile = baselineArg
+  ? baselineArg.startsWith("/") || /^[A-Za-z]:/.test(baselineArg)
+    ? baselineArg
+    : join(process.cwd(), baselineArg)
+  : undefined
+
 const files = [...new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: ROOT, onlyFiles: true })].map((p) => join(ROOT, p))
 const fileSet = new Set(files)
 
@@ -27,7 +40,7 @@ function resolve(spec: string, fromAbs: string): string | null {
 }
 
 function moduleOf(abs: string): string {
-  const parts = relative(ROOT, abs).split("/")
+  const parts = relative(ROOT, abs).split(/[\\/]/)
   return parts.length === 1 ? "<root>" : parts[0]
 }
 
@@ -285,7 +298,23 @@ const ringEdges = [...moduleEdgeCount]
   })
   .sort((a, b) => b[1] - a[1])
 
-console.log(`file-level: max SCC = ${biggest.length} files (static-only ${staticFileSccs[0]?.length ?? 0}), SCCs>1 = ${fileSccs.filter((c) => c.length > 1).length}`)
+const normalizeFile = (f: string) => relative(ROOT, f).split("\\").join("/")
+const cycleSignature = (members: string[]) => [...members].sort().join("\n")
+// A member-set signature catches a new cycle, but not new coupling inside an
+// existing one. Ratchet the value edges whose endpoints share an SCC so an
+// added dependency in the cyclic core still needs an explicit baseline update.
+const fileSccOf = new Map<string, number>()
+fileSccs.forEach((c, i) => c.forEach((n) => fileSccOf.set(n, i)))
+const fileRingEdges = new Map<string, number>()
+for (const [from, targets] of fileAdj) {
+  for (const to of targets) {
+    if (fileSccOf.get(from) !== fileSccOf.get(to)) continue
+    fileRingEdges.set(`${normalizeFile(from)}->${normalizeFile(to)}`, 1)
+  }
+}
+const moduleRingEdges = new Map(ringEdges)
+
+console.log(`file-level: max SCC = ${biggest.length} files (static-only ${staticFileSccs[0]?.length ?? 0}), SCCs>1 = ${fileSccs.filter((c) => c.length > 1).length}, cycle edges = ${fileRingEdges.size}`)
 console.log(`  by module: ${distribution}`)
 console.log(`module-level: max SCC = ${moduleSccs[0]?.length ?? 0} modules, SCCs>1 = ${moduleSccs.filter((c) => c.length > 1).length}, cycle edges = ${ringEdges.length}`)
 for (const c of moduleSccs.filter((c) => c.length > 1)) console.log(`  [${c.length}] ${JSON.stringify([...c].sort())}`)
@@ -296,10 +325,84 @@ console.log(`dynamic import edges: ${dynamicEdges}, require edges: ${requireEdge
 console.log(`scanned ${files.length} files, ${moduleNodes.size} modules`)
 
 const violations: string[] = []
-if (biggest.length > maxFileScc) violations.push(`file-level max SCC ${biggest.length} > ${maxFileScc}`)
-if ((moduleSccs[0]?.length ?? 0) > maxModuleScc) violations.push(`module-level max SCC ${moduleSccs[0]?.length ?? 0} > ${maxModuleScc}`)
+
+const fileCycles = fileSccs.filter((c) => c.length > 1).map((c) => c.map(normalizeFile).sort())
+const moduleCycles = moduleSccs.filter((c) => c.length > 1).map((c) => [...c].sort())
+
+if (updateBaseline) {
+  const target = baselineFile ?? join(PKG, "script", "layering-baseline.json")
+  const sortedEdges = (edges: Map<string, number>) =>
+    Object.fromEntries([...edges].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  await Bun.write(
+    target,
+    JSON.stringify(
+      {
+        version: 2,
+        file: fileCycles,
+        module: moduleCycles,
+        fileEdges: sortedEdges(fileRingEdges),
+        moduleEdges: sortedEdges(moduleRingEdges),
+      },
+      null,
+      2,
+    ) + "\n",
+  )
+  console.log(
+    `baseline written: ${target} (${fileCycles.length} file cycles, ${moduleCycles.length} module cycles, ${fileRingEdges.size} file ring edges, ${moduleRingEdges.size} module ring edges)`,
+  )
+  process.exit(0)
+}
+
+if (baselineFile) {
+  const baseline = (await Bun.file(baselineFile).json()) as {
+    version?: number
+    file?: string[][]
+    module?: string[][]
+    fileEdges?: Record<string, number>
+    moduleEdges?: Record<string, number>
+  }
+  const knownFile = new Set((baseline.file ?? []).map(cycleSignature))
+  const knownModule = new Set((baseline.module ?? []).map(cycleSignature))
+  for (const c of fileCycles) {
+    if (!knownFile.has(cycleSignature(c))) violations.push(`new file-level cycle (${c.length}): ${c.join(", ")}`)
+  }
+  for (const c of moduleCycles) {
+    if (!knownModule.has(cycleSignature(c))) violations.push(`new module-level cycle (${c.length}): ${c.join(", ")}`)
+  }
+  const currentFile = new Set(fileCycles.map(cycleSignature))
+  for (const c of baseline.file ?? []) {
+    if (!currentFile.has(cycleSignature(c))) console.log(`note: baseline file cycle no longer present, prune it: ${c.join(", ")}`)
+  }
+  if (baseline.fileEdges && baseline.moduleEdges) {
+    for (const [edge, n] of fileRingEdges) {
+      if ((baseline.fileEdges[edge] ?? 0) < n) violations.push(`new edge inside a file-level cycle: ${edge}`)
+    }
+    for (const [edge, n] of moduleRingEdges) {
+      const known = baseline.moduleEdges[edge] ?? 0
+      if (known < n) violations.push(`new edge inside a module-level cycle: ${edge} [${known} -> ${n}]`)
+    }
+    for (const edge of Object.keys(baseline.fileEdges)) {
+      if (!fileRingEdges.has(edge)) console.log(`note: baseline file ring edge no longer present, prune it: ${edge}`)
+    }
+    for (const edge of Object.keys(baseline.moduleEdges)) {
+      if (!moduleRingEdges.has(edge)) console.log(`note: baseline module ring edge no longer present, prune it: ${edge}`)
+    }
+  } else {
+    console.log(
+      `note: baseline has no edge data (version ${baseline.version ?? 1}); regenerate with --update-baseline to enable the ring-edge ratchet`,
+    )
+  }
+} else {
+  if (biggest.length > maxFileScc) violations.push(`file-level max SCC ${biggest.length} > ${maxFileScc}`)
+  if ((moduleSccs[0]?.length ?? 0) > maxModuleScc) violations.push(`module-level max SCC ${moduleSccs[0]?.length ?? 0} > ${maxModuleScc}`)
+}
+
 if (violations.length) {
   console.error(`\nlayering gate FAILED:\n${violations.map((v) => `  - ${v}`).join("\n")}`)
   process.exit(1)
 }
-console.log(`\nlayering gate PASS (file <= ${maxFileScc}, module <= ${maxModuleScc})`)
+console.log(
+  baselineFile
+    ? `\nlayering gate PASS (no cycle outside the baseline: ${fileCycles.length} file, ${moduleCycles.length} module)`
+    : `\nlayering gate PASS (file <= ${maxFileScc}, module <= ${maxModuleScc})`,
+)

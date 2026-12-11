@@ -234,6 +234,10 @@ describe('graph write queue', () => {
     const root = createProject({ 'src/a.ts': 'export function alpha() { return 1; }\n' });
     await ensureGraphWriterReady(root);
     const spawnedBefore = graphWriterSpawnCountForTest();
+    // afterEach deregisters a writer before its worker process has necessarily
+    // exited, so the global live count can still include earlier cases. Ratchet
+    // against this case's starting point to detect a leak from this test only.
+    const liveBefore = graphWriterLiveCountForTest();
 
     // Both ensures park on the same closePromise. Before the recheck loop
     // they would each spawn a replacement after the close resolved, and the
@@ -253,6 +257,6 @@ describe('graph write queue', () => {
     await closeGraphWriter(root);
     expect(hasGraphWriterForTest(root)).toBe(false);
     expect(graphWriterCountForTest(root)).toBe(0);
-    expect(graphWriterLiveCountForTest()).toBe(0);
+    expect(graphWriterLiveCountForTest()).toBeLessThanOrEqual(liveBefore);
   }, 120_000);
 });

@@ -24,8 +24,8 @@ beforeEach(() => {
     DELETE FROM memory_stage1_output;
     DELETE FROM memory_job;
     DELETE FROM memory_session_state;
-    DELETE FROM session;
-    DELETE FROM project;
+    DELETE FROM session WHERE project_id IN ('project-a', 'project-b');
+    DELETE FROM project WHERE id IN ('project-a', 'project-b');
   `)
 })
 
@@ -109,7 +109,7 @@ describe("memory migration", () => {
           name: item.name,
           type: item.type,
           notNull: item.notNull,
-          default: item.default,
+          default: item.default === null || item.default === undefined ? null : Number(item.default),
         }))
       expect(recorded).toEqual(
         actual.map((item) => ({

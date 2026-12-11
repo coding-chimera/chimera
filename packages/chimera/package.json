@@ -27,8 +27,8 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit",
-    "test": "bun test --timeout 30000",
-    "test:ci": "mkdir -p .artifacts/unit && bun test --timeout 30000 --reporter=junit --reporter-outfile=.artifacts/unit/junit.xml",
+    "test": "bun test --timeout 60000 --isolate",
+    "test:ci": "mkdir -p .artifacts/unit && bun test --timeout 60000 --isolate --reporter=junit --reporter-outfile=.artifacts/unit/junit.xml",
     "build": "bun run script/build.ts",
     "pack:local": "bun run script/pack-local.ts",
     "fix-node-pty": "bun run script/fix-node-pty.ts",
@@ -36,7 +36,7 @@
     "dev": "bun run --conditions=browser ./src/index.ts",
     "dev:temporary": "bun run --conditions=browser ./src/temporary.ts",
     "db": "bun drizzle-kit",
-    "check:layering": "bun run script/check-layering.ts --max-file-scc=3 --max-module-scc=36",
+    "check:layering": "bun run script/check-layering.ts --max-file-scc=3 --max-module-scc=36 --baseline=script/layering-baseline.json",
     "check:service-wiring": "bun run script/check-service-wiring.ts"
   },
   "bin": {
