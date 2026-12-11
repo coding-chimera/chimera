@@ -16,6 +16,8 @@
 | 位置 | 是什么 | 与本文档的关系 |
 | --- | --- | --- |
 | 本目录 `docs/` | Chimera 配置规范的仓库内权威文档（简体中文） | 配置事实的唯一权威来源 |
+| [`docs/plans/`](./plans/README.md) | 活跃与搁置工程计划索引 | 工程规划路线图，非配置规范 |
+| `docs/reports/` | 专项技术审计与基准测试报告 | 现状实测归因，配合 `docs/plans/` 使用 |
 | `packages/web/src/content/docs/config.mdx` | 上游 opencode 文档站的配置页内容（Astro 站点，含多语言副本） | 它描述的是 upstream opencode 基线，**不含** `delegation`、`memories` 等 fork 扩展字段；需要 fork 差异时看本目录 |
 | `packages/docs` | 休眠的旧内容站（Mintlify 骨架） | 无配置权威性，仅存档 |
 | `packages/chimera/specs/effect/schema.md` 等 | 迁移过程与内部设计备忘 | 工程演进记录，非用户配置文档 |

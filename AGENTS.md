@@ -47,7 +47,7 @@ Evidence snapshot: 2026-08-28, gathered by parallel scout agents against the liv
 - Root `package.json` (`coding-chimera`, private; bun `packageManager`; dependency `catalog:`; `patchedDependencies` pointing at `patches/`) and `turbo.json` orchestrate the workspace. The root `test` script intentionally fails (`do-not-run-tests-from-root`) — run tests from package directories.
 - Root `script/`: release pipeline (`version.ts`, `publish.ts`, `beta.ts`, `release`, `sign-windows.ps1`), changelogs (`changelog.ts` AI-driven via `chimera run`, `raw-changelog.ts` git-only), codegen (`generate.ts`), formatting (`format.ts`), download stats (`stats.ts` -> `STATS.md`), git hooks (`hooks/`).
 - `infra/` (SST: app/console/enterprise/stage/monitoring/secret) and `nix/` still reference upstream `opencode.ai` domains and the `opencode` pname — legacy state, not a stale-maintenance signal.
-- Specs live at `packages/chimera/specs/` (`effect/`, `v2/`, `tui-plugins.md`). Root-level plan docs: `BROWSER_AUTOMATION_PLAN.md`, `OPEN_SOURCE_PLAN.md`, `WEBUI_CHIMERA_ADAPTATION_PLAN.md`.
+- Specs live at `packages/chimera/specs/` (`effect/`, `v2/`, `tui-plugins.md`). Planning and audit docs live under `docs/plans/` (indexed in `docs/plans/README.md`) and `docs/reports/`.
 - `.opencode/` holds runtime config (agents, commands, tools, glossary, themes, skills); `.github/workflows/` carries the CI/CD matrix.
 
 ## Naming convention
