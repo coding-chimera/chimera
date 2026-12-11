@@ -195,4 +195,77 @@ describe("proc_notify exit watch (registry → watcher → inject)", () => {
       ),
     30_000,
   )
+  it.live(
+    "an external (unregistered) pid is watched via OS liveness polling and notified exactly once",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          void dir
+          yield* initGraph()
+          const root = yield* projectRoot()
+          const sessions = yield* Session.Service
+          const waiter = yield* seedWaiter(sessions, "Waiter", "external-echo", llm)
+
+          const child = yield* Effect.acquireRelease(
+            Effect.sync(() => Bun.spawn(["sleep", "60"])),
+            (child) => Effect.sync(() => child.kill()),
+          )
+          ProcessWatch.subscribe({
+            projectRoot: root,
+            sessionID: waiter.id,
+            pid: child.pid,
+            command: "sleep 60",
+            ownerSession: "external",
+            startedAt: new Date().toISOString(),
+            external: true,
+          })
+
+          // No registry row exists for this pid; the poll's OS probe drives the notice.
+          child.kill()
+          yield* Effect.promise(() => child.exited)
+
+          const { wake } = yield* pollWake(sessions, waiter.id, "<process_exited", "external-echo")
+          expect(wake).toContain(`pid="${child.pid}"`)
+          expect(wake).toContain('status="exited"')
+          expect(wake).toContain('exit_code="-"')
+          expect(wake).toContain('detected="liveness-poll"')
+          expect(wake).toContain('owner_session="external"')
+          expect(ProcessWatch.listForProject(root)).toHaveLength(0)
+        }),
+        { git: true, config: (url) => testProviderConfig(url) },
+      ),
+    30_000,
+  )
+
+  it.live(
+    "an external watch times out and is removed while the pid stays alive",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          void dir
+          yield* initGraph()
+          const root = yield* projectRoot()
+          const sessions = yield* Session.Service
+          const waiter = yield* seedWaiter(sessions, "Waiter", "external-timeout-echo", llm)
+
+          ProcessWatch.subscribe({
+            projectRoot: root,
+            sessionID: waiter.id,
+            pid: process.pid,
+            command: "sleep 60",
+            ownerSession: "external",
+            startedAt: new Date().toISOString(),
+            timeoutMs: 1_000,
+            external: true,
+          })
+
+          const { wake } = yield* pollWake(sessions, waiter.id, "<process_watch_timeout", "external-timeout-echo")
+          expect(wake).toContain(`pid="${process.pid}"`)
+          expect(wake).toContain('command="sleep 60"')
+          expect(ProcessWatch.listForProject(root)).toHaveLength(0)
+        }),
+        { git: true, config: (url) => testProviderConfig(url) },
+      ),
+    30_000,
+  )
 })

@@ -4161,14 +4161,45 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           text: ProcessWatch.timeoutText(taken),
         }).pipe(Effect.ignoreCause({ log: true }))
       }
-      const pids = [...new Set(live.map((subscription) => subscription.pid))]
-      if (pids.length === 0) return
-      const rows = yield* Effect.promise(() => ProcessRegistry.getByPids(root, pids)).pipe(
-        Effect.catch(() => Effect.succeed([] as ProcessRegistry.ProcessEntry[])),
-      )
-      for (const row of ProcessWatch.latestPerPid(rows)) {
-        if (row.status === "running") continue
-        yield* notifyProcessExit(root, row, row.status === "expired" ? "liveness-poll" : "owner-report")
+      const registered = live.filter((subscription) => !subscription.external)
+      const registeredPids = [...new Set(registered.map((subscription) => subscription.pid))]
+      if (registeredPids.length > 0) {
+        const rows = yield* Effect.promise(() => ProcessRegistry.getByPids(root, registeredPids)).pipe(
+          Effect.catch(() => Effect.succeed([] as ProcessRegistry.ProcessEntry[])),
+        )
+        for (const row of ProcessWatch.latestPerPid(rows)) {
+          if (row.status === "running") continue
+          yield* notifyProcessExit(root, row, row.status === "expired" ? "liveness-poll" : "owner-report")
+        }
+      }
+
+      // External pids have no registry row, so liveness is an OS probe. A dead
+      // external pid gets a synthetic terminal row: exitText reads command and
+      // ownership off the subscription, not the row, and takeByPid fan-out is
+      // shared with the registered path.
+      const external = new Map<number, ProcessWatch.ProcessWatchSubscription>()
+      for (const subscription of live) {
+        if (subscription.external && !external.has(subscription.pid)) external.set(subscription.pid, subscription)
+      }
+      for (const [pid, subscription] of external) {
+        if (ProcessWatch.isAlive(pid)) continue
+        yield* notifyProcessExit(
+          root,
+          {
+            id: `external:${pid}`,
+            sessionID: "external",
+            hostBootID: null,
+            pid,
+            pgid: null,
+            command: subscription.command,
+            cwd: null,
+            status: "exited",
+            exitCode: null,
+            startedAt: subscription.startedAt,
+            exitedAt: new Date().toISOString(),
+          },
+          "liveness-poll",
+        )
       }
     })
     const processWatch = yield* InstanceState.make(

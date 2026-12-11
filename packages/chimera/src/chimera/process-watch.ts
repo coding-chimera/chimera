@@ -19,6 +19,8 @@ export type ProcessWatchSubscription = {
   command: string
   ownerSession: string
   startedAt: string
+  /** True when the pid was not in the registry and is watched via OS liveness polling. */
+  external: boolean
   /** Absolute epoch ms when the watch times out; null means no timeout. */
   expiresAt: number | null
 }
@@ -42,6 +44,7 @@ export function subscribe(input: {
   ownerSession: string
   startedAt: string
   timeoutMs?: number
+  external?: boolean
 }): ProcessWatchSubscription {
   const subscription: ProcessWatchSubscription = {
     sessionID: input.sessionID,
@@ -49,6 +52,7 @@ export function subscribe(input: {
     command: input.command,
     ownerSession: input.ownerSession,
     startedAt: input.startedAt,
+    external: input.external ?? false,
     expiresAt: input.timeoutMs === undefined ? null : Date.now() + input.timeoutMs,
   }
   byPid(input.projectRoot, input.sessionID).set(input.pid, subscription)
@@ -149,11 +153,47 @@ export function exitText(
   row: ProcessEntry,
   detected: ProcessExitDetection,
 ) {
-  return `<process_exited pid="${row.pid}" status="${row.status}" exit_code="${row.exitCode ?? "-"}" command="${escapeAttribute(subscription.command)}" owner_session="${subscription.ownerSession}" started_at="${subscription.startedAt}" exited_at="${row.exitedAt ?? "-"}" detected="${detected}">The registered process you subscribed to has exited.</process_exited>`
+  return `<process_exited pid="${row.pid}" status="${row.status}" exit_code="${row.exitCode ?? "-"}" command="${escapeAttribute(subscription.command)}" owner_session="${subscription.ownerSession}" started_at="${subscription.startedAt}" exited_at="${row.exitedAt ?? "-"}" detected="${detected}">The process you subscribed to has exited.</process_exited>`
 }
 
 export function timeoutText(subscription: ProcessWatchSubscription) {
-  return `<process_watch_timeout pid="${subscription.pid}" command="${escapeAttribute(subscription.command)}">The registered process you subscribed to did not exit within the requested timeout; the watch has been removed. It may still be running.</process_watch_timeout>`
+  return `<process_watch_timeout pid="${subscription.pid}" command="${escapeAttribute(subscription.command)}">The process you subscribed to did not exit within the requested timeout; the watch has been removed. It may still be running.</process_watch_timeout>`
+}
+
+/**
+ * OS liveness probe for pids the registry does not track. `kill(pid, 0)` only
+ * checks existence: success or EPERM (owned by another user) means alive;
+ * ESRCH means gone. Any other error is conservatively treated as alive so a
+ * transient probe failure never fabricates an exit.
+ */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code !== "ESRCH"
+  }
+}
+
+function psField(pid: number, field: string): string | undefined {
+  const ps = Bun.which("ps")
+  if (!ps) return undefined
+  try {
+    const result = Bun.spawnSync([ps, "-p", String(pid), "-o", `${field}=`], { stdout: "pipe", stderr: "pipe" })
+    if (result.exitCode !== 0) return undefined
+    const value = result.stdout.toString().trim()
+    return value.length === 0 ? undefined : value
+  } catch {
+    return undefined
+  }
+}
+
+/** Best-effort command/start time snapshot for an external pid; called once at subscribe time. */
+export function describeExternalProcess(pid: number): { command: string; startedAt: string } {
+  return {
+    command: psField(pid, "command") ?? "(unknown)",
+    startedAt: psField(pid, "lstart") ?? new Date().toISOString(),
+  }
 }
 
 export * as ProcessWatch from "./process-watch"

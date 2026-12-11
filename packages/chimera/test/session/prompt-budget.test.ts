@@ -42,7 +42,7 @@ const TOOL_BUDGETS = {
   "swarm.txt": 11185, // 2026-11-26 re-record (reveal-aware direct-call guidance)
   "workbrief.txt": 6546,
   "orchestrate.txt": 8106, // 2026-12-10 re-record (measured on main in the LF mirror)
-  "shell/shell.txt": 7852,
+  "shell/shell.txt": 8002, // 2026-12-11 re-record (proc_notify external-pid guidance)
 } as const
 
 // 2026-10-08 re-record: the experimental session-goal tools (goal_get.txt,
@@ -140,7 +140,10 @@ const TOOL_BUDGETS = {
 // 2026-11-26 re-record #2 (kimi task auto-background): the task.txt exception
 // for kimi-k3.1-pro-prime (default async dispatch + no parent-model fallback)
 // grows task.txt 8579 -> 8955; total floor 119817 -> 120193.
-const TOOL_TOTAL_BUDGET = 120467
+// 2026-12-11 re-record (proc_notify external pids): proc_notify.txt (2015 ->
+// 2634) and shell.txt (7852 -> 8002) now document that any live OS pid can be
+// watched via liveness polling, raising the total floor 120467 -> 121236.
+const TOOL_TOTAL_BUDGET = 121236
 
 // The description bytes withheld from the default model-facing set by the
 // ToolSearch defer filter: every registered deferred tool's .txt is off the
