@@ -312,7 +312,7 @@
     "session->question": 2,
     "session->skill": 1,
     "session->snapshot": 5,
-    "session->storage": 31,
+    "session->storage": 32,
     "session->sync": 10,
     "session->tool": 5,
     "session->v2": 16,
