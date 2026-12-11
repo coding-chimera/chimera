@@ -26,9 +26,14 @@ export const Info = Schema.Struct({
     description: "Limit for injected memory summary characters. Defaults to 12000."
   }),
 }).pipe(
-  withStatics((s) => ({
-    zod: (zod(s) as unknown as z.ZodObject).strict() as z.ZodType<Schema.Schema.Type<typeof s>>,
-  })),
+  withStatics((s) => {
+    let cached: z.ZodType<Schema.Schema.Type<typeof s>> | undefined
+    return {
+      get zod() {
+        return (cached ??= (zod(s) as unknown as z.ZodObject).strict() as z.ZodType<Schema.Schema.Type<typeof s>>)
+      },
+    }
+  }),
 )
 
 export type Info = Schema.Schema.Type<typeof Info>

@@ -196,4 +196,27 @@ describe('projection source byte budget', () => {
     cg.unpinProjectionSources(before.revision, [graphPath])
     cg.close()
   })
+
+  it('shrink drops unpinned projection caches while retaining pinned revisions', async () => {
+    const dir = newDir()
+    const cg = await makeGraph(dir)
+    const rev1 = cg.getSnapshot()
+    cg.projectNode(nodeFor(cg, 'a.ts'), rev1)
+    cg.pinProjectionSources('pinned-rev', ['src/a.ts'])
+    const pinnedRevSnapshot = { ...rev1, revision: 'pinned-rev' }
+    cg.projectNode(nodeFor(cg, 'a.ts'), pinnedRevSnapshot)
+
+    const caches = (cg as unknown as { projectionCaches: Map<string, SourcesCache> }).projectionCaches
+    expect(caches.has(rev1.revision)).toBe(true)
+    expect(caches.has('pinned-rev')).toBe(true)
+
+    cg.shrink()
+    expect(caches.has(rev1.revision)).toBe(false)
+    expect(caches.has('pinned-rev')).toBe(true)
+
+    cg.unpinProjectionSources('pinned-rev', ['src/a.ts'])
+    cg.shrink()
+    expect(caches.has('pinned-rev')).toBe(false)
+    cg.close()
+  })
 })

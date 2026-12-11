@@ -4,6 +4,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { Effect, Layer } from "effect"
 import { MessageV2 } from "@/session/message-v2"
 import { Session as SessionNs } from "@/session/session"
+import { SessionStatus } from "@/session/status"
 import { SessionDataPlane } from "@/session/data-plane"
 import { MessageID, SessionID } from "@/contracts/session-ids"
 import { Database } from "@/storage/db"
@@ -330,5 +331,32 @@ describe("Session pressure-sweep integration", () => {
       off()
       restore()
     }
+  })
+
+  test("SessionStatus.isBusyAnywhere tracks active sessions across directories and clears on dispose", async () => {
+    const withStatus = Layer.provideMerge(sessionWithStore, SessionStatus.defaultLayer)
+    await using dir = await tmpdir({ git: true })
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* InstanceStore.Service
+        const sessions = yield* SessionNs.Service
+        const status = yield* SessionStatus.Service
+        yield* store.load({ directory: dir.path })
+        const created = yield* provideInstance(dir.path)(sessions.create({}))
+
+        expect(yield* status.isBusyAnywhere!(created.id)).toBe(false)
+        yield* provideInstance(dir.path)(status.set(created.id, { type: "busy" }))
+        // Readable outside any InstanceRef (the sweep-fiber context).
+        expect(yield* status.isBusyAnywhere!(created.id)).toBe(true)
+
+        yield* provideInstance(dir.path)(status.set(created.id, { type: "idle" }))
+        expect(yield* status.isBusyAnywhere!(created.id)).toBe(false)
+
+        yield* provideInstance(dir.path)(status.set(created.id, { type: "busy" }))
+        expect(yield* status.isBusyAnywhere!(created.id)).toBe(true)
+        yield* Effect.promise(() => disposeInstance(dir.path))
+        expect(yield* status.isBusyAnywhere!(created.id)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(withStatus)),
+    )
   })
 })

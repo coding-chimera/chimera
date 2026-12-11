@@ -106,7 +106,7 @@ export const layer = Layer.effect(
             busyStatuses: statuses.size,
             liveJobs:
               background._tag === "Some"
-                ? (yield* background.value.list()).filter((job) => job.status === "running").length
+                ? (yield* background.value.listLive()).filter((job) => job.status === "running").length
                 : 0,
           }
         }),
@@ -277,7 +277,7 @@ const cancelBackgroundJobs = Effect.fn("SessionRunState.cancelBackgroundJobs")(f
   background: BackgroundJob.Interface,
   sessionID: SessionID,
 ) {
-  const jobs = yield* background.list()
+  const jobs = yield* background.listLive()
   const pending = new Set<string>([sessionID])
   const cancelled = new Set<string>()
   const matches = (job: BackgroundJob.Info) => {

@@ -64,6 +64,7 @@ export type ChildFrame = ReadyFrame | LogFrame | CallFrame | DoneFrame
 export interface BootFrame {
   readonly type: "boot"
   readonly program: string
+  readonly cwd?: string
   readonly namespaces: Record<string, readonly string[]>
   readonly budgets: Budgets
 }
@@ -254,11 +255,23 @@ export function parseHostFrame(line: string): ParseResult<HostFrame> {
   switch (frame.type) {
     case "boot": {
       if (typeof frame.program !== "string") return { ok: false, message: "boot.program must be a string" }
+      if (frame.cwd !== undefined && (typeof frame.cwd !== "string" || frame.cwd.length === 0)) {
+        return { ok: false, message: "boot.cwd must be a non-empty string" }
+      }
       const namespaces = parseNamespaces(frame.namespaces)
       if (!namespaces) return { ok: false, message: "boot.namespaces must map names to string arrays" }
       const budgets = parseBudgets(frame.budgets)
       if (!budgets) return { ok: false, message: "boot.budgets is malformed" }
-      return { ok: true, frame: { type: "boot", program: frame.program, namespaces, budgets } }
+      return {
+        ok: true,
+        frame: {
+          type: "boot",
+          program: frame.program,
+          ...(frame.cwd === undefined ? {} : { cwd: frame.cwd }),
+          namespaces,
+          budgets,
+        },
+      }
     }
     case "reply": {
       if (!isCallID(frame.id)) return { ok: false, message: "reply.id must be a positive safe integer" }

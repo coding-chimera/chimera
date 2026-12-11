@@ -33,14 +33,14 @@ export class LegacyNote extends Schema.Class<LegacyNote>("LegacyMemoryNote")({
   }),
   time_created: Schema.Number,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class LegacyFile extends Schema.Class<LegacyFile>("LegacyMemoryFileV1")({
   schemaVersion: Schema.Literal(1),
   notes: Schema.Array(LegacyNote),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export type LegacyImportNote = {

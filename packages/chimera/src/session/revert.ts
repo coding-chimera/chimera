@@ -20,7 +20,7 @@ export const RevertInput = Schema.Struct({
   sessionID: SessionID,
   messageID: MessageID,
   partID: Schema.optional(PartID),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type RevertInput = Schema.Schema.Type<typeof RevertInput>
 
 export interface Interface {

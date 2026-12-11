@@ -590,13 +590,12 @@ export interface RouteTable {
   dynamic: RouteEntry[];
 }
 
-const tables = new Map<string, RouteTable>();
+const tables = new WeakMap<readonly Node[], RouteTable>();
 
 export function routeTable(context: ResolutionContext): RouteTable {
   const all = context.getNodesByKind('route');
-  const key = context.getProjectRoot();
-  const cached = tables.get(key);
-  if (cached && cached.source === all) return cached;
+  const cached = tables.get(all);
+  if (cached) return cached;
   const exact = new Map<string, Node>();
   const dynamic: RouteEntry[] = [];
   for (const node of all) {
@@ -608,7 +607,7 @@ export function routeTable(context: ResolutionContext): RouteTable {
     if (node.name.includes('[')) dynamic.push({ node, segs: node.name.split('/').slice(1) });
   }
   const table = { source: all, exact, dynamic };
-  tables.set(key, table);
+  tables.set(all, table);
   return table;
 }
 

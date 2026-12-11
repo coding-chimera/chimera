@@ -1,6 +1,7 @@
 import path from "path"
 import z from "zod"
-import { Effect, Layer, Context, Schema } from "effect"
+import { Effect, Layer, Context, Option, Schema } from "effect"
+import { Hash } from "@opencode-ai/core/util/hash"
 import { zod, zodObject, ZodOverride } from "@/util/effect-zod"
 import { withStatics } from "@/util/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
@@ -30,7 +31,7 @@ export const Info = Schema.Struct({
   description: Schema.String,
   location: Schema.String,
   content: Schema.String,
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>
 
 const ZodIssues = Schema.declare<z.core.$ZodIssue[]>((_input): _input is z.core.$ZodIssue[] => true).annotate({
@@ -75,7 +76,45 @@ export interface Interface {
   readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
 }
 
-const add = Effect.fnUntraced(function* (state: State, match: string, bus: Bus.Interface) {
+type SkillCacheEntry = {
+  mtimeMs: number
+  size: number
+  info: Info
+}
+
+const SKILL_PARSE_CACHE_CAP = 512
+const SKILL_CONTENT_INTERN_CAP = 256
+
+const add = Effect.fnUntraced(function* (
+  state: State,
+  match: string,
+  bus: Bus.Interface,
+  fsys: AppFileSystem.Interface,
+  parsedCache: Map<string, SkillCacheEntry>,
+  contentIntern: Map<string, string>,
+) {
+  const fileStat = yield* fsys.stat(match).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const sig = fileStat
+    ? {
+        mtimeMs: Option.match(fileStat.mtime, { onNone: () => 0, onSome: (d) => d.getTime() }),
+        size: Number(fileStat.size),
+      }
+    : undefined
+  const cached = sig ? parsedCache.get(match) : undefined
+  if (cached && sig && cached.mtimeMs === sig.mtimeMs && cached.size === sig.size) {
+    const existing = state.skills[cached.info.name]
+    if (existing && !SkillBuiltin.isBuiltinLocation(existing.location)) {
+      log.warn("duplicate skill name", {
+        name: cached.info.name,
+        existing: existing.location,
+        duplicate: match,
+      })
+    }
+    state.dirs.add(path.dirname(match))
+    state.skills[cached.info.name] = cached.info
+    return
+  }
+
   const md = yield* Effect.tryPromise({
     try: () => ConfigMarkdown.parse(match),
     catch: (err) => err,
@@ -107,13 +146,33 @@ const add = Effect.fnUntraced(function* (state: State, match: string, bus: Bus.I
     })
   }
 
-  state.dirs.add(path.dirname(match))
-  state.skills[parsed.data.name] = {
+  const contentHash = Hash.fast(md.content)
+  let interned = contentIntern.get(contentHash)
+  if (interned !== md.content) {
+    if (contentIntern.size >= SKILL_CONTENT_INTERN_CAP) {
+      const oldest = contentIntern.keys().next().value
+      if (oldest !== undefined) contentIntern.delete(oldest)
+    }
+    interned = md.content
+    contentIntern.set(contentHash, interned)
+  }
+
+  const info: Info = {
     name: parsed.data.name,
     description: parsed.data.description,
     location: match,
-    content: md.content,
+    content: interned,
   }
+  if (sig) {
+    if (parsedCache.size >= SKILL_PARSE_CACHE_CAP) {
+      const oldest = parsedCache.keys().next().value
+      if (oldest !== undefined) parsedCache.delete(oldest)
+    }
+    parsedCache.set(match, { mtimeMs: sig.mtimeMs, size: sig.size, info })
+  }
+
+  state.dirs.add(path.dirname(match))
+  state.skills[parsed.data.name] = info
 })
 
 const scan = Effect.fnUntraced(function* (
@@ -206,11 +265,22 @@ const discoverSkills = Effect.fnUntraced(function* (
   }
 })
 
-const loadSkills = Effect.fnUntraced(function* (state: State, discovered: DiscoveryState, bus: Bus.Interface) {
-  yield* Effect.forEach(discovered.matches, (match) => add(state, match, bus), {
-    concurrency: "unbounded",
-    discard: true,
-  })
+const loadSkills = Effect.fnUntraced(function* (
+  state: State,
+  discovered: DiscoveryState,
+  bus: Bus.Interface,
+  fsys: AppFileSystem.Interface,
+  parsedCache: Map<string, SkillCacheEntry>,
+  contentIntern: Map<string, string>,
+) {
+  yield* Effect.forEach(
+    discovered.matches,
+    (match) => add(state, match, bus, fsys, parsedCache, contentIntern),
+    {
+      concurrency: "unbounded",
+      discard: true,
+    },
+  )
 
   log.info("init", { count: Object.keys(state.skills).length })
 })
@@ -225,6 +295,8 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const fsys = yield* AppFileSystem.Service
     const global = yield* Global.Service
+    const parsedSkillCache = new Map<string, SkillCacheEntry>()
+    const contentIntern = new Map<string, string>()
     const discovered = yield* InstanceState.make(
       Effect.fn("Skill.discovery")(function* (ctx) {
         return yield* discoverSkills(config, discovery, fsys, global, ctx.directory, ctx.worktree)
@@ -236,7 +308,7 @@ export const layer = Layer.effect(
           skills: Object.fromEntries(SkillBuiltin.BUILTIN_SKILLS.map((skill) => [skill.name, skill])),
           dirs: new Set(),
         }
-        yield* loadSkills(s, yield* InstanceState.get(discovered), bus)
+        yield* loadSkills(s, yield* InstanceState.get(discovered), bus, fsys, parsedSkillCache, contentIntern)
         return s
       }),
     )

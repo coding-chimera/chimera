@@ -12,5 +12,5 @@ export class QuestionID extends Newtype<QuestionID>()(
     return this.make(Identifier.ascending("question", id))
   }
 
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }

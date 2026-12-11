@@ -41,6 +41,8 @@ export type Share = typeof ShareSchema.Type
 type State = {
   queue: Map<SessionID, Map<string, Data>>
   scope: Scope.Closeable
+  watchScope: Scope.Closeable
+  watching: boolean
   shared: Map<SessionID, Share>
 }
 
@@ -146,22 +148,13 @@ export const layer = Layer.effect(
       })
     }
 
-    const state: InstanceState.InstanceState<State> = yield* InstanceState.make<State>(
-      Effect.fn("ShareNext.state")(function* (_ctx) {
-        const cache: State = { queue: new Map(), scope: yield* Scope.make(), shared: new Map() }
+    const hasSharedSessions = () =>
+      db((d) => Boolean(d.select({ id: SessionShareTable.id }).from(SessionShareTable).limit(1).get()))
 
-        yield* Effect.addFinalizer(() =>
-          Scope.close(cache.scope, Exit.void).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                cache.queue.clear()
-                cache.shared.clear()
-              }),
-            ),
-          ),
-        )
-
-        if (disabled) return cache
+    const ensureWatchers = (cache: State) =>
+      Effect.gen(function* () {
+        if (disabled || cache.watching) return
+        cache.watching = true
 
         const watch = <D extends { type: string }>(
           def: D,
@@ -177,7 +170,7 @@ export const layer = Layer.effect(
                 ),
               ),
             ),
-            Effect.forkScoped,
+            Effect.forkIn(cache.watchScope),
           )
 
         yield* watch(Session.Event.Updated, (evt) =>
@@ -202,6 +195,38 @@ export const layer = Layer.effect(
           sync(evt.properties.sessionID, [{ type: "session_diff", data: evt.properties.diff }]),
         )
         yield* watch(Session.Event.Deleted, (evt) => remove(evt.properties.sessionID))
+      })
+
+    const state: InstanceState.InstanceState<State> = yield* InstanceState.make<State>(
+      Effect.fn("ShareNext.state")(function* (_ctx) {
+        const cache: State = {
+          queue: new Map(),
+          scope: yield* Scope.make(),
+          watchScope: yield* Scope.make(),
+          watching: false,
+          shared: new Map(),
+        }
+
+        yield* Effect.addFinalizer(() =>
+          Scope.close(cache.watchScope, Exit.void).pipe(
+            Effect.andThen(Scope.close(cache.scope, Exit.void)),
+            Effect.andThen(
+              Effect.sync(() => {
+                cache.watching = false
+                cache.queue.clear()
+                cache.shared.clear()
+              }),
+            ),
+          ),
+        )
+
+        if (disabled) return cache
+
+        const config = yield* cfg.get()
+        if (config.share === "disabled") return cache
+        if (config.share === "auto" || Boolean(config.enterprise?.url) || (yield* hasSharedSessions())) {
+          yield* ensureWatchers(cache)
+        }
 
         return cache
       }),
@@ -327,6 +352,7 @@ export const layer = Layer.effect(
       )
       const s = yield* InstanceState.get(state)
       s.shared.set(sessionID, result)
+      yield* ensureWatchers(s)
       yield* full(sessionID).pipe(
         Effect.catchCause((cause) =>
           Effect.sync(() => {

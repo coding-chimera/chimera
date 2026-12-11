@@ -43,10 +43,10 @@ export class Method extends Schema.Class<Method>("ProviderAuthMethod")({
   label: Schema.String,
   prompts: optionalOmitUndefined(Schema.Array(Prompt)),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
-export const Methods = Schema.Record(Schema.String, Schema.Array(Method)).pipe(withStatics((s) => ({ zod: zod(s) })))
+export const Methods = Schema.Record(Schema.String, Schema.Array(Method)).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Methods = typeof Methods.Type
 
 export class Authorization extends Schema.Class<Authorization>("ProviderAuthAuthorization")({
@@ -54,19 +54,19 @@ export class Authorization extends Schema.Class<Authorization>("ProviderAuthAuth
   method: Schema.Literals(["auto", "code"]),
   instructions: Schema.String,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export const AuthorizeInput = Schema.Struct({
   method: Schema.Finite.annotate({ description: "Auth method index" }),
   inputs: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({ description: "Prompt inputs" }),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type AuthorizeInput = Schema.Schema.Type<typeof AuthorizeInput>
 
 export const CallbackInput = Schema.Struct({
   method: Schema.Finite.annotate({ description: "Auth method index" }),
   code: Schema.optional(Schema.String).annotate({ description: "OAuth authorization code" }),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type CallbackInput = Schema.Schema.Type<typeof CallbackInput>
 
 export const OauthMissing = namedSchemaError("ProviderAuthOauthMissing", { providerID: ProviderID })
@@ -215,6 +215,8 @@ export const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> =
           ...extra,
         })
       }
+
+      pending.delete(input.providerID)
     })
 
     return Service.of({ methods, authorize, callback })

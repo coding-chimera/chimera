@@ -1204,7 +1204,7 @@ export const Model = Schema.Struct({
   variants: optionalOmitUndefined(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Any))),
 })
   .annotate({ identifier: "Model" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Model = Types.DeepMutable<Schema.Schema.Type<typeof Model>>
 
 export const Info = Schema.Struct({
@@ -1222,7 +1222,7 @@ export const Info = Schema.Struct({
   models: Schema.Record(Schema.String, Model),
 })
   .annotate({ identifier: "Provider" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
 const DefaultModelIDs = Schema.Record(Schema.String, Schema.String)
@@ -1231,13 +1231,13 @@ export const ListResult = Schema.Struct({
   all: Schema.Array(Info),
   default: DefaultModelIDs,
   connected: Schema.Array(Schema.String),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ListResult = Types.DeepMutable<Schema.Schema.Type<typeof ListResult>>
 
 export const ConfigProvidersResult = Schema.Struct({
   providers: Schema.Array(Info),
   default: DefaultModelIDs,
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ConfigProvidersResult = Types.DeepMutable<Schema.Schema.Type<typeof ConfigProvidersResult>>
 
 export function defaultModelIDs<T extends { models: Record<string, { id: string }> }>(providers: Record<string, T>) {
@@ -1500,16 +1500,273 @@ function modelMetadataProviders(database: Record<string, Info>) {
   ]
 }
 
+function modelMatchesValues(modelID: string, model: Model, values: Set<string>) {
+  return (
+    values.has(modelID.trim().toLowerCase()) ||
+    values.has(model.id.trim().toLowerCase()) ||
+    values.has(model.api.id.trim().toLowerCase())
+  )
+}
+
 export function findKnownModelMetadata(database: Record<string, Info>, ...ids: (string | undefined)[]) {
   const exact = new Set(ids.filter((id): id is string => Boolean(id?.trim())).map((id) => id.trim().toLowerCase()))
   const normalized = new Set([...exact].flatMap(knownModelIDCandidates))
-  const find = (values: Set<string>) =>
-    modelMetadataProviders(database)
-      .flatMap((provider) => Object.entries(provider.models).map(([modelID, model]) => ({ modelID, model })))
-      .find((item) =>
-        [item.modelID, item.model.id, item.model.api.id].some((id) => values.has(id.trim().toLowerCase())),
-      )?.model
+  const providers = modelMetadataProviders(database)
+  const find = (values: Set<string>) => {
+    for (const provider of providers) {
+      for (const [modelID, model] of Object.entries(provider.models)) {
+        if (modelMatchesValues(modelID, model, values)) return model
+      }
+    }
+    return undefined
+  }
   return find(exact) ?? find(normalized)
+}
+
+type IndexedModelEntry = {
+  readonly rank: number
+  readonly order: number
+  readonly providerID: string
+  readonly modelKey: string
+  readonly materializeProvider: boolean
+}
+
+type ModelsDevMetadataIndex = {
+  readonly providerRanks: Map<string, number>
+  readonly priorityIDs: string[]
+  readonly otherProviderIDs: string[]
+  readonly byId: Map<string, IndexedModelEntry[]>
+  readonly convertedModels: Map<string, Model>
+  readonly convertedProviders: Map<string, Info>
+}
+
+const modelsDevMetadataIndexCache = new WeakMap<Record<string, ModelsDev.Provider>, ModelsDevMetadataIndex>()
+
+function addIndexEntry(byId: Map<string, IndexedModelEntry[]>, rawKey: string, entry: IndexedModelEntry) {
+  const normalizedKey = rawKey.trim().toLowerCase()
+  if (!normalizedKey) return
+  const bucket = byId.get(normalizedKey)
+  if (bucket) {
+    bucket.push(entry)
+    return
+  }
+  byId.set(normalizedKey, [entry])
+}
+
+function getModelsDevMetadataIndex(catalog: Record<string, ModelsDev.Provider>): ModelsDevMetadataIndex {
+  const cached = modelsDevMetadataIndexCache.get(catalog)
+  if (cached) return cached
+
+  const prioritySet = new Set<string>(MODEL_METADATA_PROVIDER_PRIORITY)
+  const priorityIDs = MODEL_METADATA_PROVIDER_PRIORITY.filter((id) => catalog[id] !== undefined).map(String)
+  const otherProviderIDs = Object.keys(catalog).filter((id) => !prioritySet.has(id))
+  const orderedProviderIDs = [...priorityIDs, ...otherProviderIDs]
+
+  const providerRanks = new Map<string, number>()
+  const byId = new Map<string, IndexedModelEntry[]>()
+
+  for (let rank = 0; rank < orderedProviderIDs.length; rank++) {
+    const providerID = orderedProviderIDs[rank]
+    providerRanks.set(providerID, rank)
+    const provider = catalog[providerID]
+    const isKimiForCoding = provider.id === KIMI_FOR_CODING_ID
+    let order = 0
+    for (const [modelKey, model] of Object.entries(provider.models)) {
+      const entry: IndexedModelEntry = {
+        rank,
+        order: order++,
+        providerID,
+        modelKey,
+        materializeProvider: isKimiForCoding,
+      }
+      addIndexEntry(byId, modelKey, entry)
+      addIndexEntry(byId, model.id, entry)
+      for (const mode of Object.keys(model.experimental?.modes ?? {})) {
+        const modeID = `${model.id}-${mode}`
+        addIndexEntry(byId, modeID, {
+          rank,
+          order: order++,
+          providerID,
+          modelKey: modeID,
+          materializeProvider: true,
+        })
+      }
+    }
+    if (isKimiForCoding && Object.keys(provider.models).length > 0 && !provider.models[KIMI_FOR_CODING_ID]) {
+      addIndexEntry(byId, KIMI_FOR_CODING_ID, {
+        rank,
+        order,
+        providerID,
+        modelKey: KIMI_FOR_CODING_ID,
+        materializeProvider: true,
+      })
+    }
+  }
+
+  const index: ModelsDevMetadataIndex = {
+    providerRanks,
+    priorityIDs,
+    otherProviderIDs,
+    byId,
+    convertedModels: new Map(),
+    convertedProviders: new Map(),
+  }
+  modelsDevMetadataIndexCache.set(catalog, index)
+  return index
+}
+
+function materializeIndexedModel(
+  catalog: Record<string, ModelsDev.Provider>,
+  index: ModelsDevMetadataIndex,
+  entry: IndexedModelEntry,
+): Model | undefined {
+  const cacheKey = `${entry.providerID}\0${entry.modelKey}`
+  const cached = index.convertedModels.get(cacheKey)
+  if (cached) return cached
+  const rawProvider = catalog[entry.providerID]
+  if (!rawProvider) return undefined
+  if (entry.materializeProvider) {
+    let converted = index.convertedProviders.get(entry.providerID)
+    if (!converted) {
+      converted = fromModelsDevProvider(rawProvider)
+      index.convertedProviders.set(entry.providerID, converted)
+    }
+    const model = converted.models[entry.modelKey]
+    if (model) index.convertedModels.set(cacheKey, model)
+    return model
+  }
+  const rawModel = rawProvider.models[entry.modelKey]
+  if (!rawModel) return undefined
+  const model = fromModelsDevModel(rawProvider, rawModel)
+  index.convertedModels.set(cacheKey, model)
+  return model
+}
+
+export function findKnownModelMetadataInCatalog(
+  catalog: Record<string, ModelsDev.Provider>,
+  materialized: Record<string, Info>,
+  ...ids: (string | undefined)[]
+): Model | undefined {
+  const exact = new Set(ids.filter((id): id is string => Boolean(id?.trim())).map((id) => id.trim().toLowerCase()))
+  const normalized = new Set([...exact].flatMap(knownModelIDCandidates))
+  const index = getModelsDevMetadataIndex(catalog)
+  const catalogRankCount = index.providerRanks.size
+  const customRanks = new Map<string, number>()
+  let customOffset = 0
+  for (const providerID of Object.keys(materialized)) {
+    if (!index.providerRanks.has(providerID)) {
+      customRanks.set(providerID, catalogRankCount + customOffset++)
+    }
+  }
+  const rankOf = (providerID: string) =>
+    index.providerRanks.get(providerID) ?? customRanks.get(providerID) ?? catalogRankCount
+
+  const find = (values: Set<string>) => {
+    let bestRank = Number.POSITIVE_INFINITY
+    let bestOrder = Number.POSITIVE_INFINITY
+    let bestModel: Model | undefined
+    let bestEntry: IndexedModelEntry | undefined
+
+    for (const [providerID, provider] of Object.entries(materialized)) {
+      const rank = rankOf(providerID)
+      if (rank > bestRank) continue
+      let order = 0
+      for (const [modelID, model] of Object.entries(provider.models)) {
+        if (modelMatchesValues(modelID, model, values)) {
+          if (rank < bestRank || (rank === bestRank && order < bestOrder)) {
+            bestRank = rank
+            bestOrder = order
+            bestModel = model
+            bestEntry = undefined
+          }
+          break
+        }
+        order += 1
+      }
+    }
+
+    for (const candidate of values) {
+      const bucket = index.byId.get(candidate)
+      if (!bucket) continue
+      for (const entry of bucket) {
+        if (entry.rank > bestRank) break
+        if (Object.prototype.hasOwnProperty.call(materialized, entry.providerID)) continue
+        if (entry.rank < bestRank || (entry.rank === bestRank && entry.order < bestOrder)) {
+          bestRank = entry.rank
+          bestOrder = entry.order
+          bestModel = undefined
+          bestEntry = entry
+        }
+        break
+      }
+    }
+
+    if (bestEntry) return materializeIndexedModel(catalog, index, bestEntry)
+    return bestModel
+  }
+
+  return find(exact) ?? find(normalized)
+}
+
+const readOnlyProviderCache = new WeakMap<Record<string, ModelsDev.Provider>, Map<string, Info>>()
+const listCatalogResultCache = new WeakMap<
+  Record<string, ModelsDev.Provider>,
+  WeakMap<Record<string, Info>, Map<string, ListResult>>
+>()
+const LIST_RESULT_CACHE_LIMIT = 8
+
+export function listCatalogResult(input: {
+  catalog: Record<string, ModelsDev.Provider>
+  connected: Record<string, Info>
+  enabledProviders?: readonly string[]
+  disabledProviders?: readonly string[]
+}): ListResult {
+  const filterKey = JSON.stringify([input.enabledProviders ?? null, input.disabledProviders ?? []])
+  let byConnected = listCatalogResultCache.get(input.catalog)
+  if (!byConnected) {
+    byConnected = new WeakMap()
+    listCatalogResultCache.set(input.catalog, byConnected)
+  }
+  let byFilter = byConnected.get(input.connected)
+  if (!byFilter) {
+    byFilter = new Map()
+    byConnected.set(input.connected, byFilter)
+  }
+  const hit = byFilter.get(filterKey)
+  if (hit) return hit
+
+  let convertedByID = readOnlyProviderCache.get(input.catalog)
+  if (!convertedByID) {
+    convertedByID = new Map()
+    readOnlyProviderCache.set(input.catalog, convertedByID)
+  }
+
+  const disabled = new Set(input.disabledProviders ?? [])
+  const enabled = input.enabledProviders ? new Set(input.enabledProviders) : undefined
+  const providers: Record<string, Info> = {}
+  for (const [key, item] of Object.entries(input.catalog)) {
+    if ((enabled ? enabled.has(key) : true) && !disabled.has(key)) {
+      let info = convertedByID.get(key)
+      if (!info) {
+        info = fromModelsDevProvider(item)
+        convertedByID.set(key, info)
+      }
+      providers[key] = info
+    }
+  }
+  Object.assign(providers, input.connected)
+
+  const result: ListResult = {
+    all: Object.values(providers),
+    default: defaultModelIDs(providers),
+    connected: Object.keys(input.connected),
+  }
+  if (byFilter.size >= LIST_RESULT_CACHE_LIMIT) {
+    const oldest = byFilter.keys().next().value
+    if (oldest !== undefined) byFilter.delete(oldest)
+  }
+  byFilter.set(filterKey, result)
+  return result
 }
 
 function exposeKimiForCodingModel(provider: ModelsDev.Provider, models: Record<string, Model>) {
@@ -1663,17 +1920,73 @@ const layer: Layer.Layer<
       }
     })
 
-    const state = yield* InstanceState.make<State>(() =>
+    const sharedProjectStates = new Map<string, { state: State; refCount: number }>()
+
+    const state = yield* InstanceState.make<State>((ctx) =>
       Effect.gen(function* () {
         const sourceRevisions = yield* readSourceRevisions()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
+        const envs = yield* env.all()
         const rustTransportEnabled = cfg.experimental?.rust_transport === true
         const maxConnectionsDefault = cfg.delegation?.max_concurrent ?? ConfigDelegation.DEFAULT_MAX_CONCURRENT
         const schedulerOptions = schedulerOptionsFromConfig(cfg.experimental?.http_scheduler)
+
+        // Built-in internal plugins only depend on auth/config/env rather than per-worktree state;
+        // external plugins may close over ctx.directory in provider/auth hooks, so opt out when present.
+        const hasExternalPlugins = !Flag.OPENCODE_PURE && (cfg.plugin_origins?.length ?? 0) > 0
+        const canShareProjectState = ctx.project.id !== "global" && !hasExternalPlugins
+        const shareKey = canShareProjectState
+          ? Hash.fast(
+              JSON.stringify(
+                {
+                  projectID: ctx.project.id,
+                  sourceRevisions,
+                  provider: cfg.provider,
+                  disabled: cfg.disabled_providers,
+                  enabled: cfg.enabled_providers,
+                  freeModels: cfg.free_models,
+                  caps: cfg.model_capabilities,
+                  maxConn: cfg.delegation?.max_concurrent,
+                  rustTransport: cfg.experimental?.rust_transport,
+                  httpSched: cfg.experimental?.http_scheduler,
+                  env: Object.entries(envs).sort(([a], [b]) => a.localeCompare(b)),
+                },
+                (_key, value) => (typeof value === "function" ? undefined : value),
+              ),
+            )
+          : undefined
+
+        if (shareKey) {
+          const cached = sharedProjectStates.get(shareKey)
+          if (cached) {
+            cached.refCount += 1
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                const current = sharedProjectStates.get(shareKey)
+                if (!current || current.state !== cached.state) return
+                current.refCount -= 1
+                if (current.refCount <= 0) sharedProjectStates.delete(shareKey)
+              }),
+            )
+            return cached.state
+          }
+        }
+
+        const plugins = yield* plugin.list()
+
         const modelsDev = yield* modelsDevSvc.get()
-        const database = mapValues(modelsDev, fromModelsDevProvider)
+        const materialized: Record<string, Info> = {}
+        const getDatabaseProvider = (providerID: string): Info | undefined => {
+          const existing = materialized[providerID]
+          if (existing) return existing
+          const raw = modelsDev[providerID]
+          if (!raw) return undefined
+          const converted = fromModelsDevProvider(raw)
+          materialized[providerID] = converted
+          return converted
+        }
 
         const providers: Record<ProviderID, Info> = {} as Record<ProviderID, Info>
         const experimentalProviders: Record<ProviderID, Info> = {} as Record<ProviderID, Info>
@@ -1704,20 +2017,16 @@ const layer: Layer.Layer<
             providers[providerID] = mergeDeep(existing, provider)
             return
           }
-          const match = database[providerID]
+          const match = getDatabaseProvider(providerID)
           if (!match) return
           // @ts-expect-error
           providers[providerID] = mergeDeep(match, provider)
         }
 
-        // load plugins first so config() hook runs before reading cfg.provider
-        const plugins = yield* plugin.list()
-
         // now read config providers - includes any modifications from plugin config() hook
         const configProviders = Object.entries(cfg.provider ?? {})
         const disabled = new Set(cfg.disabled_providers ?? [])
         const enabled = cfg.enabled_providers ? new Set(cfg.enabled_providers) : null
-        const envs = yield* env.all()
         const discoveredBaseURLs: Record<string, string> = {}
 
         function isProviderAllowed(providerID: ProviderID): boolean {
@@ -1734,7 +2043,7 @@ const layer: Layer.Layer<
           const providerID = ProviderID.make(p.id)
           if (disabled.has(providerID)) continue
 
-          const provider = database[providerID]
+          const provider = getDatabaseProvider(providerID)
           if (!provider) continue
           const pluginAuth = yield* auth.get(providerID).pipe(Effect.orDie)
 
@@ -1755,7 +2064,7 @@ const layer: Layer.Layer<
 
         // extend database from config
         for (const [providerID, provider] of configProviders) {
-          const existing = database[providerID]
+          const existing = getDatabaseProvider(providerID)
           const id = ProviderID.make(providerID)
           const isCustomProvider = !existing
           const userAgentHeaders =
@@ -1805,7 +2114,7 @@ const layer: Layer.Layer<
             const existingModel = parsed.models[model.id ?? modelID]
             const apiID = model.id ?? existingModel?.api.id ?? modelID
             const capabilityModelID = model.capability_model_id ?? CodexModel.capabilityModelID(apiID)
-            const knownMetadata = findKnownModelMetadata(database, model.id, modelID, capabilityModelID)
+            const knownMetadata = findKnownModelMetadataInCatalog(modelsDev, materialized, model.id, modelID, capabilityModelID)
             const metadataModel = existingModel ?? knownMetadata
             const wireAPI = model.wire_api ?? parsed.wire_api ?? existingModel?.wire_api
             const apiNpm =
@@ -1946,18 +2255,19 @@ const layer: Layer.Layer<
             )
             parsed.models[modelID] = parsedModel
           }
-          database[providerID] = parsed
+          materialized[providerID] = parsed
         }
 
         // load env
-        for (const [id, provider] of Object.entries(database)) {
+        for (const id of new Set([...Object.keys(modelsDev), ...Object.keys(materialized)])) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
-          const apiKey = provider.env.map((item) => envs[item]).find(Boolean)
+          const envList = materialized[id]?.env ?? modelsDev[id]?.env ?? []
+          const apiKey = envList.map((item) => envs[item]).find(Boolean)
           if (!apiKey) continue
           mergeProvider(providerID, {
             source: "env",
-            key: provider.env.length === 1 ? apiKey : undefined,
+            key: envList.length === 1 ? apiKey : undefined,
           })
         }
 
@@ -2010,7 +2320,7 @@ const layer: Layer.Layer<
           for (const modelID of discoveredModels) {
             if (provider.models[modelID]) continue
             const capabilityModelID = CodexModel.capabilityModelID(modelID)
-            const metadataModel = findKnownModelMetadata(database, modelID, capabilityModelID)
+            const metadataModel = findKnownModelMetadataInCatalog(modelsDev, materialized, modelID, capabilityModelID)
             provider.models[modelID] = {
               id: ModelID.make(modelID),
               providerID: id,
@@ -2072,7 +2382,7 @@ const layer: Layer.Layer<
           const options = yield* Effect.promise(() =>
             plugin.auth!.loader!(
               () => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any,
-              database[plugin.auth!.provider],
+              getDatabaseProvider(plugin.auth!.provider)!,
             ),
           )
           const opts = options ?? {}
@@ -2083,7 +2393,7 @@ const layer: Layer.Layer<
         for (const [id, fn] of Object.entries(custom(dep))) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
-          const data = database[providerID]
+          const data = getDatabaseProvider(providerID)
           if (!data) {
             log.error("Provider does not exist in model list " + providerID)
             continue
@@ -2223,7 +2533,7 @@ const layer: Layer.Layer<
           log.info("found", { providerID })
         }
 
-        return {
+        const builtState: State = {
           models: languages,
           providers,
           experimentalProviders,
@@ -2236,6 +2546,18 @@ const layer: Layer.Layer<
           transportProfiles: new Map(),
           schedulerOptions,
         }
+        if (shareKey && !sharedProjectStates.has(shareKey)) {
+          sharedProjectStates.set(shareKey, { state: builtState, refCount: 1 })
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              const current = sharedProjectStates.get(shareKey)
+              if (!current || current.state !== builtState) return
+              current.refCount -= 1
+              if (current.refCount <= 0) sharedProjectStates.delete(shareKey)
+            }),
+          )
+        }
+        return builtState
       }),
     )
 

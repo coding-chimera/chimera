@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { DatabaseConnection, diffNodeSemantics, diffRelations, getDatabasePath, type FrozenRelation, type FrozenSemanticObject } from "@/graph"
-import { appendProvenanceRecord, CHIMERA_STORAGE_EXTENSION, closeStoreConnections, compactCommittedChangeEvidence, currentHostBootID, readActiveProcesses, readAuditRunReadonly, readChangeFacts, readCommitChangeSummaries, readEditIntentWaiters, readPersistentObligationStore, readPersistentObligationStoreReadOnly, readProvenanceRecords, recordAuditRun, recordOracleResult, registerEditIntentWaiter, storeConnectionCount, writeChangeFacts } from "../../src/chimera/store"
+import { appendProvenanceRecord, CHIMERA_STORAGE_EXTENSION, closeStoreConnections, closeStoreConnectionsForRoot, compactCommittedChangeEvidence, currentHostBootID, readActiveProcesses, readAuditRunReadonly, readChangeFacts, readCommitChangeSummaries, readEditIntentWaiters, readPersistentObligationStore, readPersistentObligationStoreReadOnly, readProvenanceRecords, reapIdleStoreConnections, recordAuditRun, recordOracleResult, registerEditIntentWaiter, storeConnectionCount, writeChangeFacts } from "../../src/chimera/store"
 import type { ChangeFact } from "../../src/chimera/change-classifier"
 import type { ToolMutationRecord } from "../../src/chimera/provenance"
 import { tmpdir } from "../fixture/fixture"
@@ -793,6 +793,29 @@ describe("Chimera store connection pool (T0-2)", () => {
     try {
       const summaries = await readCommitChangeSummaries(tmp.path)
       expect(summaries).toEqual([])
+      expect(storeConnectionCount()).toBe(0)
+    } finally {
+      closeStoreConnections()
+    }
+  })
+
+  test("reapIdleStoreConnections and closeStoreConnectionsForRoot close only matching pooled connections", async () => {
+    await using rootA = await tmpdir()
+    await using rootB = await tmpdir()
+    DatabaseConnection.initialize(getDatabasePath(rootA.path)).close()
+    DatabaseConnection.initialize(getDatabasePath(rootB.path)).close()
+    closeStoreConnections()
+    try {
+      await readCommitChangeSummaries(rootA.path)
+      await readCommitChangeSummaries(rootB.path)
+      expect(storeConnectionCount()).toBe(2)
+
+      // Closing rootA drops only rootA's connection and leaves rootB pooled.
+      expect(closeStoreConnectionsForRoot(rootA.path)).toBe(1)
+      expect(storeConnectionCount()).toBe(1)
+
+      // Future now past TTL reaps the idle rootB connection.
+      expect(reapIdleStoreConnections(Date.now() + 60_000, 1_000)).toBe(1)
       expect(storeConnectionCount()).toBe(0)
     } finally {
       closeStoreConnections()

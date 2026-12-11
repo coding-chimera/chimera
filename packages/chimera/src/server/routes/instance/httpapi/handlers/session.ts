@@ -428,7 +428,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       query: typeof QuiescenceQuery.Type
     }) {
       const count = Effect.fnUntraced(function* () {
-        const jobs = yield* background.list()
+        const jobs = yield* background.listLive()
         const owned = jobs.filter((job) => job.ownerSessionId === ctx.params.sessionID)
         const running = owned.filter((job) => job.status === "running").length
         const pendingDeliveries = owned.filter((job) => job.status !== "running" && job.delivery === "pending").length

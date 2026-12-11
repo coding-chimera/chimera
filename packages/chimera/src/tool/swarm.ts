@@ -20,7 +20,7 @@ import * as Truncate from "./truncate"
 
 const id = "chimera_swarm"
 const DEFAULT_CONCURRENCY = 16
-const MAX_CONCURRENCY = 16
+const MAX_CONCURRENCY = 64
 
 const Preset = BatchPreset.Preset
 const Source = BatchSource.Source
@@ -128,7 +128,7 @@ const AUTO_BACKGROUND_PARAMETERS = Schema.Struct({
 function autoBackgroundValidationError(error: unknown) {
   return [
     `The ${id} tool was called with invalid arguments: ${error}.`,
-    "Expected shape: { prompt_template: string (required; must include {{item}}), items: (string | object)[] (required), model: provider/model (required; user-selected route or parent route), subagent_type?: general | explore, workload?: scout | builder | reviewer, model_profile?: string, model_identity?: string, provider?: string, variant?: string, description?: string, concurrency?: number (1-16) }",
+    "Expected shape: { prompt_template: string (required; must include {{item}}), items: (string | object)[] (required), model: provider/model (required; user-selected route or parent route), subagent_type?: general | explore, workload?: scout | builder | reviewer, model_profile?: string, model_identity?: string, provider?: string, variant?: string, description?: string, concurrency?: number (1-64) }",
     'Example: { prompt_template: "Review {{item}}", items: ["src/a.ts", "src/b.ts"], model: "provider/model" }',
   ].join("\n")
 }
@@ -747,7 +747,7 @@ export const ChimeraSwarmTool = Tool.define(
           formatValidationError(error: unknown) {
             return [
               `The ${id} tool was called with invalid arguments: ${error}.`,
-              "Expected shape: { prompt_template?: string (must include {{item}}), items?: (string | object)[], preset?: \"audit-followup\" | \"audit-review\" | \"oracle-followup\" | \"file-review\", from?: \"pending_obligations\" | \"claimed_obligations\" | \"stale_obligations\" | \"active_obligations\" | \"failing_oracles\" | \"unknown_oracles\" | \"failing_or_unknown_oracles\", subagent_type?: string, model_profile?: string, model?: string, model_identity?: string, provider?: string, variant?: string, concurrency?: number (1-16), limit?: number (1-100), background?: boolean, block_reason?: string }",
+              "Expected shape: { prompt_template?: string (must include {{item}}), items?: (string | object)[], preset?: \"audit-followup\" | \"audit-review\" | \"oracle-followup\" | \"file-review\", from?: \"pending_obligations\" | \"claimed_obligations\" | \"stale_obligations\" | \"active_obligations\" | \"failing_oracles\" | \"unknown_oracles\" | \"failing_or_unknown_oracles\", subagent_type?: string, model_profile?: string, model?: string, model_identity?: string, provider?: string, variant?: string, concurrency?: number (1-64), limit?: number (1-100), background?: boolean, block_reason?: string }",
               "Example: { preset: \"audit-followup\", from: \"pending_obligations\", concurrency: 8, background: true }",
             ].join("\n")
           },

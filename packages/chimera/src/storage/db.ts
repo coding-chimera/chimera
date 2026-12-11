@@ -130,6 +130,7 @@ function startWalCheckpointTimer() {
     if (!Client.loaded()) return
     try {
       Client().run("PRAGMA wal_checkpoint(PASSIVE)")
+      Client().run("PRAGMA shrink_memory")
     } catch (error) {
       log.warn("periodic wal_checkpoint(PASSIVE) failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -175,6 +176,18 @@ export function applyConnectionPragmas(db: SQLiteBunDatabase) {
   db.run("PRAGMA foreign_keys = ON")
   db.run(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`)
   db.run("PRAGMA wal_checkpoint(PASSIVE)")
+}
+
+/** Reclaim SQLite page-cache memory back to the OS allocator if the client is loaded. */
+export function shrinkMemory() {
+  if (!Client.loaded()) return
+  try {
+    Client().run("PRAGMA shrink_memory")
+  } catch (error) {
+    log.warn("PRAGMA shrink_memory failed", {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
 }
 
 export const Client = lazy(() => {

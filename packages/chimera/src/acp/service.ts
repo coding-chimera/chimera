@@ -31,6 +31,7 @@ import {
 } from "@agentclientprotocol/sdk"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { lazy } from "@/util/lazy"
 import type { AssistantMessage, Message, OpencodeClient, Session, SessionMessageResponse } from "@opencode-ai/sdk/v2"
 import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import * as ACPError from "./error"
@@ -597,10 +598,14 @@ export function make(input: {
   }
 }
 
-function makeSessionService() {
-  return ManagedRuntime.make(AppNodeBuilder.build(ACPSession.node)).runSync(
+const sharedSessionService = lazy(() =>
+  ManagedRuntime.make(AppNodeBuilder.build(ACPSession.node)).runSync(
     ACPSession.Service.use((service) => Effect.succeed(service)),
-  )
+  ),
+)
+
+function makeSessionService() {
+  return sharedSessionService()
 }
 
 function makeDirectoryService(sdk: OpencodeClient) {

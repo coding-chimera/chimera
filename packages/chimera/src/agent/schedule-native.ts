@@ -30,6 +30,7 @@ export interface ScheduleDriver {
 }
 
 let driver: ScheduleDriver | null | undefined
+let driverEpoch = 0
 let abiMismatchLogged = false
 let callErrorLogged = false
 
@@ -96,6 +97,11 @@ export function getScheduleDriver() {
 
 export function setScheduleDriverForTests(value: ScheduleDriver | null | undefined) {
   driver = value
+  driverEpoch += 1
+}
+
+export function scheduleDriverEpoch() {
+  return driverEpoch
 }
 
 // Returns the raw compute-result JSON string, or null when the native face is

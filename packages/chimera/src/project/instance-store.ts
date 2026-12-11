@@ -271,14 +271,29 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
     // the cached ctx inside pin's await window. Queued takes are interruptible
     // and withPermits returns the permit on failure/interrupt, so a cancelled
     // turn start or dispose can never strand the lock.
-    const evictionLocks = new Map<string, Semaphore.Semaphore>()
-    const lockFor = (directory: string) => {
+    const evictionLocks = new Map<string, { lock: Semaphore.Semaphore; waiters: number }>()
+    const withEvictionLock = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
       const key = AppFileSystem.resolve(directory)
-      const existing = evictionLocks.get(key)
-      if (existing) return existing
-      const lock = Semaphore.makeUnsafe(1)
-      evictionLocks.set(key, lock)
-      return lock
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const existing = evictionLocks.get(key)
+          if (existing) {
+            existing.waiters++
+            return existing
+          }
+          const created = { lock: Semaphore.makeUnsafe(1), waiters: 1 }
+          evictionLocks.set(key, created)
+          return created
+        }),
+        (entry) => entry.lock.withPermits(1)(effect),
+        (entry) =>
+          Effect.sync(() => {
+            entry.waiters--
+            if (entry.waiters === 0 && evictionLocks.get(key) === entry) {
+              evictionLocks.delete(key)
+            }
+          }),
+      )
     }
     const options = settings()
     // Last effective budget the per-instance floor forced above the configured value; used to log the raise once per change.
@@ -373,7 +388,8 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       // The whole critical section runs under the eviction mutex, serialized
       // with turn-start pinning (TsConcurrency NEW). Force still bypasses the
       // active-consumer guard, but never the lock.
-      return yield* lockFor(directory).withPermits(1)(
+      return yield* withEvictionLock(
+        directory,
         Effect.gen(function* () {
           if (cache.get(directory) !== entry) return false
           if (entry.disposing) {
@@ -858,9 +874,6 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
         }
         return acquireEntry({ directory, entry: entry as ReadyEntry }, "pin")
       })
-
-    const withEvictionLock = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-      lockFor(directory).withPermits(1)(effect)
 
     // WebUI presence heartbeat (W1): each report extends `pinnedUntil` for already-loaded
     // directories, protecting them from idle-TTL and pressure eviction while the UI is open.

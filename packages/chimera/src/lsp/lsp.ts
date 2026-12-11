@@ -26,6 +26,15 @@ const log = Log.create({ service: "lsp" })
 // a timeout lands on the same null/[] "no data" result the per-request error
 // catches already produce, so callers need no new handling.
 const REQUEST_TIMEOUT_MS = 10_000
+const DEFAULT_LSP_IDLE_TIMEOUT_MS = 10 * 60_000
+
+export function lspIdleTimeoutMs() {
+  const raw = process.env.CHIMERA_LSP_IDLE_TIMEOUT_MS
+  if (raw === undefined || raw === "") return DEFAULT_LSP_IDLE_TIMEOUT_MS
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_LSP_IDLE_TIMEOUT_MS
+  return Math.floor(parsed)
+}
 
 export const Event = {
   Updated: BusEvent.define("lsp.updated", Schema.Struct({})),
@@ -41,7 +50,7 @@ export const Range = Schema.Struct({
   end: Position,
 })
   .annotate({ identifier: "Range" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Range = typeof Range.Type
 
 export const Symbol = Schema.Struct({
@@ -53,7 +62,7 @@ export const Symbol = Schema.Struct({
   }),
 })
   .annotate({ identifier: "Symbol" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Symbol = typeof Symbol.Type
 
 export const DocumentSymbol = Schema.Struct({
@@ -64,7 +73,7 @@ export const DocumentSymbol = Schema.Struct({
   selectionRange: Range,
 })
   .annotate({ identifier: "DocumentSymbol" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type DocumentSymbol = typeof DocumentSymbol.Type
 
 export const Status = Schema.Struct({
@@ -76,7 +85,7 @@ export const Status = Schema.Struct({
   }),
 })
   .annotate({ identifier: "LSPStatus" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Status = typeof Status.Type
 
 enum SymbolKind {
@@ -139,6 +148,10 @@ interface State {
   servers: Record<string, LSPServer.Info>
   broken: Set<string>
   spawning: Map<string, Promise<LSPClient.Info | undefined>>
+  lastUsedAt: Map<LSPClient.Info, number>
+  activeRequests: Map<LSPClient.Info, number>
+  idleTimer?: ReturnType<typeof setInterval>
+  disposed?: boolean
 }
 
 export interface Interface {
@@ -249,10 +262,19 @@ export const layer = Layer.effect(
           servers,
           broken: new Set(),
           spawning: new Map(),
+          lastUsedAt: new Map(),
+          activeRequests: new Map(),
         }
 
         yield* Effect.addFinalizer(() =>
           Effect.promise(async () => {
+            s.disposed = true
+            if (s.idleTimer) {
+              clearInterval(s.idleTimer)
+              s.idleTimer = undefined
+            }
+            s.lastUsedAt.clear()
+            s.activeRequests.clear()
             await Promise.all(
               s.clients.map((client) =>
                 client.shutdown().catch((err) => {
@@ -266,6 +288,68 @@ export const layer = Layer.effect(
         return s
       }),
     )
+
+    function stopIdleTimer(s: State) {
+      if (!s.idleTimer) return
+      clearInterval(s.idleTimer)
+      s.idleTimer = undefined
+    }
+
+    function ensureIdleTimer(s: State) {
+      if (s.disposed || s.idleTimer || s.clients.length === 0) return
+      const timeoutMs = lspIdleTimeoutMs()
+      if (timeoutMs <= 0) return
+      const sweepMs = Math.max(100, Math.min(Math.floor(timeoutMs / 2), 60_000))
+      const sweep = InstanceState.bind(() => {
+        if (s.disposed) {
+          stopIdleTimer(s)
+          return
+        }
+        const liveTimeout = lspIdleTimeoutMs()
+        if (liveTimeout <= 0 || s.clients.length === 0) {
+          stopIdleTimer(s)
+          return
+        }
+        const now = Date.now()
+        const idle = s.clients.filter(
+          (client) => (s.activeRequests.get(client) ?? 0) === 0 && now - (s.lastUsedAt.get(client) ?? 0) >= liveTimeout,
+        )
+        if (idle.length === 0) return
+        const idleSet = new Set(idle)
+        s.clients = s.clients.filter((client) => !idleSet.has(client))
+        for (const client of idle) {
+          s.lastUsedAt.delete(client)
+          s.activeRequests.delete(client)
+          void client.shutdown().catch((err) => {
+            log.error("failed to shutdown idle LSP client", { err })
+          })
+        }
+        if (s.clients.length === 0) stopIdleTimer(s)
+        try {
+          Bus.publish(Event.Updated, {})
+        } catch {}
+      })
+      s.idleTimer = setInterval(sweep, sweepMs)
+      s.idleTimer.unref?.()
+    }
+
+    function touchClient(s: State, client: LSPClient.Info) {
+      s.lastUsedAt.set(client, Date.now())
+      ensureIdleTimer(s)
+    }
+
+    async function trackClient<T>(s: State, client: LSPClient.Info, fn: (c: LSPClient.Info) => Promise<T>): Promise<T> {
+      touchClient(s, client)
+      s.activeRequests.set(client, (s.activeRequests.get(client) ?? 0) + 1)
+      try {
+        return await fn(client)
+      } finally {
+        const next = Math.max(0, (s.activeRequests.get(client) ?? 1) - 1)
+        if (next === 0) s.activeRequests.delete(client)
+        else s.activeRequests.set(client, next)
+        if (s.clients.includes(client)) s.lastUsedAt.set(client, Date.now())
+      }
+    }
 
     const getClients = Effect.fnUntraced(function* (file: string) {
       const ctx = yield* InstanceState.context
@@ -313,10 +397,12 @@ export const layer = Layer.effect(
           const existing = s.clients.find((x) => x.root === root && x.serverID === server.id)
           if (existing) {
             await handle.process.stop()
+            touchClient(s, existing)
             return existing
           }
 
           s.clients.push(client)
+          touchClient(s, client)
           return client
         }
 
@@ -329,6 +415,7 @@ export const layer = Layer.effect(
 
           const match = s.clients.find((x) => x.root === root && x.serverID === server.id)
           if (match) {
+            touchClient(s, match)
             result.push(match)
             continue
           }
@@ -337,6 +424,7 @@ export const layer = Layer.effect(
           if (inflight) {
             const client = await inflight
             if (!client) continue
+            touchClient(s, client)
             result.push(client)
             continue
           }
@@ -362,13 +450,14 @@ export const layer = Layer.effect(
     })
 
     const run = Effect.fnUntraced(function* <T>(file: string, fn: (client: LSPClient.Info) => Promise<T>) {
+      const s = yield* InstanceState.get(state)
       const clients = yield* getClients(file)
-      return yield* Effect.promise(() => Promise.all(clients.map((x) => fn(x))))
+      return yield* Effect.promise(() => Promise.all(clients.map((x) => trackClient(s, x, fn))))
     })
 
     const runAll = Effect.fnUntraced(function* <T>(fn: (client: LSPClient.Info) => Promise<T>) {
       const s = yield* InstanceState.get(state)
-      return yield* Effect.promise(() => Promise.all(s.clients.map((x) => fn(x))))
+      return yield* Effect.promise(() => Promise.all(s.clients.map((x) => trackClient(s, x, fn))))
     })
 
     const init = Effect.fn("LSP.init")(function* () {
@@ -418,21 +507,24 @@ export const layer = Layer.effect(
       opts?: { waitBudgetMs?: number },
     ) {
       log.info("touching file", { file: input })
+      const s = yield* InstanceState.get(state)
       const clients = yield* getClients(input)
       return yield* Effect.promise(() =>
         Promise.all(
-          clients.map(async (client) => {
-            const after = Date.now()
-            const version = await client.notify.open({ path: input })
-            if (!diagnostics) return true
-            return client.waitForDiagnostics({
-              path: input,
-              version,
-              mode: diagnostics,
-              after,
-              timeoutMs: opts?.waitBudgetMs,
-            })
-          }),
+          clients.map((client) =>
+            trackClient(s, client, async (c) => {
+              const after = Date.now()
+              const version = await c.notify.open({ path: input })
+              if (!diagnostics) return true
+              return c.waitForDiagnostics({
+                path: input,
+                version,
+                mode: diagnostics,
+                after,
+                timeoutMs: opts?.waitBudgetMs,
+              })
+            }),
+          ),
         )
           .then((arrived) => arrived.every(Boolean))
           .catch((err) => {
@@ -451,14 +543,17 @@ export const layer = Layer.effect(
       mode?: "document" | "full"
       budgetMs: number
     }) {
+      const s = yield* InstanceState.get(state)
       const clients = yield* getClients(input.file)
       return yield* Effect.promise(() =>
         Promise.all(
-          clients.map(async (client) => {
-            const version = client.documentVersion({ path: input.file })
-            if (version === undefined) return true
-            return client.waitForDiagnostics({ path: input.file, version, mode: input.mode, timeoutMs: input.budgetMs })
-          }),
+          clients.map((client) =>
+            trackClient(s, client, async (c) => {
+              const version = c.documentVersion({ path: input.file })
+              if (version === undefined) return true
+              return c.waitForDiagnostics({ path: input.file, version, mode: input.mode, timeoutMs: input.budgetMs })
+            }),
+          ),
         )
           .then((arrived) => arrived.every(Boolean))
           .catch((err) => {

@@ -22,7 +22,51 @@ function mimeToModality(mime: string): Modality | undefined {
 export const OUTPUT_TOKEN_MAX = Flag.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX || 65_536
 
 export function sanitizeSurrogates(content: string) {
+  if (typeof content.isWellFormed === "function" && content.isWellFormed()) return content
   return content.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+}
+
+function mapCow<T>(items: T[], fn: (item: T, index: number) => T): T[] {
+  let out: T[] | undefined
+  for (let i = 0; i < items.length; i++) {
+    const next = fn(items[i], i)
+    if (out) {
+      out.push(next)
+      continue
+    }
+    if (next !== items[i]) {
+      out = items.slice(0, i)
+      out.push(next)
+    }
+  }
+  return out ?? items
+}
+
+function stripEmptyMessages(msgs: ModelMessage[]): ModelMessage[] {
+  const dirty = msgs.some((msg) => {
+    if (typeof msg.content === "string") return msg.content === ""
+    if (!Array.isArray(msg.content)) return false
+    return msg.content.some((part) => (part.type === "text" || part.type === "reasoning") && part.text === "")
+  })
+  if (!dirty) return msgs
+  return msgs
+    .map((msg) => {
+      if (typeof msg.content === "string") {
+        if (msg.content === "") return undefined
+        return msg
+      }
+      if (!Array.isArray(msg.content)) return msg
+      const filtered = msg.content.filter((part) => {
+        if (part.type === "text" || part.type === "reasoning") {
+          return part.text !== ""
+        }
+        return true
+      })
+      if (filtered.length === 0) return undefined
+      if (filtered.length === msg.content.length) return msg
+      return { ...msg, content: filtered }
+    })
+    .filter((msg): msg is ModelMessage => msg !== undefined && msg.content !== "")
 }
 
 // Maps npm package to the key the AI SDK expects for providerOptions
@@ -60,141 +104,103 @@ function sdkKey(npm: string): string | undefined {
   return undefined
 }
 
-// TODO: fix this stupid inefficient dogshit function
 function normalizeMessages(
   msgs: ModelMessage[],
   model: Provider.Model,
   _options: Record<string, unknown>,
 ): ModelMessage[] {
-  const sanitizeToolResultOutput = (content: ToolResultPart) => {
+  const sanitizeToolResultOutput = (content: ToolResultPart): ToolResultPart => {
     if (content.output.type === "text" || content.output.type === "error-text") {
-      content.output.value = sanitizeSurrogates(content.output.value)
+      const value = sanitizeSurrogates(content.output.value)
+      if (value === content.output.value) return content
+      return { ...content, output: { ...content.output, value } }
     }
     if (content.output.type === "content") {
-      content.output.value = content.output.value.map((item) => {
-        if (item.type === "text") {
-          item.text = sanitizeSurrogates(item.text)
-        }
-        return item
+      const value = mapCow(content.output.value, (item) => {
+        if (item.type !== "text") return item
+        const text = sanitizeSurrogates(item.text)
+        return text === item.text ? item : { ...item, text }
       })
+      if (value === content.output.value) return content
+      return { ...content, output: { ...content.output, value } }
     }
     return content
   }
 
-  msgs = msgs.map((msg) => {
+  msgs = mapCow(msgs, (msg) => {
     switch (msg.role) {
-      case "tool":
+      case "tool": {
         if (!Array.isArray(msg.content)) return msg
-        msg.content = msg.content.map((content) => {
-          if (content.type === "tool-result") {
-            return sanitizeToolResultOutput(content)
-          }
-          return content
+        const content = mapCow(msg.content, (part) =>
+          part.type === "tool-result" ? sanitizeToolResultOutput(part) : part,
+        )
+        return content === msg.content ? msg : { ...msg, content }
+      }
+
+      case "system": {
+        const content = sanitizeSurrogates(msg.content)
+        return content === msg.content ? msg : { ...msg, content }
+      }
+
+      case "user": {
+        if (typeof msg.content === "string") {
+          const content = sanitizeSurrogates(msg.content)
+          return content === msg.content ? msg : { ...msg, content }
+        }
+        if (!Array.isArray(msg.content)) return msg
+        const content = mapCow(msg.content, (part) => {
+          if (part.type !== "text") return part
+          const text = sanitizeSurrogates(part.text)
+          return text === part.text ? part : { ...part, text }
         })
-        return msg
+        return content === msg.content ? msg : { ...msg, content }
+      }
 
-      case "system":
-        msg.content = sanitizeSurrogates(msg.content)
-        return msg
-
-      case "user":
+      case "assistant": {
         if (typeof msg.content === "string") {
-          msg.content = sanitizeSurrogates(msg.content)
-        } else {
-          msg.content = msg.content.map((content) => {
-            if (content.type === "text") {
-              content.text = sanitizeSurrogates(content.text)
-            }
-            return content
-          })
+          const content = sanitizeSurrogates(msg.content)
+          return content === msg.content ? msg : { ...msg, content }
         }
-        return msg
-
-      case "assistant":
-        if (typeof msg.content === "string") {
-          msg.content = sanitizeSurrogates(msg.content)
-        } else {
-          msg.content = msg.content.map((content) => {
-            if (content.type === "text" || content.type === "reasoning") {
-              content.text = sanitizeSurrogates(content.text)
-            }
-            if (content.type === "tool-result") {
-              return sanitizeToolResultOutput(content)
-            }
-            return content
-          })
-        }
-        return msg
+        if (!Array.isArray(msg.content)) return msg
+        const content = mapCow(msg.content, (part) => {
+          if (part.type === "text" || part.type === "reasoning") {
+            const text = sanitizeSurrogates(part.text)
+            return text === part.text ? part : { ...part, text }
+          }
+          if (part.type === "tool-result") {
+            return sanitizeToolResultOutput(part)
+          }
+          return part
+        })
+        return content === msg.content ? msg : { ...msg, content }
+      }
     }
   })
 
-  // Anthropic rejects messages with empty content - filter out empty string messages
-  // and remove empty text/reasoning parts from array content
-  if (model.api.npm === "@ai-sdk/anthropic") {
-    msgs = msgs
-      .map((msg) => {
-        if (typeof msg.content === "string") {
-          if (msg.content === "") return undefined
-          return msg
-        }
-        if (!Array.isArray(msg.content)) return msg
-        const filtered = msg.content.filter((part) => {
-          if (part.type === "text" || part.type === "reasoning") {
-            return part.text !== ""
-          }
-          return true
-        })
-        if (filtered.length === 0) return undefined
-        return { ...msg, content: filtered }
-      })
-      .filter((msg): msg is ModelMessage => msg !== undefined && msg.content !== "")
-  }
-
-  // Bedrock specific transforms
-  if (model.api.npm === "@ai-sdk/amazon-bedrock") {
-    msgs = msgs
-      .map((msg) => {
-        if (typeof msg.content === "string") {
-          if (msg.content === "") return undefined
-          return msg
-        }
-        if (!Array.isArray(msg.content)) return msg
-        const filtered = msg.content.filter((part) => {
-          if (part.type === "text" || part.type === "reasoning") {
-            return part.text !== ""
-          }
-          return true
-        })
-        if (filtered.length === 0) return undefined
-        return { ...msg, content: filtered }
-      })
-      .filter((msg): msg is ModelMessage => msg !== undefined && msg.content !== "")
+  // Anthropic and Bedrock reject messages with empty content - filter out empty
+  // string messages and remove empty text/reasoning parts from array content
+  if (model.api.npm === "@ai-sdk/anthropic" || model.api.npm === "@ai-sdk/amazon-bedrock") {
+    msgs = stripEmptyMessages(msgs)
   }
 
   if (model.api.id.includes("claude")) {
     const scrub = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_")
-    msgs = msgs.map((msg) => {
+    msgs = mapCow(msgs, (msg) => {
       if (msg.role === "assistant" && Array.isArray(msg.content)) {
-        return {
-          ...msg,
-          content: msg.content.map((part) => {
-            if (part.type === "tool-call" || part.type === "tool-result") {
-              return { ...part, toolCallId: scrub(part.toolCallId) }
-            }
-            return part
-          }),
-        }
+        const content = mapCow(msg.content, (part) => {
+          if (part.type !== "tool-call" && part.type !== "tool-result") return part
+          const toolCallId = scrub(part.toolCallId)
+          return toolCallId === part.toolCallId ? part : { ...part, toolCallId }
+        })
+        return content === msg.content ? msg : { ...msg, content }
       }
       if (msg.role === "tool" && Array.isArray(msg.content)) {
-        return {
-          ...msg,
-          content: msg.content.map((part) => {
-            if (part.type === "tool-result") {
-              return { ...part, toolCallId: scrub(part.toolCallId) }
-            }
-            return part
-          }),
-        }
+        const content = mapCow(msg.content, (part) => {
+          if (part.type !== "tool-result") return part
+          const toolCallId = scrub(part.toolCallId)
+          return toolCallId === part.toolCallId ? part : { ...part, toolCallId }
+        })
+        return content === msg.content ? msg : { ...msg, content }
       }
       return msg
     })
@@ -211,18 +217,25 @@ function normalizeMessages(
     // The root cause appears to be somewhere upstream where the stream is originally
     // processed. We were unable to locate an exact narrower reproduction elsewhere,
     // so we keep this transform in place for the time being.
-    msgs = msgs.flatMap((msg) => {
-      if (msg.role !== "assistant" || !Array.isArray(msg.content)) return [msg]
-
-      const parts = msg.content
-      const first = parts.findIndex((part) => part.type === "tool-call")
-      if (first === -1) return [msg]
-      if (!parts.slice(first).some((part) => part.type !== "tool-call")) return [msg]
-      return [
-        { ...msg, content: parts.filter((part) => part.type !== "tool-call") },
-        { ...msg, content: parts.filter((part) => part.type === "tool-call") },
-      ]
+    const needsReorder = msgs.some((msg) => {
+      if (msg.role !== "assistant" || !Array.isArray(msg.content)) return false
+      const first = msg.content.findIndex((part) => part.type === "tool-call")
+      return first !== -1 && msg.content.slice(first).some((part) => part.type !== "tool-call")
     })
+    if (needsReorder) {
+      msgs = msgs.flatMap((msg) => {
+        if (msg.role !== "assistant" || !Array.isArray(msg.content)) return [msg]
+
+        const parts = msg.content
+        const first = parts.findIndex((part) => part.type === "tool-call")
+        if (first === -1) return [msg]
+        if (!parts.slice(first).some((part) => part.type !== "tool-call")) return [msg]
+        return [
+          { ...msg, content: parts.filter((part) => part.type !== "tool-call") },
+          { ...msg, content: parts.filter((part) => part.type === "tool-call") },
+        ]
+      })
+    }
   }
   if (
     model.providerID === "mistral" ||
@@ -237,24 +250,24 @@ function normalizeMessages(
     }
     const result: ModelMessage[] = []
     for (let i = 0; i < msgs.length; i++) {
-      const msg = msgs[i]
+      let msg = msgs[i]
       const nextMsg = msgs[i + 1]
 
       if (msg.role === "assistant" && Array.isArray(msg.content)) {
-        msg.content = msg.content.map((part) => {
-          if (part.type === "tool-call" || part.type === "tool-result") {
-            return { ...part, toolCallId: scrub(part.toolCallId) }
-          }
-          return part
+        const content = mapCow(msg.content, (part) => {
+          if (part.type !== "tool-call" && part.type !== "tool-result") return part
+          const toolCallId = scrub(part.toolCallId)
+          return toolCallId === part.toolCallId ? part : { ...part, toolCallId }
         })
+        if (content !== msg.content) msg = { ...msg, content }
       }
       if (msg.role === "tool" && Array.isArray(msg.content)) {
-        msg.content = msg.content.map((part) => {
-          if (part.type === "tool-result") {
-            return { ...part, toolCallId: scrub(part.toolCallId) }
-          }
-          return part
+        const content = mapCow(msg.content, (part) => {
+          if (part.type !== "tool-result") return part
+          const toolCallId = scrub(part.toolCallId)
+          return toolCallId === part.toolCallId ? part : { ...part, toolCallId }
         })
+        if (content !== msg.content) msg = { ...msg, content }
       }
       result.push(msg)
 
@@ -276,7 +289,7 @@ function normalizeMessages(
 
   // Deepseek requires all assistant messages to have reasoning on them
   if (model.api.id.toLowerCase().includes("deepseek")) {
-    msgs = msgs.map((msg) => {
+    msgs = mapCow(msgs, (msg) => {
       if (msg.role !== "assistant") return msg
       if (Array.isArray(msg.content)) {
         if (msg.content.some((part) => part.type === "reasoning")) return msg
@@ -298,13 +311,14 @@ function normalizeMessages(
     model.api.npm !== "@openrouter/ai-sdk-provider"
   ) {
     const field = model.capabilities.interleaved.field
-    return msgs.map((msg) => {
+    return mapCow(msgs, (msg) => {
       if (msg.role === "assistant" && Array.isArray(msg.content)) {
         const reasoningParts = msg.content.filter((part: any) => part.type === "reasoning")
         const reasoningText = reasoningParts.map((part: any) => part.text).join("")
 
         // Filter out reasoning parts from content
-        const filteredContent = msg.content.filter((part: any) => part.type !== "reasoning")
+        const filteredContent =
+          reasoningParts.length > 0 ? msg.content.filter((part: any) => part.type !== "reasoning") : msg.content
 
         // Include reasoning_content | reasoning_details directly on the message for all assistant messages.
         // Always set the field even when empty — some providers (e.g. DeepSeek) may return empty
@@ -330,8 +344,18 @@ function normalizeMessages(
 }
 
 function applyCaching(msgs: ModelMessage[], model: Provider.Model): ModelMessage[] {
-  const system = msgs.filter((msg) => msg.role === "system").slice(0, 2)
-  const final = msgs.filter((msg) => msg.role !== "system").slice(-2)
+  const systemIndices: number[] = []
+  const finalIndices: number[] = []
+  for (let i = 0; i < msgs.length; i++) {
+    if (msgs[i].role === "system") {
+      if (systemIndices.length < 2) systemIndices.push(i)
+    } else {
+      finalIndices.push(i)
+      if (finalIndices.length > 2) finalIndices.shift()
+    }
+  }
+  const targetIndices = unique([...systemIndices, ...finalIndices])
+  if (targetIndices.length === 0) return msgs
 
   const providerOptions = {
     anthropic: {
@@ -354,37 +378,49 @@ function applyCaching(msgs: ModelMessage[], model: Provider.Model): ModelMessage
     },
   }
 
-  for (const msg of unique([...system, ...final])) {
-    const useMessageLevelOptions =
-      model.providerID === "anthropic" ||
-      model.providerID.includes("bedrock") ||
-      model.api.npm === "@ai-sdk/amazon-bedrock"
+  const out = [...msgs]
+  const useMessageLevelOptions =
+    model.providerID === "anthropic" ||
+    model.providerID.includes("bedrock") ||
+    model.api.npm === "@ai-sdk/amazon-bedrock"
+
+  for (const index of targetIndices) {
+    const msg = out[index]
     const shouldUseContentOptions = !useMessageLevelOptions && Array.isArray(msg.content) && msg.content.length > 0
 
-    if (shouldUseContentOptions) {
-      const lastContent = msg.content[msg.content.length - 1]
+    if (shouldUseContentOptions && Array.isArray(msg.content)) {
+      const lastIndex = msg.content.length - 1
+      const lastContent = msg.content[lastIndex]
       if (
         lastContent &&
         typeof lastContent === "object" &&
         lastContent.type !== "tool-approval-request" &&
         lastContent.type !== "tool-approval-response"
       ) {
-        lastContent.providerOptions = mergeDeep(lastContent.providerOptions ?? {}, providerOptions)
+        const nextContent = [...msg.content]
+        nextContent[lastIndex] = {
+          ...lastContent,
+          providerOptions: mergeDeep(lastContent.providerOptions ?? {}, providerOptions),
+        } as (typeof nextContent)[number]
+        out[index] = { ...msg, content: nextContent } as ModelMessage
         continue
       }
     }
 
-    msg.providerOptions = mergeDeep(msg.providerOptions ?? {}, providerOptions)
+    out[index] = {
+      ...msg,
+      providerOptions: mergeDeep(msg.providerOptions ?? {}, providerOptions),
+    } as ModelMessage
   }
 
-  return msgs
+  return out
 }
 
 function unsupportedParts(msgs: ModelMessage[], model: Provider.Model): ModelMessage[] {
-  return msgs.map((msg) => {
+  return mapCow(msgs, (msg) => {
     if (msg.role !== "user" || !Array.isArray(msg.content)) return msg
 
-    const filtered = msg.content.map((part) => {
+    const filtered = mapCow(msg.content, (part) => {
       if (part.type !== "file" && part.type !== "image") return part
 
       // Check for empty base64 image data
@@ -414,7 +450,7 @@ function unsupportedParts(msgs: ModelMessage[], model: Provider.Model): ModelMes
       }
     })
 
-    return { ...msg, content: filtered }
+    return filtered === msg.content ? msg : { ...msg, content: filtered }
   })
 }
 
@@ -491,6 +527,13 @@ function materializeHostedToolResult(part: any) {
 
 export function replayCompensation(msgs: ModelMessage[], model: Provider.Model, options: Record<string, unknown>) {
   if (!replayCompensationActive(model, options)) return msgs
+  const hasHosted = msgs.some((msg) => {
+    if (!Array.isArray(msg.content)) return false
+    const content = msg.content as any[]
+    const hostedCallIDs = new Set(content.filter(isHostedReplayToolCall).map((part) => part.toolCallId))
+    return content.some((part) => isHostedReplayToolCall(part) || isHostedReplayToolResult(part, hostedCallIDs))
+  })
+  if (!hasHosted) return msgs
   return msgs.flatMap((msg) => {
     if (!Array.isArray(msg.content)) return [msg]
     const content = msg.content as any[]
@@ -538,18 +581,22 @@ export function message(msgs: ModelMessage[], model: Provider.Model, options: Re
       return result
     }
 
-    msgs = msgs.map((msg) => {
-      if (!Array.isArray(msg.content)) return { ...msg, providerOptions: remap(msg.providerOptions) }
-      return {
-        ...msg,
-        providerOptions: remap(msg.providerOptions),
-        content: msg.content.map((part) => {
-          if (part.type === "tool-approval-request" || part.type === "tool-approval-response") {
-            return { ...part }
-          }
-          return { ...part, providerOptions: remap(part.providerOptions) }
-        }),
-      } as typeof msg
+    type RemappablePart = { type: string; providerOptions?: Record<string, any> }
+    msgs = mapCow(msgs, (msg) => {
+      const providerOptions = remap(msg.providerOptions)
+      if (!Array.isArray(msg.content)) {
+        return providerOptions === msg.providerOptions ? msg : ({ ...msg, providerOptions } as typeof msg)
+      }
+      const parts = msg.content as RemappablePart[]
+      const content = mapCow(parts, (part) => {
+        if (part.type === "tool-approval-request" || part.type === "tool-approval-response") {
+          return part
+        }
+        const nextPartOptions = remap(part.providerOptions)
+        return nextPartOptions === part.providerOptions ? part : { ...part, providerOptions: nextPartOptions }
+      })
+      if (providerOptions === msg.providerOptions && content === parts) return msg
+      return { ...msg, providerOptions, content } as typeof msg
     })
   }
 

@@ -18,7 +18,7 @@ import { Session } from "@/session/session"
 import { Config } from "@/config/config"
 import { Agent } from "@/agent/agent"
 import { Permission } from "@/permission"
-import { appendProvenanceRecord, databaseStorePath, readPredesignRuns, readProvenanceRecords, readRecentProvenanceRecords, recordAuditRun, recordOracleResult, writeChangeFacts, type OracleLinkedChange, type OracleStatus, type OracleVerificationKind } from "./store"
+import { appendProvenanceRecord, closeStoreConnectionsForRoot, databaseStorePath, readPredesignRuns, readProvenanceRecords, readRecentProvenanceRecords, reapIdleStoreConnections, recordAuditRun, recordOracleResult, writeChangeFacts, type OracleLinkedChange, type OracleStatus, type OracleVerificationKind } from "./store"
 import { TOOL_MUTATION_PREDESIGN_REQUIRED } from "./guidance"
 import { EditIntentClaims } from "./edit-intent"
 import { ReadOnlyPool, type ReadOnlyLease } from "./read-only-pool"
@@ -334,6 +334,7 @@ async function evictGraphStates(): Promise<number> {
   const { idleTtlMs } = graphStateIdleSettings()
   // Read-only pool idle/maxLifetime reap rides this sweep (no second interval).
   ReadOnlyPool.reapReadOnlyPool(now)
+  reapIdleStoreConnections(now)
   // (B1) Idle reclaim below the cap: close roots whose graph has been quiet for
   // the TTL. 0 disables idle reclaim and leaves only the cap ceiling.
   if (idleTtlMs > 0) {
@@ -630,6 +631,7 @@ async function closeGraphRoot(root: string) {
   // the database out from under the worker.
   if (busyGraphWriter(root)) await drainGraphWriter(root)
   await closeGraphWriter(root)
+  closeStoreConnectionsForRoot(root)
   if (!promise) return
   try {
     const state = await promise

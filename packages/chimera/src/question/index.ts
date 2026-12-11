@@ -20,7 +20,7 @@ export class Option extends Schema.Class<Option>("QuestionOption")({
     description: "Explanation of choice",
   }),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 const base = {
@@ -44,18 +44,18 @@ export class Info extends Schema.Class<Info>("QuestionInfo")({
     description: "Allow typing a custom answer (default: true)",
   }),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Prompt extends Schema.Class<Prompt>("QuestionPrompt")(base) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Tool extends Schema.Class<Tool>("QuestionTool")({
   messageID: MessageID,
   callID: Schema.String,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Request extends Schema.Class<Request>("QuestionRequest")({
@@ -66,12 +66,12 @@ export class Request extends Schema.Class<Request>("QuestionRequest")({
   }),
   tool: Schema.optional(Tool),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export const Answer = Schema.Array(Schema.String)
   .annotate({ identifier: "QuestionAnswer" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Answer = Schema.Schema.Type<typeof Answer>
 
 export class Reply extends Schema.Class<Reply>("QuestionReply")({
@@ -79,7 +79,7 @@ export class Reply extends Schema.Class<Reply>("QuestionReply")({
     description: "User answers in order of questions (each answer is an array of selected labels)",
   }),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 class Replied extends Schema.Class<Replied>("QuestionReplied")({

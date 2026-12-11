@@ -280,6 +280,7 @@ function resolveAliasedImport(
  * C/C++ include directory cache (keyed by project root).
  * Loaded once per resolver instance, shared across calls.
  */
+const CPP_INCLUDE_DIR_CACHE_MAX = 32;
 const cppIncludeDirCache = new Map<string, string[]>();
 
 /**
@@ -304,12 +305,22 @@ export function clearCppIncludeDirCache(): void {
  */
 export function loadCppIncludeDirs(projectRoot: string): string[] {
   const cached = cppIncludeDirCache.get(projectRoot);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    cppIncludeDirCache.delete(projectRoot);
+    cppIncludeDirCache.set(projectRoot, cached);
+    return cached;
+  }
 
   const dirs = loadCppIncludeDirsFromCompileDB(projectRoot)
     || loadCppIncludeDirsHeuristic(projectRoot);
 
+  cppIncludeDirCache.delete(projectRoot);
   cppIncludeDirCache.set(projectRoot, dirs);
+  while (cppIncludeDirCache.size > CPP_INCLUDE_DIR_CACHE_MAX) {
+    const oldest = cppIncludeDirCache.keys().next().value;
+    if (oldest === undefined || oldest === projectRoot) break;
+    cppIncludeDirCache.delete(oldest);
+  }
   return dirs;
 }
 

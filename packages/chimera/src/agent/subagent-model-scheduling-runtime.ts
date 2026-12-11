@@ -8,8 +8,9 @@ import { ProjectID } from "@/project/schema"
 import { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "@/provider/schema"
 import * as Log from "@opencode-ai/core/util/log"
-import { Cause, Clock, Effect } from "effect"
-import { scheduleViewNative } from "./schedule-native"
+import { Cause, Clock, Deferred, Effect, Exit } from "effect"
+import { ModelTelemetry } from "./model-telemetry"
+import { scheduleDriverEpoch, scheduleViewNative } from "./schedule-native"
 import { SubagentModelCatalog } from "./subagent-model-catalog"
 import { buildSchedulingView, resolveArchetypes, selectionForWorkload, validateWorkload, type SchedulingView } from "./subagent-model-scheduling"
 import { SubagentSpeedEvidence, type RouteSpeedEvidence } from "./subagent-speed-evidence"
@@ -21,6 +22,7 @@ const log = Log.create({ service: "subagent-model-scheduling-runtime" })
 // cached scheduling disclosure can be without reintroducing the old fixed 30s
 // rebuild. Provider state and routing revision drive invalidation directly.
 const SPEED_EVIDENCE_REVISION_TTL_MS = 5 * 60_000
+const SNAPSHOT_CACHE_MAX = 32
 
 export interface SchedulingRevision {
   readonly providers: Record<ProviderID, Provider.Info>
@@ -34,15 +36,50 @@ export interface CurrentViewInput {
   limit?: number
 }
 
+type SnapshotResult = {
+  catalog: SubagentModelCatalog.Snapshot
+  view: SchedulingView | undefined
+  archetypes: ReturnType<typeof resolveArchetypes>
+}
+
+type CachedSnapshotSlot = {
+  providers: Record<ProviderID, Provider.Info>
+  cfg: Config.Info
+  routingRevision: number
+  telemetryRevision: number
+  speedBucket: number
+  authFingerprint: string
+  nativeKey: string
+  deferred: Deferred.Deferred<SnapshotResult, never>
+}
+
 export const make = Effect.gen(function* () {
   const provider = yield* Provider.Service
   const config = yield* Config.Service
   const auth = yield* Auth.Service
   const routing = yield* ConfigSubagentRouting.Service
+  const snapshotCache = new Map<string, CachedSnapshotSlot>()
 
-  const currentSnapshot = Effect.fn("SubagentModelSchedulingRuntime.currentSnapshot")(function* (input: CurrentViewInput) {
-    const cfg = yield* config.get()
-    const providers = yield* provider.list()
+  // A transient routing state read failure must not collapse the revision to 0:
+  // that would invalidate every cached disclosure for the error window and force
+  // a rebuild on recovery. Hold the last successfully read revision instead.
+  let lastRoutingRevision = 0
+  const readRoutingRevision = Effect.fnUntraced(function* () {
+    return yield* routing.get().pipe(
+      Effect.map((state) => {
+        lastRoutingRevision = state.revision
+        return state.revision
+      }),
+      Effect.catchTag("SubagentRoutingStateFileError", () => Effect.succeed(lastRoutingRevision)),
+    )
+  })
+
+  const buildSnapshotUncached = Effect.fnUntraced(function* (
+    input: CurrentViewInput,
+    cfg: Config.Info,
+    providers: Record<ProviderID, Provider.Info>,
+    auths: Record<string, Auth.Info>,
+  ) {
     const catalog = yield* SubagentModelCatalog.withPreferences(
       SubagentModelCatalog.visible(
         SubagentModelCatalog.buildSnapshot({
@@ -56,7 +93,6 @@ export const make = Effect.gen(function* () {
     )
     const archetypes = resolveArchetypes(cfg.delegation?.scheduling)
     if (cfg.delegation?.scheduling?.enabled === false) return { catalog, view: undefined, archetypes }
-    const auths = yield* auth.all().pipe(Effect.catchTag("AuthError", () => Effect.succeed({})))
     const speedEvidence = yield* SubagentSpeedEvidence.recentSpeedEvidence({ projectID: input.projectID }).pipe(
       Effect.catchCause((cause) => {
         log.warn("speed evidence unavailable; falling back to static speed norms", { cause: Cause.pretty(cause) })
@@ -89,19 +125,76 @@ export const make = Effect.gen(function* () {
     return { catalog, view, archetypes: view.archetypes }
   })
 
-  // A transient routing state read failure must not collapse the revision to 0:
-  // that would invalidate every cached disclosure for the error window and force
-  // a rebuild on recovery. Hold the last successfully read revision instead.
-  let lastRoutingRevision = 0
+  const currentSnapshot = Effect.fn("SubagentModelSchedulingRuntime.currentSnapshot")(function* (input: CurrentViewInput) {
+    const cfg = yield* config.get()
+    const providers = yield* provider.list()
+    const routingRevision = yield* readRoutingRevision()
+    const speedBucket = Math.floor((yield* Clock.currentTimeMillis) / SPEED_EVIDENCE_REVISION_TTL_MS)
+    const telemetryRevision = ModelTelemetry.revision()
+    const auths = yield* auth.all().pipe(Effect.catchTag("AuthError", () => Effect.succeed({} as Record<string, Auth.Info>)))
+    const authFingerprint = Object.entries(auths)
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([providerID, info]) => `${providerID}:${info.type}`)
+      .join(",")
+    const nativeKey = `${process.env.CHIMERA_SCHEDULING_VIEW_NATIVE ?? ""}:${scheduleDriverEpoch()}`
+    const cacheKey = `${input.projectID}\0${input.limit ?? ""}\0${JSON.stringify(input.ruleset)}`
+
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const claim = yield* Effect.sync((): { deferred: Deferred.Deferred<SnapshotResult, never>; owner: boolean } => {
+          const cached = snapshotCache.get(cacheKey)
+          if (
+            cached &&
+            cached.providers === providers &&
+            cached.cfg === cfg &&
+            cached.routingRevision === routingRevision &&
+            cached.telemetryRevision === telemetryRevision &&
+            cached.speedBucket === speedBucket &&
+            cached.authFingerprint === authFingerprint &&
+            cached.nativeKey === nativeKey
+          ) {
+            snapshotCache.delete(cacheKey)
+            snapshotCache.set(cacheKey, cached)
+            return { deferred: cached.deferred, owner: false }
+          }
+          const deferred = Deferred.makeUnsafe<SnapshotResult, never>()
+          const slot: CachedSnapshotSlot = {
+            providers,
+            cfg,
+            routingRevision,
+            telemetryRevision,
+            speedBucket,
+            authFingerprint,
+            nativeKey,
+            deferred,
+          }
+          snapshotCache.delete(cacheKey)
+          snapshotCache.set(cacheKey, slot)
+          while (snapshotCache.size > SNAPSHOT_CACHE_MAX) {
+            const oldest = snapshotCache.keys().next()
+            if (oldest.done) break
+            snapshotCache.delete(oldest.value)
+          }
+          return { deferred, owner: true }
+        })
+        if (!claim.owner) return yield* restore(Deferred.await(claim.deferred))
+        return yield* buildSnapshotUncached(input, cfg, providers, auths).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (exit._tag === "Failure") {
+                const slot = snapshotCache.get(cacheKey)
+                if (slot?.deferred === claim.deferred) snapshotCache.delete(cacheKey)
+              }
+            }).pipe(Effect.flatMap(() => Deferred.done(claim.deferred, exit as Exit.Exit<SnapshotResult, never>))),
+          ),
+        )
+      }),
+    )
+  })
+
   const currentRevision = Effect.fn("SubagentModelSchedulingRuntime.currentRevision")(function* () {
     const providers = yield* provider.list()
-    const routingRevision = yield* routing.get().pipe(
-      Effect.map((state) => {
-        lastRoutingRevision = state.revision
-        return state.revision
-      }),
-      Effect.catchTag("SubagentRoutingStateFileError", () => Effect.succeed(lastRoutingRevision)),
-    )
+    const routingRevision = yield* readRoutingRevision()
     const speedBucket = Math.floor((yield* Clock.currentTimeMillis) / SPEED_EVIDENCE_REVISION_TTL_MS)
     return { providers, routingRevision, speedBucket }
   })

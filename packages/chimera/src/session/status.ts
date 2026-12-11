@@ -22,7 +22,7 @@ export const Info = Schema.Union([
   }),
 ])
   .annotate({ identifier: "SessionStatus" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>
 
 export const Event = {
@@ -46,6 +46,7 @@ export interface Interface {
   readonly get: (sessionID: SessionID) => Effect.Effect<Info>
   readonly list: () => Effect.Effect<Map<SessionID, Info>>
   readonly set: (sessionID: SessionID, status: Info) => Effect.Effect<void>
+  readonly isBusyAnywhere?: (sessionID: SessionID) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStatus") {}
@@ -54,9 +55,30 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const busyCounts = new Map<SessionID, number>()
+    const markBusy = (sessionID: SessionID) => {
+      busyCounts.set(sessionID, (busyCounts.get(sessionID) ?? 0) + 1)
+    }
+    const unmarkBusy = (sessionID: SessionID) => {
+      const next = (busyCounts.get(sessionID) ?? 0) - 1
+      if (next <= 0) {
+        busyCounts.delete(sessionID)
+        return
+      }
+      busyCounts.set(sessionID, next)
+    }
 
     const state = yield* InstanceState.make(
-      Effect.fn("SessionStatus.state")(() => Effect.succeed(new Map<SessionID, Info>())),
+      Effect.fn("SessionStatus.state")(function* () {
+        const data = new Map<SessionID, Info>()
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const id of data.keys()) unmarkBusy(id)
+            data.clear()
+          }),
+        )
+        return data
+      }),
     )
 
     const get = Effect.fn("SessionStatus.get")(function* (sessionID: SessionID) {
@@ -70,16 +92,21 @@ export const layer = Layer.effect(
 
     const set = Effect.fn("SessionStatus.set")(function* (sessionID: SessionID, status: Info) {
       const data = yield* InstanceState.get(state)
+      const wasBusy = data.has(sessionID)
       yield* bus.publish(Event.Status, { sessionID, status })
       if (status.type === "idle") {
         yield* bus.publish(Event.Idle, { sessionID })
+        if (wasBusy) unmarkBusy(sessionID)
         data.delete(sessionID)
         return
       }
+      if (!wasBusy) markBusy(sessionID)
       data.set(sessionID, status)
     })
 
-    return Service.of({ get, list, set })
+    const isBusyAnywhere = (sessionID: SessionID) => Effect.sync(() => (busyCounts.get(sessionID) ?? 0) > 0)
+
+    return Service.of({ get, list, set, isBusyAnywhere })
   }),
 )
 

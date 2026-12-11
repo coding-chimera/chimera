@@ -6,7 +6,7 @@ import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import { ModelsDev } from "../../src/provider/models"
-import { snapshot } from "../../src/provider/models-snapshot.js"
+import { parseSnapshot } from "../../src/provider/models-snapshot.js"
 import { it } from "../lib/effect"
 import { rm, writeFile, utimes, mkdir } from "fs/promises"
 import path from "path"
@@ -204,6 +204,7 @@ describe("ModelsDev Service", () => {
         state,
         ModelsDev.Service.use((s) => s.get()),
       )
+      const snapshot = parseSnapshot()
       expect(Object.keys(result).sort()).toEqual(Object.keys(snapshot).sort())
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])

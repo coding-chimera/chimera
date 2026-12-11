@@ -25,7 +25,7 @@ export class Preferences extends Schema.Class<Preferences>("WebUIPreferences")({
     }),
   ),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Snapshot extends Schema.Class<Snapshot>("WebUIPreferencesSnapshot")({
@@ -34,14 +34,14 @@ export class Snapshot extends Schema.Class<Snapshot>("WebUIPreferencesSnapshot")
   initialized: Schema.Boolean,
   preferences: Preferences,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Update extends Schema.Class<Update>("WebUIPreferencesUpdate")({
   revision: NonNegativeInt,
   preferences: Preferences,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class RevisionConflictError extends Schema.ErrorClass<RevisionConflictError>(
@@ -56,7 +56,7 @@ export class RevisionConflictError extends Schema.ErrorClass<RevisionConflictErr
   },
   { httpApiStatus: 409 },
 ) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export interface Interface {

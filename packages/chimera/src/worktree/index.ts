@@ -48,7 +48,7 @@ export const Info = Schema.Struct({
   directory: Schema.String,
 })
   .annotate({ identifier: "Worktree" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>
 
 export const CreateInput = Schema.Struct({
@@ -58,21 +58,21 @@ export const CreateInput = Schema.Struct({
   ),
 })
   .annotate({ identifier: "WorktreeCreateInput" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type CreateInput = Schema.Schema.Type<typeof CreateInput>
 
 export const RemoveInput = Schema.Struct({
   directory: Schema.String,
 })
   .annotate({ identifier: "WorktreeRemoveInput" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type RemoveInput = Schema.Schema.Type<typeof RemoveInput>
 
 export const ResetInput = Schema.Struct({
   directory: Schema.String,
 })
   .annotate({ identifier: "WorktreeResetInput" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type ResetInput = Schema.Schema.Type<typeof ResetInput>
 
 export const ErrorPayloadSchema = Schema.Struct({

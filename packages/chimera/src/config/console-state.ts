@@ -7,7 +7,7 @@ export class ConsoleState extends Schema.Class<ConsoleState>("ConsoleState")({
   activeOrgName: Schema.optional(Schema.String),
   switchableOrgCount: NonNegativeInt,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export const emptyConsoleState: ConsoleState = ConsoleState.make({

@@ -395,7 +395,7 @@ type RevealedState = {
 // Bounded: a long-lived process reveals across many sessions, so an unbounded
 // map would grow monotonically with the session count. Cap it with LRU
 // eviction; a dropped entry only costs one indexed SELECT on the next touch.
-export const REVEAL_CACHE_MAX = 256
+export const REVEAL_CACHE_MAX = 1024
 const revealCache = new Map<string, RevealedState>()
 
 /** Test seam: drop the in-memory cache so the next read reloads from the database. */

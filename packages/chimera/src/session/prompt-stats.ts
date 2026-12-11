@@ -99,18 +99,25 @@ export function summarizePreparedRequest(input: {
   memory?: ModelMessage[]
   extra: ModelMessage[]
   tools: Record<string, Tool>
-  // Serialized history produced by the caller's per-turn prefix cache. When the
-  // caller already has `JSON.stringify(history)`, passing it avoids a second
-  // full serialization each step. The caller must guarantee `text` equals
-  // `serialize(history)` for the same history array (see prompt.ts historyPrefixCache).
-  precomputedHistory?: { text: string; hash: string }
+  // Serialized history metadata produced by the caller's per-turn prefix cache.
+  // Passing `{ chars, bytes, hash }` avoids both re-serializing `history` and
+  // retaining the full `JSON.stringify(history)` string across the turn.
+  precomputedHistory?: { chars: number; bytes: number; hash: string } | { text: string; hash: string }
 }): Info {
   const memory = input.memory ?? []
   // Serialize each input exactly once and reuse it for blocks, warnings and
   // fingerprints. The previous version re-serialized history three times and
   // rebuilt toolSummary four times per LLM step.
   const systemText = serialize(input.system)
-  const historyText = input.precomputedHistory?.text ?? serialize(input.history)
+  const historyMeta =
+    input.precomputedHistory && "chars" in input.precomputedHistory
+      ? input.precomputedHistory
+      : undefined
+  const historyText = historyMeta
+    ? undefined
+    : input.precomputedHistory && "text" in input.precomputedHistory
+      ? input.precomputedHistory.text
+      : serialize(input.history)
   const runtimeText = serialize(input.runtime)
   const memoryText = serialize(memory)
   const currentText = serialize(input.current)
@@ -118,9 +125,18 @@ export function summarizePreparedRequest(input: {
   const toolsText = serialize(toolSummary(input.tools))
   const runtimeBlock = summarizeBlock("runtime_context", "user", runtimeText)
   const toolsBlock = summarizeBlock("tools", undefined, toolsText)
+  const historyBlock: Block = historyMeta
+    ? {
+        kind: "history",
+        chars: historyMeta.chars,
+        bytes: historyMeta.bytes,
+        approxTokens: Math.ceil(historyMeta.chars / 4),
+        hash: historyMeta.hash,
+      }
+    : summarizeBlock("history", undefined, historyText!)
   const blocks = [
     summarizeBlock("system", "system", systemText),
-    summarizeBlock("history", undefined, historyText),
+    historyBlock,
     runtimeBlock,
     summarizeBlock("memory_context", "user", memoryText),
     summarizeBlock("current_turn", "user", currentText),
@@ -146,7 +162,7 @@ export function summarizePreparedRequest(input: {
   ].filter((warning): warning is string => Boolean(warning))
   const fingerprints = {
     system: hash(systemText),
-    history: input.precomputedHistory?.hash ?? hash(historyText),
+    history: input.precomputedHistory?.hash ?? hash(historyText!),
     runtime: hash(runtimeText),
     memory: hash(memoryText),
     current: hash(currentText),

@@ -13,7 +13,7 @@ export const ModelKey = Schema.Struct({
   modelID: Schema.String,
 })
   .annotate({ identifier: "ModelSelectionKey" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ModelKey = Types.DeepMutable<Schema.Schema.Type<typeof ModelKey>>
 
 export const Info = Schema.Struct({
@@ -23,7 +23,7 @@ export const Info = Schema.Struct({
   variant: Schema.Record(Schema.String, Schema.String),
 })
   .annotate({ identifier: "ModelSelection" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export const Patch = Schema.Struct({
@@ -33,7 +33,7 @@ export const Patch = Schema.Struct({
   variant: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
 })
   .annotate({ identifier: "ModelSelectionPatch" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Patch = Types.DeepMutable<Schema.Schema.Type<typeof Patch>>
 type PatchInput = Schema.Schema.Type<typeof Patch>
 

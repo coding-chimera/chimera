@@ -4,7 +4,7 @@
  * The model transport is the AI SDK fetch path (Bun's native fetch or the
  * native Rust transport). Bun exposes no per-origin connection-pool setting,
  * so the fetch wrapper installed by the provider SDK resolver is the seam
- * where the cap can be enforced. The cap defaults to 128 concurrent requests
+ * where the cap can be enforced. The cap defaults to 256 concurrent requests
  * per origin — the same value as delegation.max_concurrent — and is
  * configurable per provider (`provider.<id>.options.maxConnections`) or
  * process-wide (`OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS`).
@@ -38,10 +38,10 @@ import { withHeaderTimeout } from "./header-timeout"
 
 export { QueueOverflowError, QueueWaitTimeoutError, PermitLeaseExpiredError, GateDisposedError, bodyBytes } from "./http-queue"
 
-export const DEFAULT_MAX_CONNECTIONS = 128
+export const DEFAULT_MAX_CONNECTIONS = 256
 
 /** Explicit provider option wins, then the env flag, then the caller's
- *  default (DEFAULT_MAX_CONNECTIONS, 128, for every channel). The
+ *  default (DEFAULT_MAX_CONNECTIONS, 256, for every channel). The
  *  single-argument form keeps the shared default. */
 export function resolveMaxConnections(configured: unknown, fallbackDefault: number = DEFAULT_MAX_CONNECTIONS): number {
   if (typeof configured === "number" && Number.isInteger(configured) && configured > 0) return configured

@@ -16,7 +16,7 @@ import { zod } from "@/util/effect-zod"
 export const Patch = Schema.Struct({
   hash: Schema.String,
   files: Schema.mutable(Schema.Array(Schema.String)),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Patch = typeof Patch.Type
 
 export const FileDiff = Schema.Struct({
@@ -27,7 +27,7 @@ export const FileDiff = Schema.Struct({
   status: Schema.optional(Schema.Literals(["added", "deleted", "modified"])),
 })
   .annotate({ identifier: "SnapshotFileDiff" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type FileDiff = typeof FileDiff.Type
 
 const log = Log.create({ service: "snapshot" })

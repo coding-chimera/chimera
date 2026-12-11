@@ -29,7 +29,7 @@ const BUDGET_LIMITED_GUIDANCE =
 
 export const Status = Schema.Literals(["active", "paused", "blocked", "budget_limited", "complete"])
   .annotate({ identifier: "GoalStatus" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Status = Schema.Schema.Type<typeof Status>
 
 export const Info = Schema.Struct({
@@ -44,7 +44,7 @@ export const Info = Schema.Struct({
   blockedReason: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "Goal" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export const Event = {

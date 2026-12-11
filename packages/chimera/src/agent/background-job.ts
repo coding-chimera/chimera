@@ -99,16 +99,96 @@ type ExtendResult =
       sequence: number
     }
 
+export type ForeignOwnerCount = {
+  sessionID: string
+  count: number
+}
+
+export type RunningOwnerSummary = {
+  running: number
+  ownedRunning: number
+  foreignRunning: number
+  foreignOwners: ForeignOwnerCount[]
+}
+
+export function summarizeRunningOwners(runningJobs: ReadonlyArray<Info>, ownerSessionId?: string): RunningOwnerSummary {
+  const counts = new Map<string, number>()
+  let ownedRunning = 0
+  let foreignRunning = 0
+  for (const job of runningJobs) {
+    if (ownerSessionId && job.ownerSessionId === ownerSessionId) {
+      ownedRunning++
+      continue
+    }
+    foreignRunning++
+    const owner = job.ownerSessionId ?? "system"
+    counts.set(owner, (counts.get(owner) ?? 0) + 1)
+  }
+  const foreignOwners = [...counts.entries()]
+    .map(([sessionID, count]) => ({ sessionID, count }))
+    .sort((a, b) => b.count - a.count || a.sessionID.localeCompare(b.sessionID))
+  return {
+    running: runningJobs.length,
+    ownedRunning,
+    foreignRunning,
+    foreignOwners,
+  }
+}
+
+export function formatLimitErrorMessage(input: {
+  label: string
+  running: number
+  limit: number
+  ownerSessionId?: string
+  ownedRunning?: number
+  foreignRunning?: number
+  foreignOwners?: ReadonlyArray<ForeignOwnerCount>
+}): string {
+  const base = `Cannot start ${input.label}: concurrency limit reached (${input.running} running >= background_concurrent ${input.limit})`
+  if (input.ownerSessionId && (input.foreignRunning ?? 0) > 0) {
+    const owners = input.foreignOwners ?? []
+    const visible = owners.slice(0, 5).map((entry) => `${entry.sessionID} (${entry.count})`)
+    const overflow = owners.length > 5 ? `, ...and ${owners.length - 5} more` : ""
+    const ownerList = visible.length > 0 ? `: ${visible.join(", ")}${overflow}` : ""
+    const owned = input.ownedRunning ?? 0
+    const foreign = input.foreignRunning ?? 0
+    if (owned === 0) {
+      return `${base}: 0 owned by this session, ${foreign} owned by other sessions in this workspace${ownerList}. You cannot cancel another session's background jobs with task_cancel; wait for pool capacity to free, run synchronously (omit background=true), or increase delegation.background_concurrent.`
+    }
+    return `${base}: ${owned} owned by this session, ${foreign} owned by other sessions in this workspace${ownerList}. Cancel one of this session's background jobs with task_cancel, wait for other sessions' jobs to finish, or run synchronously.`
+  }
+  return `${base}. Complete or cancel a running background job before starting another.`
+}
+
 export class BackgroundJobLimitError extends Schema.TaggedErrorClass<BackgroundJobLimitError>()(
   "BackgroundJobLimitError",
   {
     id: Schema.String,
     running: Schema.Number,
     limit: Schema.Number,
+    ownerSessionId: Schema.optional(Schema.String),
+    ownedRunning: Schema.optional(Schema.Number),
+    foreignRunning: Schema.optional(Schema.Number),
+    foreignOwners: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          sessionID: Schema.String,
+          count: Schema.Number,
+        }),
+      ),
+    ),
   },
 ) {
   override get message() {
-    return `Cannot start background job ${this.id}: concurrency limit reached (${this.running} running >= background_concurrent ${this.limit}). Complete or cancel a running background job before starting another.`
+    return formatLimitErrorMessage({
+      label: `background job ${this.id}`,
+      running: this.running,
+      limit: this.limit,
+      ownerSessionId: this.ownerSessionId,
+      ownedRunning: this.ownedRunning,
+      foreignRunning: this.foreignRunning,
+      foreignOwners: this.foreignOwners,
+    })
   }
 }
 
@@ -146,6 +226,7 @@ export type WaitResult = {
 
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
+  readonly listLive: () => Effect.Effect<Info[]>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info, BackgroundJobLimitError>
   readonly extend: (input: ExtendInput) => Effect.Effect<boolean>
@@ -509,7 +590,8 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
         onPromote: undefined,
         fiber: undefined,
         pending: 0,
-        output,
+        // Drop the intermediate chunk holder once settled; `info.output` carries the final text.
+        output: undefined,
         info: {
           ...job.info,
           status,
@@ -577,6 +659,12 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
     })
   })
 
+  const listLive: Interface["listLive"] = Effect.fn("BackgroundJob.listLive")(function* () {
+    return Array.from((yield* SynchronizedRef.get(state.jobs)).values())
+      .map(snapshot)
+      .toSorted((a, b) => a.started_at - b.started_at)
+  })
+
   const list: Interface["list"] = Effect.fn("BackgroundJob.list")(function* () {
     const live = Array.from((yield* SynchronizedRef.get(state.jobs)).values()).map(snapshot)
     if (directory === undefined) return live.toSorted((a, b) => a.started_at - b.started_at)
@@ -630,11 +718,20 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
             // background work only) and do not consume a slot while running. promote()
             // flips the flag, so a promoted job counts toward the cap from then on.
             if (input.metadata?.background !== false) {
-              const running = Array.from(jobs.values()).filter(
-                (job) => job.info.status === "running" && job.info.metadata?.background !== false,
-              ).length
-              if (running >= limit) {
-                return yield* new BackgroundJobLimitError({ id: input.id, running, limit })
+              const runningInfos = Array.from(jobs.values())
+                .filter((job) => job.info.status === "running" && job.info.metadata?.background !== false)
+                .map((job) => job.info)
+              if (runningInfos.length >= limit) {
+                const summary = summarizeRunningOwners(runningInfos, input.ownerSessionId)
+                return yield* new BackgroundJobLimitError({
+                  id: input.id,
+                  running: summary.running,
+                  limit,
+                  ownerSessionId: input.ownerSessionId,
+                  ownedRunning: summary.ownedRunning,
+                  foreignRunning: summary.foreignRunning,
+                  foreignOwners: summary.foreignOwners,
+                })
               }
             }
             const scope = yield* Scope.fork(state.scope, "parallel")
@@ -695,17 +792,26 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
    * pending entries are never evicted — waitOwnerQuiescent relies on them to
    * keep a park alive until the notify injection completed.
    */
+  let evictedSincePrune = 0
   const evictSettled = Effect.fnUntraced(function* () {
-    yield* SynchronizedRef.update(state.jobs, (jobs) => {
+    const evicted = yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [number, Map<string, Active>] => {
       const settled = [...jobs.entries()].filter(
         ([, job]) => job.info.status !== "running" && job.info.delivery === "delivered",
       )
-      if (settled.length <= settledLiveMax) return jobs
+      if (settled.length <= settledLiveMax) return [0, jobs]
       settled.sort((a, b) => (a[1].info.completed_at ?? 0) - (b[1].info.completed_at ?? 0))
       const next = new Map(jobs)
-      for (const [id] of settled.slice(0, settled.length - settledLiveMax)) next.delete(id)
-      return next
+      const victims = settled.slice(0, settled.length - settledLiveMax)
+      for (const [id] of victims) next.delete(id)
+      return [victims.length, next]
     })
+    if (directory !== undefined && evicted > 0) {
+      evictedSincePrune += evicted
+      if (evictedSincePrune >= 64) {
+        evictedSincePrune = 0
+        pruneDurableJobs(directory)
+      }
+    }
   })
   /**
    * Marks the delivery of a job's background result as complete (idempotent: unknown
@@ -993,6 +1099,7 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
 
   return Service.of({
     list,
+    listLive,
     get,
     start,
     extend,
@@ -1016,6 +1123,7 @@ export const layer = Layer.effect(
     )
     return Service.of({
       list: () => InstanceState.useEffect(state, (jobs) => jobs.list()),
+      listLive: () => InstanceState.useEffect(state, (jobs) => jobs.listLive()),
       get: (id) => InstanceState.useEffect(state, (jobs) => jobs.get(id)),
       start: (input) => InstanceState.useEffect(state, (jobs) => jobs.start(input)),
       extend: (input) => InstanceState.useEffect(state, (jobs) => jobs.extend(input)),

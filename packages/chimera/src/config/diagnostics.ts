@@ -28,5 +28,5 @@ export const Info = Schema.Struct({
   }),
 })
   .annotate({ identifier: "DiagnosticsConfig" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>

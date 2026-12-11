@@ -7,6 +7,7 @@ import { type ProviderMetadata, type LanguageModelUsage } from "ai"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { BackgroundJob } from "@/agent/background-job"
 import { EditIntentClaims } from "@/chimera/edit-intent"
+import { runSessionRemoveHooks } from "@/util/session-cleanup-hooks"
 import { ProcessRegistry } from "@/chimera/process-registry"
 import { ProcessWatch } from "@/chimera/process-watch"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -235,7 +236,7 @@ export const Usage = Schema.Struct({
   cost: UsageCost,
 })
   .annotate({ identifier: "SessionUsage" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Usage = Types.DeepMutable<Schema.Schema.Type<typeof Usage>>
 
 export type RemoteCompactionLock =
@@ -281,7 +282,7 @@ export const Info = Schema.Struct({
   revert: optionalOmitUndefined(Revert),
 })
   .annotate({ identifier: "Session" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export const ProjectInfo = Schema.Struct({
@@ -290,7 +291,7 @@ export const ProjectInfo = Schema.Struct({
   worktree: Schema.String,
 })
   .annotate({ identifier: "ProjectSummary" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ProjectInfo = Types.DeepMutable<Schema.Schema.Type<typeof ProjectInfo>>
 
 export const GlobalInfo = Schema.Struct({
@@ -298,7 +299,7 @@ export const GlobalInfo = Schema.Struct({
   project: Schema.NullOr(ProjectInfo),
 })
   .annotate({ identifier: "GlobalSession" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type GlobalInfo = Types.DeepMutable<Schema.Schema.Type<typeof GlobalInfo>>
 
 export const CreateInput = Schema.optional(
@@ -311,7 +312,7 @@ export const CreateInput = Schema.optional(
     workspaceID: Schema.optional(WorkspaceID),
     client: Schema.optional(Client),
   }),
-).pipe(withStatics((s) => ({ zod: zod(s) })))
+).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
 
 export const ForkInput = Schema.Struct({
@@ -334,31 +335,31 @@ export const ForkInput = Schema.Struct({
     }),
   ),
   kind: Schema.optional(SessionKind),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ForkInput = Types.DeepMutable<Schema.Schema.Type<typeof ForkInput>>
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
 export const RemoveInput = SessionID
 export const SetTitleInput = Schema.Struct({ sessionID: SessionID, title: Schema.String }).pipe(
-  withStatics((s) => ({ zod: zod(s) })),
+  withStatics((s) => ({ get zod() { return zod(s) } })),
 )
 export const SetArchivedInput = Schema.Struct({
   sessionID: SessionID,
   time: Schema.optional(Schema.NullOr(ArchivedTimestamp)),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export const SetPermissionInput = Schema.Struct({
   sessionID: SessionID,
   permission: Permission.Ruleset,
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export const SetRevertInput = Schema.Struct({
   sessionID: SessionID,
   revert: Schema.optional(Revert),
   summary: Schema.optional(Summary),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export const MessagesInput = Schema.Struct({
   sessionID: SessionID,
   limit: Schema.optional(NonNegativeInt),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export const ListCursor = Schema.Struct({
   id: SessionID,
   time: Schema.Finite,
@@ -955,6 +956,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
               instance.worktree === "/" ? instance.directory : instance.worktree,
               sessionID,
             )
+            yield* Effect.promise(() => runSessionRemoveHooks(sessionID)).pipe(Effect.ignoreCause({ log: true }))
           }
 
           deleteSessionMemory({ sessionID })
@@ -1019,7 +1021,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }
         }
         if (background) {
-          for (const job of yield* background.list()) {
+          for (const job of yield* background.listLive()) {
             if (job.status !== "running") continue
             active.add(SessionID.make(job.id))
             if (job.ownerSessionId) active.add(SessionID.make(job.ownerSessionId))
@@ -1133,7 +1135,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       }
 
       const writers = new Map<string, WriterState | null>()
-      const writerLocks = new Map<string, Semaphore.Semaphore>()
+      const writerLocks = new Map<string, { lock: Semaphore.Semaphore; waiters: number }>()
       // Keys with a write currently executing under the writer lock. Eviction
       // never drops these even when the session reports idle: the native
       // handle is in use until the lock releases.
@@ -1144,14 +1146,31 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       function withWriterLock<A, E, R>(sessionID: SessionID, effect: Effect.Effect<A, E, R>) {
         const key = `${Database.Path}\0${sessionID}`
-        const existing = writerLocks.get(key)
-        const lock = existing ?? Semaphore.makeUnsafe(1)
-        if (!existing) writerLocks.set(key, lock)
-        return lock.withPermits(1)(
-          Effect.suspend(() => {
-            activeWriterKeys.add(key)
-            return effect
-          }).pipe(Effect.ensuring(Effect.sync(() => activeWriterKeys.delete(key)))),
+        return Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const existing = writerLocks.get(key)
+            if (existing) {
+              existing.waiters++
+              return existing
+            }
+            const created = { lock: Semaphore.makeUnsafe(1), waiters: 1 }
+            writerLocks.set(key, created)
+            return created
+          }),
+          (entry) =>
+            entry.lock.withPermits(1)(
+              Effect.suspend(() => {
+                activeWriterKeys.add(key)
+                return effect
+              }).pipe(Effect.ensuring(Effect.sync(() => activeWriterKeys.delete(key)))),
+            ),
+          (entry) =>
+            Effect.sync(() => {
+              entry.waiters--
+              if (entry.waiters === 0 && writerLocks.get(key) === entry) {
+                writerLocks.delete(key)
+              }
+            }),
         )
       }
 
@@ -1174,8 +1193,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       }
 
       function releaseWriter(sessionID: SessionID) {
-        const state = writers.get(`${Database.Path}\0${sessionID}`)
-        if (state) dropWriter(state)
+        const key = `${Database.Path}\0${sessionID}`
+        const state = writers.get(key)
+        if (state) evictWriter(state)
+        else writers.delete(key)
+        SessionDataPlane.invalidateNativeHistory(Database.Path, sessionID)
       }
 
       function writerCap() {
@@ -1204,14 +1226,12 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         for (const state of candidates) {
           if (liveWriters().length <= cap) break
           if (status) {
-            // SessionStatus is instance-scoped: the pressure trim runs in the
-            // store's sweep fiber without an instance context, so a failed read
-            // degrades to idle. Eviction never poisons the session (the next write
-            // rebuilds through writerNew) and activeWriterKeys still protects
-            // in-flight native writes.
-            const current = yield* status.get(SessionID.make(state.sessionID))
-              .pipe(Effect.catchCause(() => Effect.succeed({ type: "idle" as const })))
-            if (current.type !== "idle") continue
+            const busy = status.isBusyAnywhere
+              ? yield* status.isBusyAnywhere(SessionID.make(state.sessionID))
+              : (yield* status.get(SessionID.make(state.sessionID)).pipe(
+                  Effect.catchCause(() => Effect.succeed({ type: "idle" as const })),
+                )).type !== "idle"
+            if (busy) continue
           }
           // Synchronous recheck after the status await: another fiber may have
           // started a write on this key, or dropped/rebuilt the writer, meanwhile.
@@ -1319,6 +1339,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       })
 
       const offPlaneDisposer = registerDisposer(async (directory) => {
+        footprintCache.delete(directory)
         const ids = Database.use((d) =>
           d.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.directory, directory)).all(),
         ).map((row) => row.id)
@@ -1329,6 +1350,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           if (activeWriterKeys.has(key)) continue
           const state = writers.get(key)
           if (state) evictWriter(state)
+          else if (state === null) writers.delete(key)
         }
         SessionDataPlane.dropHistoriesForSessions(Database.Path, ids)
       }, "session-data-plane")
@@ -1347,6 +1369,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           Effect.gen(function* () {
             const droppedHistories = SessionDataPlane.reclaimColdHistories(pressureHistoryCap())
             const droppedWriters = yield* enforceWriterCap("", pressureWriterCap())
+            Database.shrinkMemory()
             // Opt-in forced GC only (CHIMERA_HEAP_SOFT_CAP_MB), sharing the heap
             // collector's cooldown so trim passes never spam full-GC pauses.
             Heap.collectIfDue()
@@ -1442,24 +1465,44 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }),
         ).pipe(Effect.withSpan("Session.updateMessage"))
 
-      const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
+      function snapshotPart<T extends MessageV2.Part>(part: T): T {
+  const cloned = { ...part } as Record<string, unknown>
+  if ("time" in part && part.time && typeof part.time === "object") {
+    cloned.time = { ...(part.time as Record<string, unknown>) }
+  }
+  if (part.type === "tool") {
+    const state = { ...part.state } as Record<string, unknown>
+    if ("time" in part.state && part.state.time && typeof part.state.time === "object") {
+      state.time = { ...(part.state.time as Record<string, unknown>) }
+    }
+    cloned.state = state
+  }
+  return cloned as T
+}
+
+const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
         withWriterLock(
           part.sessionID,
           Effect.gen(function* () {
             const state = yield* acquireWriter(part.sessionID)
             if (state) {
-              const cloned = structuredClone(part)
+              const cloned = snapshotPart(part)
               const { id, sessionID, messageID, ...rest } = cloned
-              const info = { sessionID, part: cloned, time: Date.now() }
+              const now = Date.now()
+              const info = { sessionID, part: cloned, time: now }
+              const dataJson = JSON.stringify(rest)
+              const partPrefix = `{"id":${JSON.stringify(id)},"sessionID":${JSON.stringify(sessionID)},"messageID":${JSON.stringify(messageID)}`
+              const partJson = dataJson.length > 2 ? `${partPrefix},${dataJson.slice(1)}` : `${partPrefix}}`
+              const eventData = `{"sessionID":${JSON.stringify(sessionID)},"part":${partJson},"time":${now}}`
               const eventId = EventID.ascending()
               const input = {
                 id,
                 messageId: messageID,
-                timeCreated: info.time,
-                timeUpdated: Date.now(),
-                data: JSON.stringify(rest),
+                timeCreated: now,
+                timeUpdated: now,
+                data: dataJson,
                 eventId,
-                eventData: JSON.stringify(info),
+                eventData,
               }
               const result = yield* Effect.promise(() =>
                 writeNative(
@@ -1481,7 +1524,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
             }
             yield* sync.run(MessageV2.Event.PartUpdated, {
               sessionID: part.sessionID,
-              part: structuredClone(part),
+              part: snapshotPart(part),
               time: Date.now(),
             })
             return part
@@ -1931,7 +1974,7 @@ const cancelBackgroundJobs = Effect.fn("Session.cancelBackgroundJobs")(function*
 ) {
   if (!background) return
   yield* Effect.forEach(
-    (yield* background.list()).filter((job) => {
+    (yield* background.listLive()).filter((job) => {
       if (job.status !== "running") return false
       if (job.id === sessionID) return true
       return job.ownerSessionId === sessionID

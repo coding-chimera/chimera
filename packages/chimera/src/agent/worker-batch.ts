@@ -303,11 +303,20 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
     // Precheck the background pool before materialize (which creates the child
     // session as a side effect), so an over-cap worker never leaves an orphan
     // empty session behind. The engine re-checks atomically.
-    const runningCount = (yield* input.engine.list()).filter(
+    const runningJobs = (yield* input.engine.listLive()).filter(
       (job) => job.status === "running" && job.metadata?.background !== false,
-    ).length
-    if (runningCount >= input.poolLimit) {
-      const error = `Cannot start ${input.workerLabel} ${item.index}: concurrency limit reached (${runningCount} running >= background_concurrent ${input.poolLimit}). Complete or cancel a running background task before starting another.`
+    )
+    if (runningJobs.length >= input.poolLimit) {
+      const summary = BackgroundJob.summarizeRunningOwners(runningJobs, input.parentSessionID)
+      const error = BackgroundJob.formatLimitErrorMessage({
+        label: `${input.workerLabel} ${item.index}`,
+        running: summary.running,
+        limit: input.poolLimit,
+        ownerSessionId: input.parentSessionID,
+        ownedRunning: summary.ownedRunning,
+        foreignRunning: summary.foreignRunning,
+        foreignOwners: summary.foreignOwners,
+      })
       input.setChildRun(item.index, { status: "error", error })
       yield* notifyStartError(item, error)
       return false

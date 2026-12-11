@@ -355,10 +355,13 @@ export const TaskTool = Tool.define(
           })
 
       const jobs = Option.getOrUndefined(background)
+      const parentSessionID = ctx.sessionID
       // Shared background-result delivery: waits for the job to settle, injects the
       // synthetic result into the dispatching session, then marks delivery complete.
       // Used by both the background branch and the onPromote hook of a foreground
       // dispatch that the user moved to the background (F4-P3 promotion).
+      // Capture only primitive `parentSessionID` so the detached notify fiber
+      // does not pin the parent turn's Tool.Context until completion.
       const notify = Effect.fn("TaskTool.notifyBackgroundResult")(function* (
         childSessionID: SessionID,
         generation: () => number,
@@ -370,7 +373,7 @@ export const TaskTool = Tool.define(
             Effect.flatMap((result) => {
               if (result.info?.status === "completed") {
                 return promptOps.injectSynthetic?.({
-                  sessionID: ctx.sessionID,
+                  sessionID: parentSessionID,
                   text: backgroundResultText({
                     sessionID: childSessionID,
                     state: "completed",
@@ -380,7 +383,7 @@ export const TaskTool = Tool.define(
               }
               if (result.info?.status === "error") {
                 return promptOps.injectSynthetic?.({
-                  sessionID: ctx.sessionID,
+                  sessionID: parentSessionID,
                   text: backgroundResultText({
                     sessionID: childSessionID,
                     state: "error",
@@ -417,13 +420,22 @@ export const TaskTool = Tool.define(
         if (willStartJob) {
           const limit =
             cfg.delegation?.background_concurrent ?? ConfigDelegation.DEFAULT_BACKGROUND_CONCURRENT
-          const runningCount = (yield* jobs.list()).filter(
+          const runningJobs = (yield* jobs.listLive()).filter(
             (job) => job.status === "running" && job.metadata?.background !== false,
-          ).length
-          if (runningCount >= limit) {
+          )
+          if (runningJobs.length >= limit) {
+            const summary = BackgroundJob.summarizeRunningOwners(runningJobs, ctx.sessionID)
             return yield* Effect.fail(
               new Error(
-                `Cannot start background task ${params.description}: concurrency limit reached (${runningCount} running >= background_concurrent ${limit}). Complete or cancel a running background task before starting another.`,
+                BackgroundJob.formatLimitErrorMessage({
+                  label: `background task ${params.description}`,
+                  running: summary.running,
+                  limit,
+                  ownerSessionId: ctx.sessionID,
+                  ownedRunning: summary.ownedRunning,
+                  foreignRunning: summary.foreignRunning,
+                  foreignOwners: summary.foreignOwners,
+                }),
               ),
             )
           }

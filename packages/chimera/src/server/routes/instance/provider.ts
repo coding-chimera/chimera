@@ -7,10 +7,8 @@ import { ModelsDev } from "@/provider/models"
 import { ProviderAuth } from "@/provider/auth"
 import { ProviderBalance } from "@/provider/balance"
 import { ProviderID } from "@/provider/schema"
-import { mapValues } from "remeda"
 import { errors } from "../../error"
 import { lazy } from "@/util/lazy"
-import { Effect } from "effect"
 import { jsonRequest } from "./trace"
 
 export const ProviderRoutes = lazy(() =>
@@ -38,24 +36,13 @@ export const ProviderRoutes = lazy(() =>
           const cfg = yield* Config.Service
           const config = yield* cfg.get()
           const all = yield* ModelsDev.Service.use((s) => s.get())
-          const disabled = new Set(config.disabled_providers ?? [])
-          const enabled = config.enabled_providers ? new Set(config.enabled_providers) : undefined
-          const filtered: Record<string, (typeof all)[string]> = {}
-          for (const [key, value] of Object.entries(all)) {
-            if ((enabled ? enabled.has(key) : true) && !disabled.has(key)) {
-              filtered[key] = value
-            }
-          }
           const connected = yield* svc.list()
-          const providers = Object.assign(
-            mapValues(filtered, (x) => Provider.fromModelsDevProvider(x)),
+          return Provider.listCatalogResult({
+            catalog: all,
             connected,
-          )
-          return {
-            all: Object.values(providers),
-            default: Provider.defaultModelIDs(providers),
-            connected: Object.keys(connected),
-          }
+            enabledProviders: config.enabled_providers,
+            disabledProviders: config.disabled_providers,
+          })
         }),
     )
     .get(

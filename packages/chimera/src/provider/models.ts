@@ -122,6 +122,30 @@ export const Provider = Schema.Struct({
 
 export type Provider = Schema.Schema.Type<typeof Provider>
 
+function normalizedModelFields(providerID: string, provider: Provider, model: Model) {
+  const capabilityModelID = model.capability_model_id ?? CodexModel.capabilityModelID(model.id)
+  const effortOption = model.reasoning_options?.find((option) => option.type === "effort")
+  const reasoningEfforts =
+    model.reasoning_efforts ??
+    (effortOption ? CodexModel.normalizeReasoningEfforts(effortOption.values) : undefined)
+  const npm = model.provider?.npm ?? provider.npm ?? "@ai-sdk/openai-compatible"
+  const backendSemantics =
+    model.backend_semantics ??
+    (capabilityModelID &&
+    reasoningEfforts?.includes("max") &&
+    ["@ai-sdk/openai", "@ai-sdk/openai-compatible"].includes(npm) &&
+    CodexModel.supportsCatalogSemantics(capabilityModelID)
+      ? "codex"
+      : undefined)
+  const reasoningProtocol = inferReasoningProtocol(providerID, model, npm)
+  return {
+    backendSemantics,
+    capabilityModelID,
+    reasoningEfforts,
+    reasoningProtocol,
+  }
+}
+
 export function normalizeCatalog(catalog: Record<string, Provider>) {
   return Object.fromEntries(
     Object.entries(catalog).map(([providerID, provider]) => [
@@ -130,29 +154,15 @@ export function normalizeCatalog(catalog: Record<string, Provider>) {
         ...provider,
         models: Object.fromEntries(
           Object.entries(provider.models).map(([modelID, model]) => {
-            const capabilityModelID = model.capability_model_id ?? CodexModel.capabilityModelID(model.id)
-            const effortOption = model.reasoning_options?.find((option) => option.type === "effort")
-            const reasoningEfforts =
-              model.reasoning_efforts ??
-              (effortOption ? CodexModel.normalizeReasoningEfforts(effortOption.values) : undefined)
-            const npm = model.provider?.npm ?? provider.npm ?? "@ai-sdk/openai-compatible"
-            const backendSemantics =
-              model.backend_semantics ??
-              (capabilityModelID &&
-              reasoningEfforts?.includes("max") &&
-              ["@ai-sdk/openai", "@ai-sdk/openai-compatible"].includes(npm) &&
-              CodexModel.supportsCatalogSemantics(capabilityModelID)
-                ? "codex"
-                : undefined)
-            const reasoningProtocol = inferReasoningProtocol(providerID, model, npm)
+            const fields = normalizedModelFields(providerID, provider, model)
             return [
               modelID,
               {
                 ...model,
-                ...(backendSemantics ? { backend_semantics: backendSemantics } : {}),
-                ...(capabilityModelID ? { capability_model_id: capabilityModelID } : {}),
-                ...(reasoningEfforts ? { reasoning_efforts: reasoningEfforts } : {}),
-                ...(reasoningProtocol ? { reasoning_protocol: reasoningProtocol } : {}),
+                ...(fields.backendSemantics ? { backend_semantics: fields.backendSemantics } : {}),
+                ...(fields.capabilityModelID ? { capability_model_id: fields.capabilityModelID } : {}),
+                ...(fields.reasoningEfforts ? { reasoning_efforts: fields.reasoningEfforts } : {}),
+                ...(fields.reasoningProtocol ? { reasoning_protocol: fields.reasoningProtocol } : {}),
               },
             ]
           }),
@@ -160,6 +170,20 @@ export function normalizeCatalog(catalog: Record<string, Provider>) {
       },
     ]),
   )
+}
+
+function normalizeCatalogInPlace(catalog: Record<string, Provider>) {
+  for (const [providerID, provider] of Object.entries(catalog)) {
+    for (const model of Object.values(provider.models)) {
+      const fields = normalizedModelFields(providerID, provider, model)
+      const mutable = model as Record<string, unknown>
+      if (fields.backendSemantics) mutable.backend_semantics = fields.backendSemantics
+      if (fields.capabilityModelID) mutable.capability_model_id = fields.capabilityModelID
+      if (fields.reasoningEfforts) mutable.reasoning_efforts = fields.reasoningEfforts
+      if (fields.reasoningProtocol) mutable.reasoning_protocol = fields.reasoningProtocol
+    }
+  }
+  return catalog
 }
 
 // Infers the reasoning protocol that controls how thinking is enabled in the
@@ -233,7 +257,18 @@ const serviceLayer: Layer.Layer<
     // Bundled at build time; absent in dev — `tryPromise` covers both.
     const loadSnapshot = Effect.tryPromise({
       // @ts-ignore — generated at build time, may not exist in dev
-      try: () => import("./models-snapshot.js").then((m) => m.snapshot as Record<string, Provider> | undefined),
+      try: () =>
+        import("./models-snapshot.js").then((m) => {
+          const mod = m as {
+            parseSnapshot?: () => Record<string, Provider>
+            snapshot?: Record<string, Provider>
+          }
+          if (typeof mod.parseSnapshot === "function") {
+            return { catalog: mod.parseSnapshot(), owned: true }
+          }
+          if (mod.snapshot) return { catalog: mod.snapshot, owned: false }
+          return undefined
+        }),
       catch: () => undefined,
     }).pipe(Effect.catch(() => Effect.succeed(undefined)))
 
@@ -245,21 +280,20 @@ const serviceLayer: Layer.Layer<
 
     const populate = Effect.gen(function* () {
       const fromDisk = yield* loadFromDisk
-      if (fromDisk) return fromDisk
+      if (fromDisk) return normalizeCatalogInPlace(fromDisk)
       const snapshot = yield* loadSnapshot
-      if (snapshot) return snapshot
+      if (snapshot) {
+        return snapshot.owned ? normalizeCatalogInPlace(snapshot.catalog) : normalizeCatalog(snapshot.catalog)
+      }
       if (Flag.OPENCODE_DISABLE_MODELS_FETCH) return {}
       // Flock is cross-process: concurrent opencode CLIs can race on this cache file.
       const text = yield* Effect.gen(function* () {
         return yield* fetchAndWrite()
       }).pipe(flock.withLock(lockKey))
-      return JSON.parse(text) as Record<string, Provider>
+      return normalizeCatalogInPlace(JSON.parse(text) as Record<string, Provider>)
     }).pipe(Effect.withSpan("ModelsDev.populate"), Effect.orDie)
 
-    const [cachedGet, invalidate] = yield* Effect.cachedInvalidateWithTTL(
-      populate.pipe(Effect.map(normalizeCatalog)),
-      Duration.infinity,
-    )
+    const [cachedGet, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate, Duration.infinity)
 
     const get = (): Effect.Effect<Record<string, Provider>> => cachedGet
 

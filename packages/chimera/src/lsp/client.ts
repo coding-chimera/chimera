@@ -29,6 +29,7 @@ const INITIALIZE_TIMEOUT_MS = 45_000
 const FILE_CHANGE_CREATED = 1
 const FILE_CHANGE_CHANGED = 2
 const TEXT_DOCUMENT_SYNC_INCREMENTAL = 2
+export const LSP_OPEN_FILES_MAX = 64
 
 const log = Log.create({ service: "lsp.client" })
 
@@ -303,7 +304,7 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
     })
   }
 
-  const files: Record<string, { version: number; text: string }> = {}
+  const files = new Map<string, { version: number; end: { line: number; character: number } }>()
 
   // --- Diagnostic helpers ---
 
@@ -648,10 +649,11 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
           path.isAbsolute(request.path) ? request.path : path.resolve(input.directory, request.path),
         )
         const text = await Filesystem.readText(request.path)
+        const end = endPosition(text)
         const extension = path.extname(request.path)
         const languageId = LANGUAGE_EXTENSIONS[extension] ?? "plaintext"
 
-        const document = files[request.path]
+        const document = files.get(request.path)
         if (document !== undefined) {
           // Do not wipe diagnostics on didChange. Some servers (e.g. clangd) only
           // re-emit diagnostics when the content actually changes, so clearing
@@ -668,7 +670,8 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
           })
 
           const next = document.version + 1
-          files[request.path] = { version: next, text }
+          files.delete(request.path)
+          files.set(request.path, { version: next, end })
           logger.info("textDocument/didChange", {
             path: request.path,
             version: next,
@@ -684,7 +687,7 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
                     {
                       range: {
                         start: { line: 0, character: 0 },
-                        end: endPosition(document.text),
+                        end: document.end,
                       },
                       text,
                     },
@@ -715,7 +718,21 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
             text,
           },
         })
-        files[request.path] = { version: 0, text }
+        files.delete(request.path)
+        files.set(request.path, { version: 0, end })
+        while (files.size > LSP_OPEN_FILES_MAX) {
+          const evictedPath = files.keys().next().value
+          if (evictedPath === undefined || evictedPath === request.path) break
+          files.delete(evictedPath)
+          pushDiagnostics.delete(evictedPath)
+          pullDiagnostics.delete(evictedPath)
+          published.delete(evictedPath)
+          void connection
+            .sendNotification("textDocument/didClose", {
+              textDocument: { uri: pathToFileURL(evictedPath).href },
+            })
+            .catch(() => undefined)
+        }
         return 0
       },
     },
@@ -733,7 +750,7 @@ export async function create(input: { serverID: string; server: LSPServer.Handle
       const normalizedPath = Filesystem.normalizePath(
         path.isAbsolute(request.path) ? request.path : path.resolve(input.directory, request.path),
       )
-      return files[normalizedPath]?.version
+      return files.get(normalizedPath)?.version
     },
     async waitForDiagnostics(request: {
       path: string

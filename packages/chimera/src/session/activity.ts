@@ -73,7 +73,7 @@ export const layer = Layer.effect(
     const activeJobsIn = Effect.fnUntraced(function* (family: ReadonlySet<string>) {
       const jobs = Option.getOrUndefined(background)
       if (!jobs) return [] as BackgroundJob.Info[]
-      return (yield* jobs.list()).filter(
+      return (yield* jobs.listLive()).filter(
         (job) =>
           typeof job.ownerSessionId === "string" &&
           // delivery-pending counts as active: between a job settling and its

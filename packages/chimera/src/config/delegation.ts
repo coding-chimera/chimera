@@ -5,9 +5,9 @@ import { ConfigModelID } from "./model-id"
 import { PositiveInt, withStatics } from "@/util/schema"
 
 export const DEFAULT_MAX_DEPTH = 3
-export const DEFAULT_MAX_CONCURRENT = 128
+export const DEFAULT_MAX_CONCURRENT = 256
 export const DEFAULT_BACKGROUND_SUBAGENTS = true
-export const DEFAULT_BACKGROUND_CONCURRENT = 16
+export const DEFAULT_BACKGROUND_CONCURRENT = 64
 
 export const ModelProfile = Schema.Struct({
   model: ConfigModelID.annotate({
@@ -17,7 +17,7 @@ export const ModelProfile = Schema.Struct({
   description: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "DelegationModelProfile" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ModelProfile = Schema.Schema.Type<typeof ModelProfile>
 
 export const SchedulingArchetype = Schema.Struct({
@@ -73,7 +73,7 @@ export const Scheduling = Schema.Struct({
   }),
 })
   .annotate({ identifier: "DelegationScheduling" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Scheduling = Schema.Schema.Type<typeof Scheduling>
 
 export const Info = Schema.Struct({
@@ -86,7 +86,7 @@ export const Info = Schema.Struct({
   }),
   max_concurrent: Schema.optional(PositiveInt).annotate({
     description:
-      "Runtime-wide budget of concurrently running subagents (default 128). New dispatches queue when the budget is exhausted; subagents waiting on their own children do not consume budget.",
+      "Runtime-wide budget of concurrently running subagents (default 256). New dispatches queue when the budget is exhausted; subagents waiting on their own children do not consume budget.",
   }),
   background_subagents: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -94,9 +94,9 @@ export const Info = Schema.Struct({
   }),
   background_concurrent: Schema.optional(PositiveInt).annotate({
     description:
-      "Independent cap on concurrently running background jobs (default 16). Jobs at the cap are rejected with an error rather than queued, so background work cannot crowd out the delegation.max_concurrent budget.",
+      "Independent cap on concurrently running background jobs (default 64). Jobs at the cap are rejected with an error rather than queued, so background work cannot crowd out the delegation.max_concurrent budget.",
   }),
 })
   .annotate({ identifier: "DelegationConfig" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>

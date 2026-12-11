@@ -15,7 +15,7 @@ const log = Log.create({ service: "bus" })
 // the oldest on overflow, matching the drop-oldest semantics the SSE AsyncQueue downstream
 // already applies at 1024. 8192 is far above any healthy subscriber lag, so only a
 // pathological consumer ever sees drops.
-const PUBSUB_CAPACITY = 8_192
+const PUBSUB_CAPACITY = 1_024
 
 // (R1) A2: hard cap on the typed PubSub map. Keys are BusEvent schema types (finite, ~65),
 // so the cap is never reached in practice; exceeding it means dynamically-generated event
@@ -38,7 +38,7 @@ type Payload<D extends BusEvent.Definition = BusEvent.Definition> = {
 }
 
 type State = {
-  wildcard: PubSub.PubSub<Payload>
+  wildcard: PubSub.PubSub<Payload> | undefined
   typed: Map<string, PubSub.PubSub<Payload>>
 }
 
@@ -64,27 +64,40 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const state = yield* InstanceState.make<State>(
       Effect.fn("Bus.state")(function* (ctx) {
-        const wildcard = yield* PubSub.sliding<Payload>(PUBSUB_CAPACITY)
-        const typed = new Map<string, PubSub.PubSub<Payload>>()
+        const s: State = {
+          wildcard: undefined,
+          typed: new Map(),
+        }
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            // Publish InstanceDisposed before shutting down so subscribers see it
-            yield* PubSub.publish(wildcard, {
-              type: InstanceDisposed.type,
-              id: createID(),
-              properties: { directory: ctx.directory },
-            })
-            yield* PubSub.shutdown(wildcard)
-            for (const ps of typed.values()) {
+            if (s.wildcard) {
+              // Publish InstanceDisposed before shutting down so subscribers see it
+              yield* PubSub.publish(s.wildcard, {
+                type: InstanceDisposed.type,
+                id: createID(),
+                properties: { directory: ctx.directory },
+              })
+              yield* PubSub.shutdown(s.wildcard)
+            }
+            for (const ps of s.typed.values()) {
               yield* PubSub.shutdown(ps)
             }
           }),
         )
 
-        return { wildcard, typed }
+        return s
       }),
     )
+
+    function getOrCreateWildcard(s: State) {
+      return Effect.gen(function* () {
+        if (!s.wildcard) {
+          s.wildcard = yield* PubSub.sliding<Payload>(PUBSUB_CAPACITY)
+        }
+        return s.wildcard
+      })
+    }
 
     function getOrCreate<D extends BusEvent.Definition>(state: State, def: D) {
       return Effect.gen(function* () {
@@ -113,7 +126,7 @@ export const layer = Layer.effect(
 
         const ps = s.typed.get(def.type)
         if (ps) yield* PubSub.publish(ps, payload)
-        yield* PubSub.publish(s.wildcard, payload)
+        if (s.wildcard) yield* PubSub.publish(s.wildcard, payload)
 
         const dir = yield* InstanceState.directory
         const context = yield* InstanceState.context
@@ -144,7 +157,8 @@ export const layer = Layer.effect(
       return Stream.unwrap(
         Effect.gen(function* () {
           const s = yield* InstanceState.get(state)
-          return Stream.fromPubSub(s.wildcard)
+          const wildcard = yield* getOrCreateWildcard(s)
+          return Stream.fromPubSub(wildcard)
         }),
       ).pipe(Stream.ensuring(Effect.sync(() => log.info("unsubscribing", { type: "*" }))))
     }
@@ -188,7 +202,8 @@ export const layer = Layer.effect(
 
     const subscribeAllCallback = Effect.fn("Bus.subscribeAllCallback")(function* (callback: (event: any) => unknown) {
       const s = yield* InstanceState.get(state)
-      return yield* on(s.wildcard, "*", callback)
+      const wildcard = yield* getOrCreateWildcard(s)
+      return yield* on(wildcard, "*", callback)
     })
 
     return Service.of({ publish, subscribe, subscribeAll, subscribeCallback, subscribeAllCallback })

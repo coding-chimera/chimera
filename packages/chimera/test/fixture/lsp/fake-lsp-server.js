@@ -3,6 +3,7 @@
 let nextId = 1
 let readBuffer = Buffer.alloc(0)
 let lastChange = null
+const closedUris = []
 let initializeParams = null
 let diagnosticRequestCount = 0
 let registeredCapability = false
@@ -149,6 +150,11 @@ function handle(raw) {
     return
   }
 
+  if (data.method === "textDocument/didClose") {
+    if (data.params?.textDocument?.uri) closedUris.push(data.params.textDocument.uri)
+    return
+  }
+
   if (data.method === "test/trigger") {
     const method = data.params && data.params.method
     if (method === "client/registerCapability") {
@@ -203,6 +209,11 @@ function handle(raw) {
 
   if (data.method === "test/get-last-change") {
     sendResponse(data.id, lastChange)
+    return
+  }
+
+  if (data.method === "test/get-closed-uris") {
+    sendResponse(data.id, closedUris)
     return
   }
 

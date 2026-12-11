@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { FetchHttpClient, HttpMiddleware, HttpRouter, HttpServer } from "effect/unstable/http"
+import { FetchHttpClient, HttpEffect, HttpMiddleware, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Account } from "@/account/account"
@@ -109,62 +109,72 @@ const cors = (corsOptions?: CorsOptions) =>
     { global: true },
   )
 
-const rootApiRoutes = HttpApiBuilder.layer(RootHttpApi).pipe(
-  Layer.provide([controlHandlers, globalHandlers]),
-  Layer.provide(authorizationRouterMiddleware.layer.pipe(Layer.provide(ServerAuth.Config.defaultLayer))),
-)
-const instanceRouterLayer = authorizationRouterMiddleware
-  .combine(instanceRouterMiddleware)
-  .combine(workspaceRouterMiddleware)
-  .layer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal), Layer.provide(ServerAuth.Config.defaultLayer))
-const eventApiRoutes = HttpApiBuilder.layer(EventApi).pipe(
-  Layer.provide(eventHandlers),
-  Layer.provide(instanceRouterLayer),
-)
-const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
-  Layer.provide([
-    configHandlers,
-    experimentalHandlers,
-    fileHandlers,
-    graphHandlers,
-    instanceHandlers,
-    mcpHandlers,
-    memoryHandlers,
-    projectHandlers,
-    ptyHandlers,
-    processHandlers,
-    questionHandlers,
-    permissionHandlers,
-    providerHandlers,
-    sessionHandlers,
-    syncHandlers,
-    v2Handlers,
-    tuiHandlers,
-    workspaceHandlers,
-  ]),
-  Layer.provide(instanceRouterLayer),
-)
+export function createRoutes(corsOptions?: CorsOptions, options?: { freshAuth?: boolean }) {
+  const maybeFresh = <A, E, R>(l: Layer.Layer<A, E, R>) => (options?.freshAuth ? Layer.fresh(l) : l)
+  const authConfig = maybeFresh(ServerAuth.Config.defaultLayer)
+  const authMiddleware = maybeFresh(authorizationRouterMiddleware.layer.pipe(Layer.provide(authConfig)))
+  const rootRoutes = maybeFresh(
+    HttpApiBuilder.layer(RootHttpApi).pipe(
+      Layer.provide([maybeFresh(controlHandlers), maybeFresh(globalHandlers)]),
+      Layer.provide(authMiddleware),
+    ),
+  )
+  const instRouterLayer = maybeFresh(
+    authorizationRouterMiddleware
+      .combine(instanceRouterMiddleware)
+      .combine(workspaceRouterMiddleware)
+      .layer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal), Layer.provide(authConfig)),
+  )
+  const evtRoutes = maybeFresh(
+    HttpApiBuilder.layer(EventApi).pipe(Layer.provide(maybeFresh(eventHandlers)), Layer.provide(instRouterLayer)),
+  )
+  const instApiRoutes = maybeFresh(
+    HttpApiBuilder.layer(InstanceHttpApi).pipe(
+      Layer.provide([
+        maybeFresh(configHandlers),
+        maybeFresh(experimentalHandlers),
+        maybeFresh(fileHandlers),
+        maybeFresh(graphHandlers),
+        maybeFresh(instanceHandlers),
+        maybeFresh(mcpHandlers),
+        maybeFresh(memoryHandlers),
+        maybeFresh(projectHandlers),
+        maybeFresh(ptyHandlers),
+        maybeFresh(processHandlers),
+        maybeFresh(questionHandlers),
+        maybeFresh(permissionHandlers),
+        maybeFresh(providerHandlers),
+        maybeFresh(sessionHandlers),
+        maybeFresh(syncHandlers),
+        maybeFresh(v2Handlers),
+        maybeFresh(tuiHandlers),
+        maybeFresh(workspaceHandlers),
+      ]),
+      Layer.provide(instRouterLayer),
+    ),
+  )
+  const rawInstRoutes = maybeFresh(Layer.mergeAll(ptyConnectRoute).pipe(Layer.provide(instRouterLayer)))
+  const instRoutes = maybeFresh(
+    Layer.mergeAll(rawInstRoutes, instApiRoutes).pipe(
+      Layer.provide([
+        maybeFresh(workspaceRoutingLayer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal))),
+        maybeFresh(instanceContextLayer),
+      ]),
+    ),
+  )
+  const newwebRoute = maybeFresh(
+    HttpRouter.use((router) =>
+      Effect.gen(function* () {
+        const fs = yield* AppFileSystem.Service
+        yield* router.add("*", "/*", (request) => serveNewWebUIEffect(request, { fs }))
+      }),
+    ).pipe(Layer.provide(authMiddleware)),
+  )
+  const legacyUiRoute = maybeFresh(
+    HttpRouter.use((router) => router.add("*", "/legacy/*", serveUIEffect)).pipe(Layer.provide(authMiddleware)),
+  )
 
-const rawInstanceRoutes = Layer.mergeAll(ptyConnectRoute).pipe(Layer.provide(instanceRouterLayer))
-const instanceRoutes = Layer.mergeAll(rawInstanceRoutes, instanceApiRoutes).pipe(
-  Layer.provide([
-    workspaceRoutingLayer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal)),
-    instanceContextLayer,
-  ]),
-)
-
-const newwebUiRoute = HttpRouter.use((router) =>
-  Effect.gen(function* () {
-    const fs = yield* AppFileSystem.Service
-    yield* router.add("*", "/*", (request) => serveNewWebUIEffect(request, { fs }))
-  }),
-).pipe(Layer.provide(authorizationRouterMiddleware.layer.pipe(Layer.provide(ServerAuth.Config.defaultLayer))))
-const uiRoute = HttpRouter.use((router) => router.add("*", "/legacy/*", serveUIEffect)).pipe(
-  Layer.provide(authorizationRouterMiddleware.layer.pipe(Layer.provide(ServerAuth.Config.defaultLayer))),
-)
-
-export function createRoutes(corsOptions?: CorsOptions) {
-  return Layer.mergeAll(rootApiRoutes, eventApiRoutes, instanceRoutes, newwebUiRoute, uiRoute).pipe(
+  return Layer.mergeAll(rootRoutes, evtRoutes, instRoutes, newwebRoute, legacyUiRoute).pipe(
     Layer.provide([
       errorLayer,
       compressionLayer,
@@ -216,7 +226,7 @@ export function createRoutes(corsOptions?: CorsOptions) {
       V2Integration.defaultLayer,
       Workspace.defaultLayer,
       Worktree.appLayer,
-      Bus.layer,
+      Bus.defaultLayer,
       AppFileSystem.defaultLayer,
       FetchHttpClient.layer,
       HttpServer.layerServices,
@@ -227,10 +237,12 @@ export function createRoutes(corsOptions?: CorsOptions) {
   )
 }
 
-export const routes = createRoutes()
+const defaultRoutes = lazy(() => createRoutes())
+
+export const routes = Layer.suspend(() => defaultRoutes())
 
 const defaultWebHandler = lazy(() =>
-  HttpRouter.toWebHandler(routes, {
+  HttpRouter.toWebHandler(defaultRoutes(), {
     memoMap,
     middleware: disposeMiddleware,
   }),
@@ -238,11 +250,19 @@ const defaultWebHandler = lazy(() =>
 
 export function webHandler(corsOptions?: CorsOptions) {
   if (!corsOptions?.cors?.length) return defaultWebHandler()
-  return HttpRouter.toWebHandler(createRoutes(corsOptions), {
-    // Server-level CORS options are dynamic; don't reuse the default route layer memoized without them.
-    memoMap: Layer.makeMemoMapUnsafe(),
-    middleware: disposeMiddleware,
-  })
+  return HttpEffect.toWebHandlerLayerWith(
+    Layer.provideMerge(createRoutes(corsOptions, { freshAuth: true }), Layer.fresh(HttpRouter.layer)) as Layer.Layer<
+      HttpRouter.HttpRouter,
+      unknown
+    >,
+    {
+      toHandler: (s) => Effect.succeed(Context.get(s, HttpRouter.HttpRouter).asHttpEffect()),
+      // Server-level CORS options are dynamic; reuse the shared service memoMap
+      // while giving this handler a fresh HttpRouter, auth, and CORS stack.
+      memoMap,
+      middleware: disposeMiddleware,
+    },
+  )
 }
 
 export * as ExperimentalHttpApiServer from "./server"

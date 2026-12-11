@@ -82,7 +82,8 @@ function walk(ast: SchemaAST.AST): z.ZodTypeAny {
 }
 
 function walkUncached(ast: SchemaAST.AST): z.ZodTypeAny {
-  const override = (ast.annotations as any)?.[ZodOverride] as z.ZodTypeAny | undefined
+  const rawOverride = (ast.annotations as any)?.[ZodOverride] as z.ZodTypeAny | (() => z.ZodTypeAny) | undefined
+  const override = typeof rawOverride === "function" ? rawOverride() : rawOverride
   // `description` annotations layer on top of an override so callers can
   // reuse a shared override schema (e.g. `SessionID`) and still add a
   // per-field description on the outer wrapper.

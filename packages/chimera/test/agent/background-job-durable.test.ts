@@ -211,4 +211,27 @@ describe("agent.background-job durable registry (R1 A3)", () => {
       }
     }),
   )
+
+  it.instance("listLive() returns in-memory live jobs without reading SQLite even after settled eviction", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Service
+      const dir = testDirectory("list-live-only")
+      const jobs = yield* BackgroundJob.make(config, dir, { settledLiveMax: 2 })
+      for (let i = 0; i < 4; i++) {
+        yield* jobs.start({ id: `ses_p04_live_${i}`, run: Effect.succeed(`out-${i}`) })
+        yield* jobs.wait({ id: `ses_p04_live_${i}` })
+        yield* jobs.markDelivered(`ses_p04_live_${i}`)
+      }
+      const use = spyOn(Database, "use")
+      try {
+        const live = yield* jobs.listLive()
+        expect(live.length).toBe(2)
+        expect(use).not.toHaveBeenCalled()
+      } finally {
+        use.mockRestore()
+      }
+      // Full list() still surfaces all 4 durable rows when explicitly requested.
+      expect((yield* jobs.list()).length).toBe(4)
+    }),
+  )
 })

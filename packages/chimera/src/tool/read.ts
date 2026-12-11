@@ -1,4 +1,5 @@
 import { createHash } from "crypto"
+import { pathToFileURL } from "url"
 import { Effect, Option, Schema, Scope } from "effect"
 import { NonNegativeInt } from "@/util/schema"
 import * as path from "path"
@@ -31,7 +32,10 @@ const SAMPLE_BYTES = 4096
 const READ_CHUNK_SIZE = 64 * 1024
 const SUPPORTED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
 const READ_DEDUP_MESSAGES_EXTRA = "readDedupMessages"
+const READ_DEDUP_LOADER_EXTRA = "readDedupLoader"
 const HASHLINE_PREFIX = /^(\d+)#([A-Za-z0-9-]{2})\|/
+export const READ_DEDUP_MAX_SESSIONS = 256
+export const READ_DEDUP_MAX_ANCHORS = 100_000
 
 function isDedupCapable(model: ModelPolicy.ModelPolicyRef | undefined, astraDedup: boolean): boolean {
   if (ModelPolicy.isGpt6Astra(model)) return astraDedup
@@ -91,15 +95,19 @@ type ReadDedupWindow = {
   windowID: string
   anchors: Map<string, Map<string, ReadAnchorSource>>
   seededParts: Set<string>
+  anchorCount: number
 }
 
 type ReadDedupState = {
   sessions: Map<string, ReadDedupWindow>
 }
 
-function readDedupMessages(ctx: Tool.Context) {
+function resolveReadDedupMessages(ctx: Tool.Context): Effect.Effect<WithParts[]> {
   const value = ctx.extra?.[READ_DEDUP_MESSAGES_EXTRA]
-  return Array.isArray(value) ? (value as WithParts[]) : ctx.messages
+  if (Array.isArray(value)) return Effect.succeed(value as WithParts[])
+  const loader = ctx.extra?.[READ_DEDUP_LOADER_EXTRA]
+  if (typeof loader === "function") return (loader as () => Effect.Effect<WithParts[]>)()
+  return Effect.succeed(ctx.messages)
 }
 
 function section(output: string, tag: string) {
@@ -205,7 +213,7 @@ function spanForLine(spans: ReadSpanRef[], line: number) {
 }
 
 function addAnchor(
-  anchors: Map<string, Map<string, ReadAnchorSource>>,
+  window: ReadDedupWindow,
   filepath: string,
   line: number,
   id: string,
@@ -213,9 +221,11 @@ function addAnchor(
 ) {
   if (id === UNANCHORABLE_TOKEN) return
   const normalized = path.normalize(filepath)
-  const existing = anchors.get(normalized) ?? new Map<string, ReadAnchorSource>()
-  existing.set(anchorKey(line, id), { line, id, span })
-  anchors.set(normalized, existing)
+  const existing = window.anchors.get(normalized) ?? new Map<string, ReadAnchorSource>()
+  const key = anchorKey(line, id)
+  if (!existing.has(key)) window.anchorCount++
+  existing.set(key, { line, id, span })
+  window.anchors.set(normalized, existing)
 }
 
 function parseReadAnchors(output: string): ReadSpanLine[] {
@@ -252,17 +262,54 @@ function makeReadDedupWindow(windowID: string): ReadDedupWindow {
     windowID,
     anchors: new Map<string, Map<string, ReadAnchorSource>>(),
     seededParts: new Set<string>(),
+    anchorCount: 0,
   }
 }
 
-function seedReadDedupWindow(state: ReadDedupState, ctx: Tool.Context) {
-  const messages = readDedupMessages(ctx)
+function pruneReadDedupState(state: ReadDedupState, keepSessionID: string) {
+  while (state.sessions.size > READ_DEDUP_MAX_SESSIONS) {
+    let evicted = false
+    for (const key of state.sessions.keys()) {
+      if (key === keepSessionID) continue
+      state.sessions.delete(key)
+      evicted = true
+      break
+    }
+    if (!evicted) break
+  }
+
+  let totalAnchors = 0
+  for (const window of state.sessions.values()) {
+    totalAnchors += window.anchorCount
+  }
+
+  while (totalAnchors > READ_DEDUP_MAX_ANCHORS && state.sessions.size > 1) {
+    let evicted = false
+    for (const [key, window] of state.sessions.entries()) {
+      if (key === keepSessionID) continue
+      state.sessions.delete(key)
+      totalAnchors -= window.anchorCount
+      evicted = true
+      break
+    }
+    if (!evicted) break
+  }
+}
+
+export const __readDedupForTests = {
+  makeReadDedupWindow,
+  addAnchor,
+  pruneReadDedupState,
+}
+
+function seedReadDedupWindow(state: ReadDedupState, rawSessionID: Tool.Context["sessionID"], messages: WithParts[]) {
   const windowID = readDedupWindowID(messages)
-  const sessionID = String(ctx.sessionID)
+  const sessionID = String(rawSessionID)
   const current = state.sessions.get(sessionID)
   const window = current?.windowID === windowID ? current : makeReadDedupWindow(windowID)
   let startMessage = 0
   let startPart = 0
+  state.sessions.delete(sessionID)
   state.sessions.set(sessionID, window)
   for (const [messageIndex, msg] of messages.entries()) {
     for (const [partIndex, part] of msg.parts.entries()) {
@@ -287,12 +334,13 @@ function seedReadDedupWindow(state: ReadDedupState, ctx: Tool.Context) {
         const fallbackSpans = spans.length > 0 ? spans : readSpanRefs(filepath, undefined, anchors)
         for (const anchor of anchors) {
           const span = spanForLine(fallbackSpans, anchor.line)
-          if (span) addAnchor(window.anchors, filepath, anchor.line, anchor.id, span)
+          if (span) addAnchor(window, filepath, anchor.line, anchor.id, span)
         }
       }
       window.seededParts.add(part.id)
     }
   }
+  pruneReadDedupState(state, sessionID)
   return window
 }
 
@@ -691,8 +739,28 @@ export const ReadTool = Tool.define(
             new Error(`Attachment too large: ${filepath} is ${size} bytes (max ${MAX_ATTACHMENT_MEMORY_BYTES} bytes)`),
           )
         }
+        if (isPdfAttachment(mime)) {
+          const msg = "PDF read successfully"
+          return {
+            title,
+            output: msg,
+            metadata: {
+              preview: msg,
+              truncated: false,
+              loaded: loaded.map((item) => item.filepath),
+            },
+            attachments: [
+              {
+                type: "file" as const,
+                mime,
+                filename: path.basename(filepath),
+                url: pathToFileURL(filepath).href,
+              },
+            ],
+          }
+        }
         const bytes = yield* fs.readFile(filepath)
-        const msg = isPdfAttachment(mime) ? "PDF read successfully" : "Image read successfully"
+        const msg = "Image read successfully"
         return {
           title,
           output: msg,
@@ -734,7 +802,9 @@ export const ReadTool = Tool.define(
       let newSpans: ReadSpanRef[]
 
       if (useDedup) {
-        window = seedReadDedupWindow(yield* InstanceState.get(readDedup), ctx)
+        const dedupState = yield* InstanceState.get(readDedup)
+        const dedupMessages = yield* resolveReadDedupMessages(ctx)
+        window = seedReadDedupWindow(dedupState, ctx.sessionID, dedupMessages)
         const seen = anchorSources(window, filepath)
         visible = file.raw.flatMap((line, i) => {
           const info = lineInfo(i + file.offset, line, !file.unanchorable.includes(i + file.offset))
@@ -748,8 +818,9 @@ export const ReadTool = Tool.define(
         newSpans = readSpanRefs(filepath, instance.worktree, visible)
         for (const info of visible) {
           const span = spanForLine(newSpans, info.line)
-          if (span) addAnchor(window.anchors, filepath, info.line, info.id, span)
+          if (span) addAnchor(window, filepath, info.line, info.id, span)
         }
+        pruneReadDedupState(dedupState, String(ctx.sessionID))
       } else {
         visible = file.raw.map((line, i) =>
           lineInfo(i + file.offset, line, !file.unanchorable.includes(i + file.offset)),

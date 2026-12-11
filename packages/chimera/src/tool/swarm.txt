@@ -16,7 +16,7 @@ With `background: true`:
 - The tool returns a startup receipt before workers settle. The receipt contains `background: true`, `childRuns` (already-started workers `running`, the rest `queued`), `childSessions`, and a `note`; it does not aggregate final results or success/failure counts.
 - Every worker completion injects exactly one `<swarm_worker_result>` notification into this session. Each notification starts with `task_id: <worker child session id> (swarm worker completed)`, then carries `index`, `title`, `status`, `summary`, and `output_file`. A start failure (including a full background pool) produces one `(swarm worker error)` notification with `status: error` and an `error` field instead.
 - DO NOT sleep, poll, or proactively check on worker progress. Wait for the injected notifications, then synthesize. If you must cancel one worker, call `task_cancel` with that worker's `task_id` (the child session id); do not cancel the whole swarm through the tool.
-- Background workers occupy the shared `delegation.background_concurrent` pool (default 16). The swarm's own `concurrency` cap still bounds how many run at once; when the pool is full a worker is rejected with an error notification rather than queued forever. Foreground swarms do not consume that pool.
+- Background workers occupy the shared `delegation.background_concurrent` pool (default 64). The swarm's own `concurrency` cap still bounds how many run at once; when the pool is full a worker is rejected with an error notification rather than queued forever. Foreground swarms do not consume that pool.
 - After the tool returns, the receipt's `childRuns` metadata is frozen: it is a startup snapshot, not a live status feed. Frontends derive live worker state from the child sessions themselves; do not expect this tool part to be updated later.
 - A parent turn abort does not cascade into detached background workers. They are owned by this session through the background-job engine, so `session.remove` and the session cancel cascade still stop them.
 
@@ -30,7 +30,7 @@ This is a thin fan-out helper. It does not build PlanGraph, lock files, claim ob
 
 Workers are normal subagent sessions that frontends can display, enter, and stop individually. Treat any interrupted child report as incomplete evidence that the parent must re-check or rerun deliberately.
 
-Concurrency defaults to 16 and is capped at 16 — this caps how many workers run at the same time, not how many items you may submit; excess items queue automatically. It is safe and encouraged to split large tasks into as many clear, independent items as the work supports: for read-only exploration and investigation, more workers mean broader and more detailed coverage. Lower concurrency only for shared files, ordered dependencies, provider limits, or contended state.
+Concurrency defaults to 16 and is capped at 64 — this caps how many workers run at the same time, not how many items you may submit; excess items queue automatically. It is safe and encouraged to split large tasks into as many clear, independent items as the work supports: for read-only exploration and investigation, more workers mean broader and more detailed coverage. Lower concurrency only for shared files, ordered dependencies, provider limits, or contended state.
 
 Minimal call — no selector fields are needed:
 
@@ -48,7 +48,7 @@ Optional identity selection: pass `model_identity` to resolve a current runtime 
 
 `model_profile`, `model`, and `model_identity` are mutually exclusive; `workload` is orthogonal to them. The tool resolves and validates the final route, asks `task_model` for that concrete `provider/model` once, and creates no child if resolution or authorization fails. Every worker then reuses the same prepared route.
 
-Workers may dispatch further subagents only when their agent type declares the `task` permission and the delegation chain is below `delegation.max_depth` (default 3 including the root session). All concurrently running subagents share the runtime-wide `delegation.max_concurrent` budget (default 128): dispatches that exceed the budget queue until capacity frees, and a worker waiting on its own children does not consume budget. Keep worker fan-out shallow — prefer widening the current swarm over nesting another one.
+Workers may dispatch further subagents only when their agent type declares the `task` permission and the delegation chain is below `delegation.max_depth` (default 3 including the root session). All concurrently running subagents share the runtime-wide `delegation.max_concurrent` budget (default 256): dispatches that exceed the budget queue until capacity frees, and a worker waiting on its own children does not consume budget. Keep worker fan-out shallow — prefer widening the current swarm over nesting another one.
 
 Prompt templates support:
 - `{{item}}`: formatted item text or JSON

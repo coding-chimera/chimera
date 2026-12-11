@@ -32,6 +32,17 @@ const MAX_TELEMETRY_INPUT_STRING_LENGTH = 16_384
 const MAX_TELEMETRY_INPUT_OBJECT_KEYS = 512
 export const BEST_EFFORT_QUEUE_LIMIT = 256
 const telemetryHashSalt = randomUUID()
+let writeRevision = 0
+
+/** Monotonic process-wide revision incremented whenever telemetry events/compactions commit. */
+export function revision() {
+  return writeRevision
+}
+
+/** Bump revision when backing telemetry tables are externally truncated/reset (e.g. test cleanup). */
+export function bumpRevision() {
+  writeRevision += 1
+}
 
 const SafeString = Schema.String.check(
   Schema.isMinLength(1),
@@ -1379,6 +1390,7 @@ export function append(input: AppendInput | Event): AppendResult {
           validateDelegationLifecycleIdentity(ledger, event)
         }
         insertEvent(tx, projectID, event, checksum)
+        writeRevision += 1
         if (ledger && isFinalEventType(event.eventType)) {
           tx.update(ModelTelemetryDelegationTable)
             .set({
@@ -1572,6 +1584,7 @@ export function compact(input: unknown): CompactResult {
               ),
             )
             .run()
+          writeRevision += 1
         }
 
         const pruneWhere =

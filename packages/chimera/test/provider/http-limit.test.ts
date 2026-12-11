@@ -122,17 +122,17 @@ test("aborting a queued request rejects it without leaking a permit", async () =
 })
 
 // ---------------------------------------------------------------------------
-// H1: config priority — option > env > shared 128 default
+// H1: config priority — option > env > shared 256 default
 // ---------------------------------------------------------------------------
 
-test("resolveMaxConnections: the shared 128 default applies to every channel", () => {
+test("resolveMaxConnections: the shared 256 default applies to every channel", () => {
   delete process.env["OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS"]
-  expect(DEFAULT_MAX_CONNECTIONS).toBe(128)
-  expect(resolveMaxConnections(undefined)).toBe(128)
+  expect(DEFAULT_MAX_CONNECTIONS).toBe(256)
+  expect(resolveMaxConnections(undefined)).toBe(256)
   // The caller may still pass a channel-specific default (linux300 uses 300).
   expect(resolveMaxConnections(undefined, 300)).toBe(300)
   // Explicit provider option beats every default.
-  expect(resolveMaxConnections(128, 300)).toBe(128)
+  expect(resolveMaxConnections(256, 300)).toBe(256)
   expect(resolveMaxConnections(8)).toBe(8)
   // Invalid options fall through to the caller's default.
   expect(resolveMaxConnections(0, 300)).toBe(300)

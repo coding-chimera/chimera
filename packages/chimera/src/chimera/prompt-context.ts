@@ -558,6 +558,8 @@ function renderContext(
   ].join("\n")
 }
 
+const TURN_CACHE_MAX = 512
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -577,7 +579,11 @@ export const layer = Layer.effect(
       const turnID = (Option.isSome(messages) ? messages.value : []).findLast((message) => message.info.role === "user")?.info.id
       const revision = yield* Effect.promise(() => storeRevision(root))
       const cached = turnID ? turnCache.get(sessionID) : undefined
-      if (turnID && cached?.turnID === turnID && cached.revision === revision) return cached.context
+      if (turnID && cached?.turnID === turnID && cached.revision === revision) {
+        turnCache.delete(sessionID)
+        turnCache.set(sessionID, cached)
+        return cached.context
+      }
       const claimsLines = yield* EditIntentClaims.contextLines({ projectRoot: root, sessionID })
       const records = yield* Effect.promise(() => readProvenanceWithFallback(root))
       const predesigns = yield* Effect.promise(() => readPredesignsWithFallback(root, sessionID))
@@ -602,7 +608,15 @@ export const layer = Layer.effect(
         drift,
         claimsLines,
       )
-      if (turnID) turnCache.set(sessionID, { turnID, revision, context })
+      if (turnID) {
+        turnCache.delete(sessionID)
+        turnCache.set(sessionID, { turnID, revision, context })
+        while (turnCache.size > TURN_CACHE_MAX) {
+          const oldest = turnCache.keys().next().value
+          if (oldest === undefined) break
+          turnCache.delete(oldest)
+        }
+      }
       return context
     })
 

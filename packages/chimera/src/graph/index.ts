@@ -120,10 +120,16 @@ const WATCH_INCREMENTAL_SYNC_FILE_LIMIT = 200;
  * so a normal changed-file set stays retained. Override with
  * CODEGRAPH_PROJECTION_SOURCE_BYTES.
  */
-const DEFAULT_PROJECTION_SOURCE_BYTES = 64 * 1024 * 1024;
+const DEFAULT_PROJECTION_SOURCE_BYTES = 32 * 1024 * 1024;
 function resolveProjectionSourceBudget(raw: string | undefined): number {
   const n = Number.parseInt(raw ?? '', 10);
   return Number.isFinite(n) && n >= 1 ? n : DEFAULT_PROJECTION_SOURCE_BYTES;
+}
+
+const DEFAULT_PROJECTION_CACHE_REVISIONS = 2;
+function resolveProjectionCacheRevisions(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) && n >= 1 ? n : DEFAULT_PROJECTION_CACHE_REVISIONS;
 }
 
 /**
@@ -1592,6 +1598,10 @@ export class CodeGraph {
   shrink(): void {
     this.db.shrinkMemory();
     this.queries.clearCache();
+    this.resolver.clearCaches();
+    for (const revision of [...this.projectionCaches.keys()]) {
+      if (!this.projectionSourcePins.has(revision)) this.projectionCaches.delete(revision);
+    }
   }
 
   /**
@@ -2816,9 +2826,10 @@ export class CodeGraph {
       sourceBytes: 0,
     };
     this.projectionCaches.set(revision, created);
-    // Before/after audit phases span two revisions; four keeps concurrent
-    // tool calls from thrashing while still bounding retained source text.
-    while (this.projectionCaches.size > 4) {
+    // Before/after audit phases span two revisions; capping at two by default
+    // bounds retained source text while still keeping active before/after warm.
+    const maxRevisions = resolveProjectionCacheRevisions(process.env.CODEGRAPH_PROJECTION_CACHE_REVISIONS);
+    while (this.projectionCaches.size > maxRevisions) {
       const oldest = this.projectionCaches.keys().next().value;
       if (oldest === undefined) break;
       this.projectionCaches.delete(oldest);

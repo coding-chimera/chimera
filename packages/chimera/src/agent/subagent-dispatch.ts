@@ -391,32 +391,48 @@ export const SubagentDispatch = Effect.gen(function* () {
     // wake-up turn is orphaned: the parent already consumed the "waiting" text and
     // the injected result has no consumer. No owned job (or no background service)
     // means the existing fast path runs byte-identical.
-    const settleOwnedBackgroundJobs = Effect.fnUntraced(function* (initial: MessageV2.WithParts) {
-      const service = Option.getOrUndefined(background)
-      if (!service) return initial
+    const parkUntilQuiescent = Effect.fnUntraced(function* (
+      fallbackID: MessageV2.WithParts["info"]["id"],
+      fallbackEmpty: MessageV2.WithParts,
+    ) {
+      const service = Option.getOrUndefined(background)!
       const ownedUnsettled = (jobs: BackgroundJob.Info[]) =>
         jobs.filter(
           (job) =>
             job.ownerSessionId === nextSession.id &&
             (job.status === "running" || job.delivery === "pending"),
         )
-      if (ownedUnsettled(yield* service.list()).length === 0) return initial
       const parkedAt = Date.now()
       const interval = input.parkProgressIntervalMs ?? PARK_PROGRESS_INTERVAL_MS
       const progress = (waiting: number, elapsedMs: number) =>
         input.onParkProgress?.({ waiting, elapsedMs }) ?? Effect.void
       // Immediate first tick so the parent sees the parked state right away.
-      yield* progress(ownedUnsettled(yield* service.list()).length, 0)
+      yield* progress(ownedUnsettled(yield* service.listLive()).length, 0)
       // Interval bounds only the progress cadence; quiescence is never abandoned.
       for (;;) {
         const quiescent = yield* service.waitOwnerQuiescent(nextSession.id).pipe(Effect.timeoutOption(interval))
         if (Option.isSome(quiescent)) break
-        yield* progress(ownedUnsettled(yield* service.list()).length, Date.now() - parkedAt)
+        yield* progress(ownedUnsettled(yield* service.listLive()).length, Date.now() - parkedAt)
       }
       if (input.abort.aborted) return yield* Effect.interrupt
       const latest = yield* sessions.findMessage(nextSession.id, (m) => m.info.role !== "user")
-      if (Option.isNone(latest)) return initial
-      return latest.value
+      if (Option.isSome(latest)) return latest.value
+      const fallback = yield* sessions.findMessage(nextSession.id, (m) => m.info.id === fallbackID)
+      if (Option.isSome(fallback)) return fallback.value
+      return fallbackEmpty
+    })
+
+    const settleOwnedBackgroundJobs = Effect.fnUntraced(function* (initial: MessageV2.WithParts) {
+      const service = Option.getOrUndefined(background)
+      if (!service) return initial
+      const hasOwnedUnsettled = (yield* service.listLive()).some(
+        (job) =>
+          job.ownerSessionId === nextSession.id &&
+          (job.status === "running" || job.delivery === "pending"),
+      )
+      if (!hasOwnedUnsettled) return initial
+      // Drop the initial message parts before parking across children.
+      return yield* parkUntilQuiescent(initial.info.id, { info: initial.info, parts: [] })
     })
 
     // A json_schema turn that ends without structured output is recoverable:

@@ -190,7 +190,7 @@ export const Model = Schema.Struct({
       ),
     ).annotate({ description: "Variant-specific configuration" }),
   ),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 
 export const Info = Schema.Struct({
   api: Schema.optional(Schema.String),
@@ -292,7 +292,7 @@ export const Info = Schema.Struct({
         }),
         maxConnections: Schema.optional(PositiveInt).annotate({
           description:
-            "Maximum number of concurrent HTTP requests to a single origin for this provider's model calls (default: delegation.max_concurrent, 128). Requests beyond the cap are queued (per-flow CFS by default), never rejected; queue ceilings are opt-in. A queued request aborts with its caller.",
+            "Maximum number of concurrent HTTP requests to a single origin for this provider's model calls (default: delegation.max_concurrent, 256). Requests beyond the cap are queued (per-flow CFS by default), never rejected; queue ceilings are opt-in. A queued request aborts with its caller.",
         }),
       }),
       [Schema.Record(Schema.String, Schema.Any)],
@@ -301,7 +301,7 @@ export const Info = Schema.Struct({
   models: Schema.optional(Schema.Record(Schema.String, Model)),
 })
   .annotate({ identifier: "ProviderConfig" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>
 
 export * as ConfigProvider from "./provider"

@@ -1,4 +1,4 @@
-import { Effect, Fiber, FileSystem, Stream } from "effect"
+import { Effect, Fiber, FileSystem, Scope, Stream } from "effect"
 import os from "os"
 import * as Tool from "./tool"
 import path from "path"
@@ -28,6 +28,7 @@ import type { SubagentPromptOps } from "@/agent/subagent-dispatch"
 export { Parameters } from "./shell/prompt"
 
 const MAX_METADATA_LENGTH = 30_000
+const METADATA_PUBLISH_INTERVAL_MS = 250
 const DEFAULT_TIMEOUT = Flag.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 2 * 60 * 1000
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
 const FILES = new Set([
@@ -525,6 +526,44 @@ export const ShellTool = Tool.define(
             }),
           )
 
+          const scope = yield* Scope.Scope
+          let lastMetadataAt = 0
+          let metadataDirty = false
+          let flushFiber: Fiber.Fiber<void, never> | undefined
+          const publishProgress = (force: boolean): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const now = Date.now()
+              if (!force && lastMetadataAt > 0 && now - lastMetadataAt < METADATA_PUBLISH_INTERVAL_MS) {
+                metadataDirty = true
+                if (!flushFiber) {
+                  const waitMs = Math.max(1, METADATA_PUBLISH_INTERVAL_MS - (now - lastMetadataAt))
+                  flushFiber = yield* Effect.sleep(`${waitMs} millis`).pipe(
+                    Effect.andThen(
+                      Effect.gen(function* () {
+                        flushFiber = undefined
+                        if (metadataDirty) yield* publishProgress(true)
+                      }),
+                    ),
+                    Effect.forkIn(scope, { startImmediately: true }),
+                  )
+                }
+                return
+              }
+              if (flushFiber) {
+                const pending = flushFiber
+                flushFiber = undefined
+                yield* Fiber.interrupt(pending).pipe(Effect.ignore)
+              }
+              lastMetadataAt = now
+              metadataDirty = false
+              yield* ctx.metadata({
+                metadata: {
+                  output: last,
+                  description: input.description,
+                },
+              })
+            })
+
           const output = yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
@@ -540,16 +579,7 @@ export const ShellTool = Tool.define(
               last = preview(last + chunk)
 
               if (file) {
-                return sink!.writeAll(encoder.encode(chunk)).pipe(
-                  Effect.andThen(
-                    ctx.metadata({
-                      metadata: {
-                        output: last,
-                        description: input.description,
-                      },
-                    }),
-                  ),
-                )
+                return sink!.writeAll(encoder.encode(chunk)).pipe(Effect.andThen(publishProgress(false)))
               }
 
               full += chunk
@@ -559,21 +589,11 @@ export const ShellTool = Tool.define(
                   cut = true
                   sink = yield* fs.open(file, { flag: "a" })
                   full = ""
-                  yield* ctx.metadata({
-                    metadata: {
-                      output: last,
-                      description: input.description,
-                    },
-                  })
+                  yield* publishProgress(false)
                 })
               }
 
-              return ctx.metadata({
-                metadata: {
-                  output: last,
-                  description: input.description,
-                },
-              })
+              return publishProgress(false)
             }),
           )
 
@@ -637,6 +657,12 @@ export const ShellTool = Tool.define(
           }
 
           yield* Fiber.join(output)
+          if (flushFiber) {
+            const pending = flushFiber
+            flushFiber = undefined
+            yield* Fiber.interrupt(pending).pipe(Effect.ignore)
+          }
+          if (metadataDirty) yield* publishProgress(true)
           if (sink) yield* sink.sync
 
           return exit.kind === "exit" ? exit.code : null

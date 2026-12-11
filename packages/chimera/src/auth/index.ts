@@ -33,7 +33,15 @@ export class WellKnown extends Schema.Class<WellKnown>("WellKnownAuth")({
 }) {}
 
 const _Info = Schema.Union([Oauth, Api, WellKnown]).annotate({ discriminator: "type", identifier: "Auth" })
-export const Info = Object.assign(_Info, { zod: zod(_Info) })
+export const Info = Object.defineProperties(_Info, {
+  zod: {
+    get() {
+      return zod(_Info)
+    },
+    enumerable: true,
+    configurable: true,
+  },
+}) as typeof _Info & { readonly zod: ReturnType<typeof zod<typeof _Info>> }
 export type Info = Schema.Schema.Type<typeof _Info>
 
 export class AuthError extends Schema.TaggedErrorClass<AuthError>()("AuthError", {

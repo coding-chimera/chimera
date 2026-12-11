@@ -220,10 +220,12 @@ export const OrchestrateTool = Tool.define(
 
       const maxTotalAgents = optionalPositiveLimit(params.maxTotalAgents)
       const maxConcurrent = resolveMaxConcurrent(params.maxConcurrent)
+      const parentSessionID = ctx.sessionID
+      const parentMessageID = ctx.messageID
 
       const progress = new Map<string, AgentProgress>()
       const logs: string[] = []
-      const logQueue = yield* Queue.unbounded<string, Cause.Done>()
+      let foregroundLogQueue: Queue.Queue<string, Cause.Done> | undefined
       const publish = () =>
         ctx.metadata({
           title: params.description,
@@ -233,23 +235,9 @@ export const OrchestrateTool = Tool.define(
           },
         })
 
-      // Background work outlives this tool call: its progress is projected through
-      // the job/session surfaces instead of ctx.metadata, which is terminal once
-      // the start receipt returns. Log-only bursts still publish at most once per
-      // window on the foreground path; Queue.offerUnsafe bridges the synchronous
-      // runtime callback back into this Effect context.
-      const logPublisher = runInBackground
-        ? undefined
-        : yield* Effect.gen(function* () {
-            while (true) {
-              yield* Queue.take(logQueue)
-              yield* publish()
-              yield* Effect.sleep(`${LOG_PUBLISH_INTERVAL_MS} millis`)
-            }
-          }).pipe(Effect.forkIn(scope, { startImmediately: true }))
       const onLog = (line: string) => {
         appendOrchestrateLog(logs, line)
-        if (!runInBackground) Queue.offerUnsafe(logQueue, line)
+        if (foregroundLogQueue) Queue.offerUnsafe(foregroundLogQueue, line)
       }
 
       const onEvent = runInBackground
@@ -266,9 +254,10 @@ export const OrchestrateTool = Tool.define(
             })
 
       // Background notifications are fire-and-forget: the program must not wait
-      // for a woken parent turn before its next worker can settle.
+      // for a woken parent turn before its next worker can settle. Capture only
+      // primitive `parentSessionID` so detached notify fibers never pin `ctx`.
       const inject = (text: string) =>
-        (promptOps.injectSynthetic?.({ sessionID: ctx.sessionID, text }) ?? Effect.void).pipe(
+        (promptOps.injectSynthetic?.({ sessionID: parentSessionID, text }) ?? Effect.void).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(scope, { startImmediately: true }),
           Effect.asVoid,
@@ -283,8 +272,8 @@ export const OrchestrateTool = Tool.define(
       const signal = runInBackground ? backgroundAbort.signal : ctx.abort
 
       const host: OrchestrationHost = {
-        parentSessionID: ctx.sessionID,
-        parentMessageID: ctx.messageID,
+        parentSessionID,
+        parentMessageID,
         signal,
         ask: (input) =>
           ctx.ask({
@@ -327,7 +316,7 @@ export const OrchestrateTool = Tool.define(
             id: jobId,
             type: "orchestrate",
             title: params.description,
-            ownerSessionId: ctx.sessionID,
+            ownerSessionId: parentSessionID,
             metadata: { background: true },
             onInterrupt: Effect.all([Effect.sync(() => backgroundAbort.abort()), bindings.cancelAll()], {
               discard: true,
@@ -349,7 +338,7 @@ export const OrchestrateTool = Tool.define(
               info.status === "completed" ? (info.output ?? "") : (info.error ?? `orchestrate program ${info.status}`)
             return (
               promptOps.injectSynthetic?.({
-                sessionID: ctx.sessionID,
+                sessionID: parentSessionID,
                 text: orchestrateResultText(jobId, info.status, text),
               }) ?? Effect.void
             )
@@ -376,11 +365,40 @@ export const OrchestrateTool = Tool.define(
         }
       }
 
-      yield* publish()
-
-      const result = yield* program
-
-      if (logPublisher) yield* Fiber.interrupt(logPublisher).pipe(Effect.ignore)
+      // Foreground logPublisher runs in a call-local scope with Effect.ensuring
+      // cleanup so a failed or interrupted program never leaks the fiber on the
+      // app-lifetime ToolRegistry scope.
+      const result = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const logQueue = yield* Queue.unbounded<string, Cause.Done>()
+          foregroundLogQueue = logQueue
+          const logPublisher = yield* Effect.gen(function* () {
+            while (true) {
+              yield* Queue.take(logQueue)
+              yield* Queue.takeAll(logQueue).pipe(Effect.ignore)
+              yield* publish()
+              yield* Effect.sleep(`${LOG_PUBLISH_INTERVAL_MS} millis`)
+            }
+          }).pipe(Effect.forkScoped)
+          return yield* Effect.gen(function* () {
+            yield* publish()
+            return yield* program
+          }).pipe(
+            Effect.ensuring(
+              Effect.all(
+                [
+                  Effect.sync(() => {
+                    foregroundLogQueue = undefined
+                  }),
+                  Fiber.interrupt(logPublisher).pipe(Effect.ignore),
+                  Queue.shutdown(logQueue).pipe(Effect.ignore),
+                ],
+                { discard: true },
+              ),
+            ),
+          )
+        }),
+      )
 
       const metadata = {
         agents: [...progress.values()],

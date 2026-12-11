@@ -89,7 +89,9 @@ describe("history prefix cache", () => {
     // Reused by reference, and structurally equal to a fresh conversion.
     expect(second.history).toBe(first.history)
     expect(second.history).toEqual([{ role: "user", content: "alpha" }])
-    expect(second.cache.text).toBe(JSON.stringify(second.history))
+    const serialized = JSON.stringify(second.history)
+    expect(second.cache.chars).toBe(serialized.length)
+    expect(second.cache.bytes).toBe(Buffer.byteLength(serialized))
   })
 
   test("invalidates when the compaction boundary moves", async () => {
@@ -175,11 +177,13 @@ describe("history prefix cache", () => {
     }
     const cached = PromptStats.summarizePreparedRequest({
       ...base,
-      precomputedHistory: { text: first.cache.text, hash: first.cache.hash },
+      precomputedHistory: { chars: first.cache.chars, bytes: first.cache.bytes, hash: first.cache.hash },
     })
     const selfComputed = PromptStats.summarizePreparedRequest(base)
 
-    expect(first.cache.text).toBe(JSON.stringify(history))
+    expect("text" in first.cache).toBe(false)
+    expect(first.cache.chars).toBe(JSON.stringify(history).length)
+    expect(first.cache.bytes).toBe(Buffer.byteLength(JSON.stringify(history)))
     expect(first.cache.hash).toBe(createHash("sha256").update(JSON.stringify(history)).digest("hex").slice(0, 16))
     expect(cached.fingerprints.history).toBe(selfComputed.fingerprints.history)
     expect(cached.fingerprints.request).toBe(selfComputed.fingerprints.request)

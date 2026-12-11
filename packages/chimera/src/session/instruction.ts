@@ -1,5 +1,5 @@
 import path from "path"
-import { Effect, Layer, Context } from "effect"
+import { Deferred, Effect, Layer, Context, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { Config } from "@/config/config"
 import { InstanceState } from "@/effect/instance-state"
@@ -7,6 +7,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { withTransientReadRetry } from "@/util/effect-http-client"
 import { Global } from "@opencode-ai/core/global"
+import { Hash } from "@opencode-ai/core/util/hash"
 import type { MessageV2 } from "./message-v2"
 import type { MessageID } from "@/contracts/session-ids"
 
@@ -63,11 +64,25 @@ export const layer: Layer.Layer<
       ...(!Flag.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT ? [path.join(global.home, ".claude", "CLAUDE.md")] : []),
     ]
 
+    const SYSTEM_CACHE_TTL_MS = 5_000
+
+    type SystemCacheEntry = {
+      configKey: string
+      paths: string[]
+      mtimes: string
+      value: string[]
+      expiresAt: number
+    }
+
     const state = yield* InstanceState.make(
       Effect.fn("Instruction.state")(() =>
         Effect.succeed({
           // Track which instruction files have already been attached for a given assistant message.
           claims: new Map<MessageID, Set<string>>(),
+          systemCache: undefined as SystemCacheEntry | undefined,
+          systemInflight: undefined as
+            | { configKey: string; deferred: Deferred.Deferred<string[], AppFileSystem.Error> }
+            | undefined,
         }),
       ),
     )
@@ -84,8 +99,21 @@ export const layer: Layer.Layer<
         .pipe(Effect.catch(() => Effect.succeed([] as string[])))
     })
 
+    const CONTENT_INTERN_CAP = 128
+    const contentIntern = new Map<string, string>()
+
     const read = Effect.fnUntraced(function* (filepath: string) {
-      return yield* fs.readFileString(filepath).pipe(Effect.catch(() => Effect.succeed("")))
+      const content = yield* fs.readFileString(filepath).pipe(Effect.catch(() => Effect.succeed("")))
+      if (!content) return ""
+      const key = Hash.fast(content)
+      const cached = contentIntern.get(key)
+      if (cached === content) return cached
+      if (contentIntern.size >= CONTENT_INTERN_CAP) {
+        const oldest = contentIntern.keys().next().value
+        if (oldest !== undefined) contentIntern.delete(oldest)
+      }
+      contentIntern.set(key, content)
+      return content
     })
 
     const fetch = Effect.fnUntraced(function* (url: string) {
@@ -146,20 +174,81 @@ export const layer: Layer.Layer<
       return paths
     })
 
+    const statSignature = Effect.fnUntraced(function* (filepaths: readonly string[]) {
+      const stats = yield* Effect.forEach(
+        filepaths,
+        (filepath) =>
+          fs.stat(filepath).pipe(
+            Effect.map((info) =>
+              `${info.size}:${Option.match(info.mtime, { onNone: () => 0, onSome: (d) => d.getTime() })}`,
+            ),
+            Effect.catch(() => Effect.succeed("missing")),
+          ),
+        { concurrency: 8 },
+      )
+      return stats.join("|")
+    })
+
     const system = Effect.fn("Instruction.system")(function* () {
       const config = yield* cfg.get()
-      const paths = yield* systemPaths()
-      const urls = (config.instructions ?? []).filter(
-        (item) => item.startsWith("https://") || item.startsWith("http://"),
+      const s = yield* InstanceState.get(state)
+      const instructions = config.instructions ?? []
+      const configKey = JSON.stringify(instructions)
+      const cached = s.systemCache
+      if (cached && cached.configKey === configKey && Date.now() < cached.expiresAt) {
+        return cached.value
+      }
+      if (s.systemInflight && s.systemInflight.configKey === configKey) {
+        return yield* Deferred.await(s.systemInflight.deferred)
+      }
+
+      const deferred = yield* Deferred.make<string[], AppFileSystem.Error>()
+      const inflight = { configKey, deferred }
+      s.systemInflight = inflight
+
+      return yield* Effect.gen(function* () {
+        const paths = Array.from(yield* systemPaths())
+        const urls = instructions.filter((item) => item.startsWith("https://") || item.startsWith("http://"))
+        const mtimes = yield* statSignature(paths)
+        const latest = s.systemCache
+        if (
+          latest &&
+          latest.configKey === configKey &&
+          urls.length === 0 &&
+          latest.paths.length === paths.length &&
+          latest.paths.every((p, i) => p === paths[i]) &&
+          latest.mtimes === mtimes
+        ) {
+          latest.expiresAt = Date.now() + SYSTEM_CACHE_TTL_MS
+          yield* Deferred.succeed(deferred, latest.value).pipe(Effect.ignore)
+          return latest.value
+        }
+
+        const files = yield* Effect.forEach(paths, read, { concurrency: 8 })
+        const remote = yield* Effect.forEach(urls, fetch, { concurrency: 4 })
+        const value = [
+          ...paths.flatMap((item, i) => (files[i] ? [`Instructions from: ${item}\n${files[i]}`] : [])),
+          ...urls.flatMap((item, i) => (remote[i] ? [`Instructions from: ${item}\n${remote[i]}`] : [])),
+        ]
+        s.systemCache = {
+          configKey,
+          paths,
+          mtimes,
+          value,
+          expiresAt: Date.now() + SYSTEM_CACHE_TTL_MS,
+        }
+        yield* Deferred.succeed(deferred, value).pipe(Effect.ignore)
+        return value
+      }).pipe(
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            if (s.systemInflight === inflight) s.systemInflight = undefined
+            if (exit._tag === "Failure") {
+              yield* Deferred.failCause(deferred, exit.cause).pipe(Effect.ignore)
+            }
+          }),
+        ),
       )
-
-      const files = yield* Effect.forEach(Array.from(paths), read, { concurrency: 8 })
-      const remote = yield* Effect.forEach(urls, fetch, { concurrency: 4 })
-
-      return [
-        ...Array.from(paths).flatMap((item, i) => (files[i] ? [`Instructions from: ${item}\n${files[i]}`] : [])),
-        ...urls.flatMap((item, i) => (remote[i] ? [`Instructions from: ${item}\n${remote[i]}`] : [])),
-      ]
     })
 
     const find = Effect.fn("Instruction.find")(function* (dir: string) {

@@ -372,7 +372,7 @@ export const Info = Schema.Struct({
       }),
       rust_transport: Schema.optional(Schema.Boolean).annotate({
         description:
-          "Route model requests through the native HTTP transport (the chimera-transport addon) instead of Bun fetch. Applies to every provider without a custom fetch; https is carried when the addon advertises the tls capability, otherwise https requests delegate to Bun fetch. Defaults to off; OPENCODE_RUST_TRANSPORT=0 is a process-wide kill switch. When off, or when the addon is missing/incompatible, the existing Bun fetch path is kept unchanged. The HTTP gate defaults to delegation.max_concurrent (128) concurrent requests per origin for every channel; an explicit provider maxConnections option or OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS always takes priority.",
+          "Route model requests through the native HTTP transport (the chimera-transport addon) instead of Bun fetch. Applies to every provider without a custom fetch; https is carried when the addon advertises the tls capability, otherwise https requests delegate to Bun fetch. Defaults to off; OPENCODE_RUST_TRANSPORT=0 is a process-wide kill switch. When off, or when the addon is missing/incompatible, the existing Bun fetch path is kept unchanged. The HTTP gate defaults to delegation.max_concurrent (256) concurrent requests per origin for every channel; an explicit provider maxConnections option or OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS always takes priority.",
       }),
       read_dedup: Schema.optional(
         Schema.Struct({
@@ -446,12 +446,17 @@ export const Info = Schema.Struct({
 })
   .annotate({ identifier: "Config" })
   .pipe(
-    withStatics((s) => ({
-      zod: (zod(s) as unknown as z.ZodObject<any>)
-        .extend({ memories: ConfigMemory.Info.zod.optional() })
-        .strict()
-        .meta({ ref: "Config" }) as unknown as z.ZodType<DeepMutable<Schema.Schema.Type<typeof s>>>,
-    })),
+    withStatics((s) => {
+      let cached: z.ZodType<DeepMutable<Schema.Schema.Type<typeof s>>> | undefined
+      return {
+        get zod() {
+          return (cached ??= (zod(s) as unknown as z.ZodObject<any>)
+            .extend({ memories: ConfigMemory.Info.zod.optional() })
+            .strict()
+            .meta({ ref: "Config" }) as unknown as z.ZodType<DeepMutable<Schema.Schema.Type<typeof s>>>)
+        },
+      }
+    }),
   )
 
 // Uses the shared `DeepMutable` from `@/util/schema`. See the definition

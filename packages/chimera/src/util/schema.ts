@@ -21,7 +21,7 @@ export const optionalOmitUndefined = <S extends Schema.Top>(schema: S) =>
       decode: SchemaGetter.passthrough({ strict: false }),
       encode: SchemaGetter.transformOptional(Option.filter((value) => value !== undefined)),
     }),
-    Schema.annotate({ [ZodOverride]: zod(schema).optional() }),
+    Schema.annotate({ [ZodOverride]: () => zod(schema).optional() }),
   )
 
 /**
@@ -66,7 +66,7 @@ export type DeepMutable<T> = T extends string | number | boolean | bigint | symb
 export const withStatics =
   <S extends object, M extends Record<string, unknown>>(methods: (schema: S) => M) =>
   (schema: S): S & M =>
-    Object.assign(schema, methods(schema))
+    Object.defineProperties(schema, Object.getOwnPropertyDescriptors(methods(schema))) as S & M
 
 /**
  * Nominal wrapper for scalar types. The class itself is a valid schema —

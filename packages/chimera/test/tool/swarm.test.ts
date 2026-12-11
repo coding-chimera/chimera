@@ -746,7 +746,7 @@ describe("tool.chimera_swarm", () => {
     }),
   )
 
-  it.instance("caps explicitly oversized concurrency at sixteen", () =>
+  it.instance("caps explicitly oversized concurrency at sixty-four", () =>
     Effect.gen(function* () {
       const parent = yield* seed()
       const tool = yield* ChimeraSwarmTool
@@ -762,7 +762,7 @@ describe("tool.chimera_swarm", () => {
           Effect.gen(function* () {
             active++
             maxActive = Math.max(maxActive, active)
-            if (active === 16) yield* Deferred.succeed(started, undefined)
+            if (active === 64) yield* Deferred.succeed(started, undefined)
             yield* Deferred.await(release)
             active--
             return reply(input, "done")
@@ -773,7 +773,7 @@ describe("tool.chimera_swarm", () => {
         .execute(
           {
             prompt_template: "Handle {{item}}",
-            items: Array.from({ length: 17 }, (_, index) => `item-${index + 1}`),
+            items: Array.from({ length: 65 }, (_, index) => `item-${index + 1}`),
             concurrency: 100,
           },
           ctx(parent, promptOps),
@@ -781,10 +781,10 @@ describe("tool.chimera_swarm", () => {
         .pipe(Effect.forkChild)
 
       yield* Deferred.await(started)
-      expect(maxActive).toBe(16)
+      expect(maxActive).toBe(64)
       yield* Deferred.succeed(release, undefined)
       const result = yield* Fiber.join(fiber)
-      expect(result.metadata.concurrency).toBe(16)
+      expect(result.metadata.concurrency).toBe(64)
     }),
   )
 
@@ -1007,7 +1007,7 @@ describe("tool.chimera_swarm", () => {
       expect(tool?.description).toContain("Status, Changed files, Verification")
       expect(tool?.description).toContain("parent agent owns conflict handling")
       expect(tool?.description).toContain("defaults to 16")
-      expect(tool?.description).toContain("capped at 16")
+      expect(tool?.description).toContain("capped at 64")
       expect(tool?.description).toContain("excess items queue automatically")
       expect(tool?.description).toContain("delegation.max_depth")
       expect(tool?.description).toContain("delegation.max_concurrent")

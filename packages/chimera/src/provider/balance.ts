@@ -16,7 +16,7 @@ export const BalanceInfo = Schema.Struct({
   total_balance: Schema.String,
   granted_balance: Schema.String,
   topped_up_balance: Schema.String,
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type BalanceInfo = Schema.Schema.Type<typeof BalanceInfo>
 
 export const QuotaLimit = Schema.Struct({
@@ -25,7 +25,7 @@ export const QuotaLimit = Schema.Struct({
   remaining_percent: Schema.Number,
   window_minutes: optionalOmitUndefined(Schema.Number),
   resets_at: optionalOmitUndefined(Schema.Number),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type QuotaLimit = Schema.Schema.Type<typeof QuotaLimit>
 
 const Status = Schema.Literals(["available", "unavailable", "not_configured", "unsupported", "error"])
@@ -37,7 +37,7 @@ export const BillingResult = Schema.Struct({
   is_available: optionalOmitUndefined(Schema.Boolean),
   balance_infos: Schema.Array(BalanceInfo),
   message: optionalOmitUndefined(Schema.String),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type BillingResult = Schema.Schema.Type<typeof BillingResult>
 
 export const QuotaResult = Schema.Struct({
@@ -48,7 +48,7 @@ export const QuotaResult = Schema.Struct({
   plan_type: optionalOmitUndefined(Schema.String),
   limits: Schema.Array(QuotaLimit),
   message: optionalOmitUndefined(Schema.String),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type QuotaResult = Schema.Schema.Type<typeof QuotaResult>
 
 const DeepSeekBalanceResponse = Schema.Struct({
@@ -74,7 +74,7 @@ const CodexUsageResponse = Schema.Struct({
 
 export const Result = Schema.Union([BillingResult, QuotaResult])
   .annotate({ discriminator: "kind", identifier: "ProviderBalanceResult" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Result = Schema.Schema.Type<typeof Result>
 
 export interface Interface {

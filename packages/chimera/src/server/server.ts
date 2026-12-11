@@ -7,6 +7,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { WorkspaceID } from "@/control-plane/schema"
 import { ConfigProvider, Context, Effect, Exit, Layer, Scope } from "effect"
+import { memoMap } from "@opencode-ai/core/effect/memo-map"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { OpenApi } from "effect/unstable/httpapi"
 import * as HttpApiServer from "#httpapi-server"
@@ -262,12 +263,14 @@ async function listenHttpApi(opts: ListenOptions, selection: ServerBackend.Selec
   })
 
   const buildLayer = (port: number) =>
-    HttpRouter.serve(ExperimentalHttpApiServer.createRoutes(opts), {
-      middleware: disposeMiddleware,
-      disableLogger: true,
-      disableListenLog: true,
+    Effect.gen(function* () {
+      const router = yield* HttpRouter.HttpRouter
+      return HttpServer.serve(router.asHttpEffect(), disposeMiddleware)
     }).pipe(
-      Layer.provideMerge(WebSocketTracker.layer),
+      Layer.unwrap,
+      Layer.provideMerge(ExperimentalHttpApiServer.createRoutes(opts, { freshAuth: true })),
+      Layer.provide(Layer.fresh(HttpRouter.layer)),
+      Layer.provideMerge(Layer.fresh(WebSocketTracker.layer)),
       Layer.provideMerge(HttpApiServer.layer({ port, hostname: opts.hostname })),
       // Install a fresh `ConfigProvider` per listener so `Config.string(...)`
       // reads reflect the current `process.env`. Effect's default
@@ -289,7 +292,7 @@ async function listenHttpApi(opts: ListenOptions, selection: ServerBackend.Selec
         unknown,
         never
       >
-      const ctx = await Effect.runPromise(Layer.buildWithMemoMap(layer, Layer.makeMemoMapUnsafe(), scope))
+      const ctx = await Effect.runPromise(Layer.buildWithMemoMap(layer, memoMap, scope))
       return { scope, ctx }
     } catch (err) {
       await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => undefined)

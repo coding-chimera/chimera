@@ -54,7 +54,7 @@ export const Info = Schema.Struct({
   steps: Schema.optional(Schema.Finite),
 })
   .annotate({ identifier: "Agent" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export interface Interface {

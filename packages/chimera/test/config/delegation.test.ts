@@ -6,7 +6,7 @@ import { ConfigParse } from "../../src/config/parse"
 describe("config.delegation background subagents", () => {
   test("defaults are consumed from the exported constants", () => {
     expect(ConfigDelegation.DEFAULT_BACKGROUND_SUBAGENTS).toBe(true)
-    expect(ConfigDelegation.DEFAULT_BACKGROUND_CONCURRENT).toBe(16)
+    expect(ConfigDelegation.DEFAULT_BACKGROUND_CONCURRENT).toBe(64)
     // Omitted keys stay undefined in the parsed config; defaults live at the
     // consumption sites (kill-switch gating in phase 2, engine capacity in start).
     const config = ConfigParse.effectSchema(Config.Info, { delegation: {} }, "test")

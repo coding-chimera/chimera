@@ -118,7 +118,9 @@ function rememberWebSocketSession(key: string, session: WebSocketSessionState) {
   while (webSocketSessions.size > WEBSOCKET_SESSION_CACHE_MAX) {
     const oldest = webSocketSessions.keys().next()
     if (oldest.done) break
+    const evicted = webSocketSessions.get(oldest.value)
     webSocketSessions.delete(oldest.value)
+    if (evicted) resetWebSocketSession(evicted)
   }
 }
 const WEBSOCKET_CONNECT_TIMEOUT_MS = 3_000

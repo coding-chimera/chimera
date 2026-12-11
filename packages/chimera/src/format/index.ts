@@ -20,7 +20,7 @@ export const Status = Schema.Struct({
   enabled: Schema.Boolean,
 })
   .annotate({ identifier: "FormatterStatus" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Status = Schema.Schema.Type<typeof Status>
 
 export interface Interface {

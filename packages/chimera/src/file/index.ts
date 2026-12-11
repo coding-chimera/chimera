@@ -3,7 +3,7 @@ import { InstanceState } from "@/effect/instance-state"
 
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Git } from "@/git"
-import { Effect, Layer, Context, Schema, Scope } from "effect"
+import { Deferred, Effect, Layer, Context, Schema } from "effect"
 import * as Stream from "effect/Stream"
 import { formatPatch, structuredPatch } from "diff"
 import fuzzysort from "fuzzysort"
@@ -24,7 +24,7 @@ export const Info = Schema.Struct({
   status: Schema.Literals(["added", "deleted", "modified"]),
 })
   .annotate({ identifier: "File" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export const Node = Schema.Struct({
@@ -35,7 +35,7 @@ export const Node = Schema.Struct({
   ignored: Schema.Boolean,
 })
   .annotate({ identifier: "FileNode" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Node = DeepMutable<Schema.Schema.Type<typeof Node>>
 
 const Hunk = Schema.Struct({
@@ -64,7 +64,7 @@ export const Content = Schema.Struct({
   mimeType: Schema.optional(Schema.String),
 })
   .annotate({ identifier: "FileContent" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Content = DeepMutable<Schema.Schema.Type<typeof Content>>
 
 export const Event = {
@@ -316,6 +316,7 @@ const sortHiddenLast = (items: string[], prefer: boolean) => {
 
 interface State {
   cache: Entry
+  inflight?: Deferred.Deferred<void>
 }
 
 export interface Interface {
@@ -339,14 +340,19 @@ export const layer = Layer.effect(
     const appFs = yield* AppFileSystem.Service
     const rg = yield* Ripgrep.Service
     const git = yield* Git.Service
-    const scope = yield* Scope.Scope
 
     const state = yield* InstanceState.make<State>(
-      Effect.fn("File.state")(() =>
-        Effect.succeed({
-          cache: { files: [], dirs: [] } as Entry,
-        }),
-      ),
+      Effect.fn("File.state")(function* () {
+        const current: State = {
+          cache: { files: [], dirs: [] },
+        }
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            current.cache = { files: [], dirs: [] }
+          }),
+        )
+        return current
+      }),
     )
 
     const scan = Effect.fn("File.scan")(function* () {
@@ -403,11 +409,23 @@ export const layer = Layer.effect(
       s.cache = next
     })
 
-    let cachedScan = yield* Effect.cached(scan().pipe(Effect.catchCause(() => Effect.void)))
-
     const ensure = Effect.fn("File.ensure")(function* () {
-      yield* cachedScan
-      cachedScan = yield* Effect.cached(scan().pipe(Effect.catchCause(() => Effect.void)))
+      const s = yield* InstanceState.get(state)
+      if (s.inflight) {
+        yield* Deferred.await(s.inflight)
+        return
+      }
+      const deferred = yield* Deferred.make<void>()
+      s.inflight = deferred
+      yield* scan().pipe(
+        Effect.catchCause(() => Effect.void),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            if (s.inflight === deferred) s.inflight = undefined
+            yield* Deferred.succeed(deferred, void 0).pipe(Effect.ignore)
+          }),
+        ),
+      )
     })
 
     const gitText = Effect.fnUntraced(function* (args: string[]) {
@@ -415,7 +433,7 @@ export const layer = Layer.effect(
     })
 
     const init = Effect.fn("File.init")(function* () {
-      yield* ensure().pipe(Effect.forkIn(scope))
+      // Lazy on first File.search(): avoid spawning full-repo `rg --files` during instance bootstrap.
     })
 
     const status = Effect.fn("File.status")(function* () {

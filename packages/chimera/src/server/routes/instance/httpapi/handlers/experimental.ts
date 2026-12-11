@@ -146,7 +146,7 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
       const backgroundEnabled =
         cfg.delegation?.background_subagents ?? ConfigDelegation.DEFAULT_BACKGROUND_SUBAGENTS
       if (!backgroundEnabled) return false
-      const candidates = (yield* background.list()).filter(
+      const candidates = (yield* background.listLive()).filter(
         (job) =>
           (job.type === "task" || job.type === "swarm") &&
           job.status === "running" &&

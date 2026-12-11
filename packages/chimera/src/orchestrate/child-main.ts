@@ -21,11 +21,14 @@ const DEFAULT_MAX_CONCURRENT = 16
 const DEFAULT_LOG_BYTES = 64 * 1024
 const DEFAULT_RESULT_BYTES = 1024 * 1024
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const
+const MAX_POOL_RUNS = 32
+const MAX_POOL_RSS_BYTES = 128 * 1024 * 1024
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
 interface Boot {
   readonly program: string
+  readonly cwd?: string
   readonly namespaces: Record<string, readonly string[]>
   readonly maxPending: number
   readonly maxConcurrent: number
@@ -114,6 +117,7 @@ function parseBoot(line: string): Boot | undefined {
   }
   if (!isRecord(parsed) || parsed.type !== "boot") return undefined
   if (typeof parsed.program !== "string") return undefined
+  if (parsed.cwd !== undefined && (typeof parsed.cwd !== "string" || parsed.cwd.length === 0)) return undefined
   if (!isRecord(parsed.namespaces)) return undefined
   const namespaces: Record<string, readonly string[]> = {}
   for (const [namespace, names] of Object.entries(parsed.namespaces)) {
@@ -128,6 +132,7 @@ function parseBoot(line: string): Boot | undefined {
   const maxResultBytes = budgets.maxResultBytes
   return {
     program: parsed.program,
+    ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
     namespaces,
     maxPending:
       typeof maxPending === "number" && Number.isFinite(maxPending)
@@ -159,275 +164,377 @@ function formatValue(value: unknown) {
   return inspect(value, { depth: 4, breakLength: Infinity, maxArrayLength: 100, maxStringLength: 10_000 })
 }
 
+function snapshotGlobals() {
+  return new Set(Object.getOwnPropertyNames(globalThis))
+}
+
+function sameGlobals(baseline: Set<string>) {
+  const current = Object.getOwnPropertyNames(globalThis)
+  if (current.length !== baseline.size) return false
+  for (const name of current) {
+    if (!baseline.has(name)) return false
+  }
+  return true
+}
+
+function snapshotListeners() {
+  const counts = new Map<string | symbol, number>()
+  for (const name of process.eventNames()) {
+    counts.set(name, process.listenerCount(name))
+  }
+  return counts
+}
+
+function sameListeners(baseline: Map<string | symbol, number>) {
+  const names = process.eventNames()
+  if (names.length !== baseline.size) return false
+  for (const name of names) {
+    if (process.listenerCount(name) !== baseline.get(name)) return false
+  }
+  return true
+}
+
 async function main() {
   const reader = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const lines = reader[Symbol.asyncIterator]()
+  const pooled = process.env.CHIMERA_ORCH_POOL === "1"
+  const initialCwd = process.cwd()
 
-  // Handshake first: the host waits for `ready` before it will send `boot`.
-  void emit({ type: "ready" })
-
-  const first = await lines.next()
-  if (first.done) return process.exit(0)
-  const boot = parseBoot(first.value)
-  if (!boot) {
-    await emit({ type: "done", error: { kind: "protocol", message: "worker expected a boot frame" } })
-    return process.exit(1)
-  }
-
-  let finished = false
-  let nextID = 1
-  let logBytes = 0
-  let logsOverflow = false
-  let protocolFailure: string | undefined
-  const pending = new Map<
-    number,
-    { name: string; resolve: (value: JsonValue) => void; reject: (error: Error) => void }
-  >()
-
-  const failPending = (message: string) => {
-    for (const entry of pending.values()) entry.reject(bindingError(entry.name, message))
-    pending.clear()
-  }
-
-  const emitLog = (text: string) => {
-    if (finished || logsOverflow) return
-    const bytes = Buffer.byteLength(text, "utf8")
-    if (logBytes + bytes > boot.maxLogBytes) {
-      logsOverflow = true
-      return
-    }
-    logBytes += bytes
-    void emit({ type: "log", text })
-  }
-
-  const shim: Record<string, (...args: unknown[]) => void> = {}
-  for (const method of CONSOLE_METHODS) {
-    shim[method] = (...args: unknown[]) => emitLog(args.map(formatValue).join(" "))
-  }
-
-  const makeBinding = (name: string) => async (args: unknown) => {
-    const problem = lossless(args)
-    if (problem) throw bindingError(name, `arguments are not lossless JSON: ${problem}`)
-    if (finished) throw bindingError(name, "orchestration worker is shutting down")
-    const id = nextID++
-    const promise = new Promise<JsonValue>((resolve, reject) => pending.set(id, { name, resolve, reject }))
-    await emit({ type: "call", id, name, args })
-    return promise
-  }
-
-  const orche: Record<string, unknown> = Object.create(null)
-  for (const [namespace, names] of Object.entries(boot.namespaces)) {
-    const bindings: Record<string, unknown> = Object.create(null)
-    for (const name of names) bindings[name] = makeBinding(name)
-    orche[namespace] = bindings
-  }
-
-  // The host bindings live under the `orche` namespace, but the program's
-  // primary surface is the `orche` object itself (`orche.agent(...)`,
-  // `orche.parallel(...)`). Flatten that one namespace onto the container;
-  // other namespaces keep their `orche.<namespace>.<name>` shape.
-  const orcheNamespace = isRecord(orche.orche) ? (orche.orche as Record<string, unknown>) : undefined
-  if (orcheNamespace) {
-    for (const [name, binding] of Object.entries(orcheNamespace)) {
-      if (!(name in orche)) orche[name] = binding
-    }
-  }
-
-  // Child-side pure-JS helpers. These never cross the wire: `parallel` and
-  // `pipeline` compose agent() results locally, `log` rides the existing log
-  // frame channel through the console shim. Host-declared bindings win on a
-  // name collision (the boot frame is host-generated, so this is defensive).
-  type PoolSettled = { readonly ok: true; readonly value: unknown } | { readonly ok: false }
-
-  /** Bounded FIFO workers preserve input order and stop claiming work after a failure. */
-  function workerPool(
-    items: readonly unknown[],
-    concurrency: number,
-    run: (item: unknown, index: number) => unknown | Promise<unknown>,
-    prepare?: (item: unknown, fail: (error: unknown) => void) => unknown,
-  ) {
-    const results = new Array<unknown>(items.length)
-    let next = 0
-    let failed = false
-    let failure: unknown
-    const fail = (error: unknown) => {
-      if (failed) return
-      failed = true
-      failure = error
-    }
-    const prepared = prepare ? Array.from(items, (item) => prepare(item, fail)) : [...items]
-    const workers = Array.from({ length: Math.min(concurrency, prepared.length) }, async () => {
-      while (!failed) {
-        const index = next
-        if (index >= prepared.length) return
-        next += 1
-        try {
-          results[index] = await run(prepared[index], index)
-        } catch (error) {
-          fail(error)
-        }
-      }
-    })
-    return Promise.all(workers).then(() => {
-      if (failed) throw failure
-      return results
-    })
-  }
-
-  const helpers: Record<string, unknown> = {
-    parallel: (tasks: unknown) => {
-      if (!Array.isArray(tasks)) throw bindingError("parallel", "orche.parallel expects an array")
-      return workerPool(
-        tasks,
-        Math.min(boot.maxConcurrent, boot.maxPending),
-        async (task) => {
-          if (typeof task === "function") return (task as () => unknown)()
-          const settled = (await task) as PoolSettled
-          if (!settled.ok) return undefined
-          return settled.value
-        },
-        (task, fail) => {
-          if (typeof task === "function") return task
-          // Pre-created promises may already be running or rejected. Observe all
-          // of them now so queued entries never produce unhandled rejections.
-          return Promise.resolve(task).then(
-            (value): PoolSettled => ({ ok: true, value }),
-            (error): PoolSettled => {
-              fail(error)
-              return { ok: false }
-            },
-          )
-        },
-      )
-    },
-    pipeline: (stages: unknown) => {
-      if (!Array.isArray(stages)) throw bindingError("pipeline", "orche.pipeline expects an array of stages")
-      return async (items: unknown) => {
-        if (!Array.isArray(items)) throw bindingError("pipeline", "orche.pipeline(...) expects an array of items")
-        return workerPool(items, Math.min(boot.maxConcurrent, boot.maxPending), async (item) => {
-          let value: unknown = item
-          for (const stage of stages) {
-            if (typeof stage !== "function") {
-              throw bindingError("pipeline", "orche.pipeline stages must be functions")
-            }
-            try {
-              value = await (stage as (input: unknown) => unknown)(value)
-            } catch {
-              return null
-            }
-            if (value === null) return null
-          }
-          return value
-        })
-      }
-    },
-    log: (...args: unknown[]) => {
-      shim.log(...args)
-    },
-  }
-  for (const [name, helper] of Object.entries(helpers)) {
-    if (!(name in orche)) orche[name] = helper
-  }
-
-  const handleHostLine = (line: string) => {
-    if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
-      protocolFailure = "host frame exceeds the size limit"
-      return
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch {
-      protocolFailure = "host frame is not valid JSON"
-      return
-    }
-    if (!isRecord(parsed) || parsed.type !== "reply") {
-      protocolFailure = "host sent an unexpected frame"
-      return
-    }
-    const id = parsed.id
-    if (typeof id !== "number" || !Number.isSafeInteger(id)) {
-      protocolFailure = "reply.id must be a safe integer"
-      return
-    }
-    const entry = pending.get(id)
-    if (!entry) {
-      protocolFailure = `reply for unknown call id ${id}`
-      return
-    }
-    pending.delete(id)
-    if (parsed.ok === true) {
-      entry.resolve((Object.hasOwn(parsed, "value") ? parsed.value : null) as JsonValue)
-      return
-    }
-    if (parsed.ok === false && typeof parsed.message === "string") {
-      entry.reject(bindingError(entry.name, parsed.message))
-      return
-    }
-    protocolFailure = "malformed reply frame"
-  }
+  let lineHandler: ((line: string) => void) | undefined
+  const lineQueue: string[] = []
+  let lineWaiter: ((line: string | undefined) => void) | undefined
+  let stdinEnded = false
 
   const pump = (async () => {
     while (true) {
       const next = await lines.next()
-      if (next.done) return
-      if (finished) continue
-      handleHostLine(next.value)
-      if (protocolFailure) failPending(protocolFailure)
+      if (next.done) {
+        stdinEnded = true
+        if (lineWaiter) {
+          const resolve = lineWaiter
+          lineWaiter = undefined
+          resolve(undefined)
+        }
+        return
+      }
+      if (lineHandler) {
+        lineHandler(next.value)
+      } else if (lineWaiter) {
+        const resolve = lineWaiter
+        lineWaiter = undefined
+        resolve(next.value)
+      } else {
+        lineQueue.push(next.value)
+      }
     }
   })()
 
-  const finish = async (frame: Record<string, unknown>) => {
-    if (finished) return
-    finished = true
-    reader.close()
-    await emit(frame)
-    await writeChain
-    process.exit(0)
+  const readNextLine = (): Promise<string | undefined> => {
+    if (lineQueue.length > 0) return Promise.resolve(lineQueue.shift()!)
+    if (stdinEnded) return Promise.resolve(undefined)
+    return new Promise((resolve) => {
+      lineWaiter = resolve
+    })
   }
 
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
     ...args: string[]
   ) => (...args: unknown[]) => Promise<unknown>
 
-  let outcome: { value?: unknown; error?: string } = {}
-  try {
-    outcome = { value: await new AsyncFunction("orche", "console", boot.program)(orche, shim) }
-  } catch (error) {
-    outcome = { error: messageOf(error) }
-  }
+  let runCount = 0
 
-  // Let the stdin pump settle (host may already be gone).
-  void pump.catch(() => {})
+  while (true) {
+    // Handshake first: the host waits for `ready` before it will send `boot`.
+    await emit({ type: "ready" })
 
-  if (protocolFailure) {
-    return finish({ type: "done", error: { kind: "protocol", message: protocolFailure } })
-  }
-  if (logsOverflow) {
-    return finish({
-      type: "done",
-      error: { kind: "output-limit", message: `console output exceeded ${boot.maxLogBytes} bytes` },
-    })
-  }
-  if (outcome.error !== undefined) {
-    return finish({ type: "done", error: { kind: "exception", message: outcome.error } })
-  }
-  if (outcome.value === undefined) return finish({ type: "done" })
+    const first = await readNextLine()
+    if (first === undefined) {
+      reader.close()
+      await writeChain
+      return process.exit(0)
+    }
 
-  const encoded = encodeResult(outcome.value)
-  if (!encoded.ok) {
-    return finish({
-      type: "done",
-      error: { kind: "invalid-output", message: `program result is not lossless JSON: ${encoded.message}` },
-    })
+    const boot = parseBoot(first)
+    if (!boot) {
+      await emit({ type: "done", error: { kind: "protocol", message: "worker expected a boot frame" } })
+      await writeChain
+      reader.close()
+      return process.exit(1)
+    }
+
+    runCount += 1
+    let finished = false
+    let nextID = 1
+    let logBytes = 0
+    let logsOverflow = false
+    let protocolFailure: string | undefined
+    const pending = new Map<
+      number,
+      { name: string; resolve: (value: JsonValue) => void; reject: (error: Error) => void }
+    >()
+
+    const failPending = (message: string) => {
+      for (const entry of pending.values()) entry.reject(bindingError(entry.name, message))
+      pending.clear()
+    }
+
+    const emitLog = (text: string) => {
+      if (finished || logsOverflow) return
+      const bytes = Buffer.byteLength(text, "utf8")
+      if (logBytes + bytes > boot.maxLogBytes) {
+        logsOverflow = true
+        return
+      }
+      logBytes += bytes
+      void emit({ type: "log", text })
+    }
+
+    const shim: Record<string, (...args: unknown[]) => void> = {}
+    for (const method of CONSOLE_METHODS) {
+      shim[method] = (...args: unknown[]) => emitLog(args.map(formatValue).join(" "))
+    }
+
+    const makeBinding = (name: string) => async (args: unknown) => {
+      const problem = lossless(args)
+      if (problem) throw bindingError(name, `arguments are not lossless JSON: ${problem}`)
+      if (finished) throw bindingError(name, "orchestration worker is shutting down")
+      const id = nextID++
+      const promise = new Promise<JsonValue>((resolve, reject) => pending.set(id, { name, resolve, reject }))
+      await emit({ type: "call", id, name, args })
+      return promise
+    }
+
+    const orche: Record<string, unknown> = Object.create(null)
+    for (const [namespace, names] of Object.entries(boot.namespaces)) {
+      const bindings: Record<string, unknown> = Object.create(null)
+      for (const name of names) bindings[name] = makeBinding(name)
+      orche[namespace] = bindings
+    }
+
+    // The host bindings live under the `orche` namespace, but the program's
+    // primary surface is the `orche` object itself (`orche.agent(...)`,
+    // `orche.parallel(...)`). Flatten that one namespace onto the container;
+    // other namespaces keep their `orche.<namespace>.<name>` shape.
+    const orcheNamespace = isRecord(orche.orche) ? (orche.orche as Record<string, unknown>) : undefined
+    if (orcheNamespace) {
+      for (const [name, binding] of Object.entries(orcheNamespace)) {
+        if (!(name in orche)) orche[name] = binding
+      }
+    }
+
+    type PoolSettled = { readonly ok: true; readonly value: unknown } | { readonly ok: false }
+
+    /** Bounded FIFO workers preserve input order and stop claiming work after a failure. */
+    function workerPool(
+      items: readonly unknown[],
+      concurrency: number,
+      run: (item: unknown, index: number) => unknown | Promise<unknown>,
+      prepare?: (item: unknown, fail: (error: unknown) => void) => unknown,
+    ) {
+      const results = new Array<unknown>(items.length)
+      let next = 0
+      let failed = false
+      let failure: unknown
+      const fail = (error: unknown) => {
+        if (failed) return
+        failed = true
+        failure = error
+      }
+      const prepared = prepare ? Array.from(items, (item) => prepare(item, fail)) : [...items]
+      const workers = Array.from({ length: Math.min(concurrency, prepared.length) }, async () => {
+        while (!failed) {
+          const index = next
+          if (index >= prepared.length) return
+          next += 1
+          try {
+            results[index] = await run(prepared[index], index)
+          } catch (error) {
+            fail(error)
+          }
+        }
+      })
+      return Promise.all(workers).then(() => {
+        if (failed) throw failure
+        return results
+      })
+    }
+
+    const helpers: Record<string, unknown> = {
+      parallel: (tasks: unknown) => {
+        if (!Array.isArray(tasks)) throw bindingError("parallel", "orche.parallel expects an array")
+        return workerPool(
+          tasks,
+          Math.min(boot.maxConcurrent, boot.maxPending),
+          async (task) => {
+            if (typeof task === "function") return (task as () => unknown)()
+            const settled = (await task) as PoolSettled
+            if (!settled.ok) return undefined
+            return settled.value
+          },
+          (task, fail) => {
+            if (typeof task === "function") return task
+            return Promise.resolve(task).then(
+              (value): PoolSettled => ({ ok: true, value }),
+              (error): PoolSettled => {
+                fail(error)
+                return { ok: false }
+              },
+            )
+          },
+        )
+      },
+      pipeline: (stages: unknown) => {
+        if (!Array.isArray(stages)) throw bindingError("pipeline", "orche.pipeline expects an array of stages")
+        return async (items: unknown) => {
+          if (!Array.isArray(items)) throw bindingError("pipeline", "orche.pipeline(...) expects an array of items")
+          return workerPool(items, Math.min(boot.maxConcurrent, boot.maxPending), async (item) => {
+            let value: unknown = item
+            for (const stage of stages) {
+              if (typeof stage !== "function") {
+                throw bindingError("pipeline", "orche.pipeline stages must be functions")
+              }
+              try {
+                value = await (stage as (input: unknown) => unknown)(value)
+              } catch {
+                return null
+              }
+              if (value === null) return null
+            }
+            return value
+          })
+        }
+      },
+      log: (...args: unknown[]) => {
+        shim.log(...args)
+      },
+    }
+    for (const [name, helper] of Object.entries(helpers)) {
+      if (!(name in orche)) orche[name] = helper
+    }
+
+    const handleHostLine = (line: string) => {
+      if (finished) return
+      if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+        protocolFailure = "host frame exceeds the size limit"
+        failPending(protocolFailure)
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch {
+        protocolFailure = "host frame is not valid JSON"
+        failPending(protocolFailure)
+        return
+      }
+      if (!isRecord(parsed) || parsed.type !== "reply") {
+        protocolFailure = "host sent an unexpected frame"
+        failPending(protocolFailure)
+        return
+      }
+      const id = parsed.id
+      if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+        protocolFailure = "reply.id must be a safe integer"
+        failPending(protocolFailure)
+        return
+      }
+      const entry = pending.get(id)
+      if (!entry) {
+        protocolFailure = `reply for unknown call id ${id}`
+        failPending(protocolFailure)
+        return
+      }
+      pending.delete(id)
+      if (parsed.ok === true) {
+        entry.resolve((Object.hasOwn(parsed, "value") ? parsed.value : null) as JsonValue)
+        return
+      }
+      if (parsed.ok === false && typeof parsed.message === "string") {
+        entry.reject(bindingError(entry.name, parsed.message))
+        return
+      }
+      protocolFailure = "malformed reply frame"
+      failPending(protocolFailure)
+    }
+
+    const baselineGlobals = pooled ? snapshotGlobals() : undefined
+    const baselineListeners = pooled ? snapshotListeners() : undefined
+    let outcome: { value?: unknown; error?: string } = {}
+    lineHandler = handleHostLine
+    try {
+      if (boot.cwd) process.chdir(boot.cwd)
+      outcome = { value: await new AsyncFunction("orche", "console", boot.program)(orche, shim) }
+    } catch (error) {
+      outcome = { error: messageOf(error) }
+    } finally {
+      finished = true
+      lineHandler = undefined
+      failPending("orchestration run finished")
+    }
+
+    let outputValid = true
+    let doneFrame: Record<string, unknown> = { type: "done" }
+    if (protocolFailure) {
+      outputValid = false
+      doneFrame = { type: "done", error: { kind: "protocol", message: protocolFailure } }
+    } else if (logsOverflow) {
+      outputValid = false
+      doneFrame = {
+        type: "done",
+        error: { kind: "output-limit", message: `console output exceeded ${boot.maxLogBytes} bytes` },
+      }
+    } else if (outcome.error !== undefined) {
+      outputValid = false
+      doneFrame = { type: "done", error: { kind: "exception", message: outcome.error } }
+    } else if (outcome.value !== undefined) {
+      const encoded = encodeResult(outcome.value)
+      if (!encoded.ok) {
+        outputValid = false
+        doneFrame = {
+          type: "done",
+          error: { kind: "invalid-output", message: `program result is not lossless JSON: ${encoded.message}` },
+        }
+      } else if (Buffer.byteLength(encoded.text, "utf8") > boot.maxResultBytes) {
+        outputValid = false
+        doneFrame = {
+          type: "done",
+          error: { kind: "output-limit", message: `program result exceeded ${boot.maxResultBytes} bytes` },
+        }
+      } else {
+        doneFrame = { type: "done", value: JSON.parse(encoded.text) }
+      }
+    }
+
+    let restoredCwd = true
+    if (pooled && outputValid) {
+      try {
+        process.chdir(initialCwd)
+      } catch {
+        restoredCwd = false
+      }
+    }
+
+    const reusable =
+      pooled &&
+      outputValid &&
+      restoredCwd &&
+      runCount < MAX_POOL_RUNS &&
+      !stdinEnded &&
+      baselineGlobals !== undefined &&
+      sameGlobals(baselineGlobals) &&
+      baselineListeners !== undefined &&
+      sameListeners(baselineListeners) &&
+      process.memoryUsage().rss < MAX_POOL_RSS_BYTES
+
+    await emit(doneFrame)
+    await writeChain
+
+    if (reusable) continue
+
+    reader.close()
+    void pump.catch(() => {})
+    return process.exit(0)
   }
-  if (Buffer.byteLength(encoded.text, "utf8") > boot.maxResultBytes) {
-    return finish({
-      type: "done",
-      error: { kind: "output-limit", message: `program result exceeded ${boot.maxResultBytes} bytes` },
-    })
-  }
-  return finish({ type: "done", value: JSON.parse(encoded.text) })
 }
 
 await main()

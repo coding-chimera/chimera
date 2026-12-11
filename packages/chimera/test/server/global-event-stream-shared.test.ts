@@ -201,6 +201,42 @@ describe("shared global event stream", () => {
     }
   })
 
+  test("flushes only the matching session when a session-scoped non-delta event arrives", async () => {
+    const hub = createSharedGlobalEventStream({ heartbeatIntervalMs: 0, deltaMergeWindowMs: 40 })
+    const a = subscribe(hub)
+    try {
+      await nextFrame(a)
+      emitDelta("s1-a", { sessionID: "ses_1", partID: "prt_1" })
+      emitDelta("s2-a", { sessionID: "ses_2", partID: "prt_2" })
+
+      GlobalBus.emit("event", {
+        directory: "/workspace",
+        payload: {
+          type: "message.part.updated",
+          properties: {
+            part: { sessionID: "ses_2", messageID: "msg_2", id: "prt_2" },
+          },
+        },
+      })
+
+      emitDelta("s1-b", { sessionID: "ses_1", partID: "prt_1" })
+
+      // ses_2's delta flushes immediately ahead of ses_2's non-delta event, while
+      // ses_1 keeps coalescing across the full 40ms window.
+      expect(decodeFrame(await nextFrame(a)).payload).toMatchObject({
+        type: "message.part.delta",
+        properties: { sessionID: "ses_2", delta: "s2-a" },
+      })
+      expect(decodeFrame(await nextFrame(a)).payload.type).toBe("message.part.updated")
+      expect(decodeFrame(await nextFrame(a)).payload).toMatchObject({
+        type: "message.part.delta",
+        properties: { sessionID: "ses_1", delta: "s1-as1-b" },
+      })
+    } finally {
+      a.close()
+    }
+  })
+
   test("forwards every delta untouched when coalescing is disabled", async () => {
     const hub = createSharedGlobalEventStream({ heartbeatIntervalMs: 0, deltaMergeWindowMs: 0 })
     const a = subscribe(hub)

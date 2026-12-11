@@ -152,7 +152,27 @@ export function isPersisted(input: unknown): input is Persisted {
 
 export function forPersistence(tool: string, metadata: Record<string, unknown>) {
   const value = envelope(tool, metadata)
-  return value ? { [KEY]: value } satisfies Persisted : metadata
+  if (value) return { [KEY]: value } satisfies Persisted
+  if (
+    tool === "apply_patch" &&
+    typeof metadata.diff === "string" &&
+    Array.isArray(metadata.files) &&
+    metadata.files.length > 0 &&
+    metadata.files.every((file) => isRecord(file) && typeof file.patch === "string")
+  ) {
+    const { diff: _duplicate, ...rest } = metadata
+    return rest
+  }
+  if (
+    tool === "ast_edit" &&
+    typeof metadata.diff === "string" &&
+    Array.isArray(metadata.filediffs) &&
+    metadata.filediffs.length > 1
+  ) {
+    const { diff: _duplicate, ...rest } = metadata
+    return rest
+  }
+  return metadata
 }
 
 export async function recover(input: unknown): Promise<Recovery> {

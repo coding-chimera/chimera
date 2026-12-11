@@ -9,7 +9,7 @@ import { WithInstance } from "../../src/project/with-instance"
 import { Plugin } from "../../src/plugin/index"
 import { ModelsDev } from "@/provider/models"
 import { Auth } from "@/auth"
-import { snapshot } from "../../src/provider/models-snapshot.js"
+import { parseSnapshot } from "../../src/provider/models-snapshot.js"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { ProviderID, ModelID } from "../../src/provider/schema"
@@ -901,7 +901,7 @@ test("known model metadata lookup normalizes provider-prefixed GPT-5.5 ids", () 
 })
 
 test("known model metadata lookup resolves GPT-5.6 snapshot metadata", () => {
-  const openai = (snapshot as Record<string, ModelsDev.Provider>).openai
+  const openai = (parseSnapshot() as Record<string, ModelsDev.Provider>).openai
   const model = Provider.findKnownModelMetadata(
     { openai: Provider.fromModelsDevProvider(openai) },
     "openai/gpt-5.6-sol",

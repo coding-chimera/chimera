@@ -2,6 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import { Server } from "../../src/server/server"
+import { AppRuntime } from "../../src/composition/app-runtime"
+import { InstanceStore } from "../../src/project/instance-store"
+import { ModelsDev } from "../../src/provider/models"
 import { PtyPaths } from "../../src/server/routes/instance/httpapi/groups/pty"
 import { withTimeout } from "../../src/util/timeout"
 import { resetDatabase } from "../fixture/db"
@@ -320,4 +323,26 @@ describe("HttpApi Server.listen", () => {
       }
     })
   }
+
+  test("shares AppRuntime memoMap across HTTP listeners without tearing down singletons on listener stop", async () => {
+    const storeBefore = await AppRuntime.runPromise(InstanceStore.Service)
+    const modelsBefore = await AppRuntime.runPromise(ModelsDev.Service)
+    const first = await startListener("effect-httpapi")
+    const second = await startListener("effect-httpapi")
+    try {
+      const [r1, r2] = await Promise.all([
+        fetch(new URL("/global/health", first.url), { headers: { authorization: authorization() } }),
+        fetch(new URL("/global/health", second.url), { headers: { authorization: authorization() } }),
+      ])
+      expect(r1.status).toBe(200)
+      expect(r2.status).toBe(200)
+    } finally {
+      await stop(second, "timed out cleaning up second listener").catch(() => undefined)
+      await stop(first, "timed out cleaning up first listener").catch(() => undefined)
+    }
+    const storeAfter = await AppRuntime.runPromise(InstanceStore.Service)
+    const modelsAfter = await AppRuntime.runPromise(ModelsDev.Service)
+    expect(storeAfter).toBe(storeBefore)
+    expect(modelsAfter).toBe(modelsBefore)
+  })
 })

@@ -22,7 +22,7 @@ export const Info = Schema.Struct({
   closeout: Schema.Array(Schema.String),
 })
   .annotate({ identifier: "WorkBrief" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
 
 export const Event = {

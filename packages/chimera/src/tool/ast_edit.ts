@@ -2346,7 +2346,8 @@ export const AstEditTool = Tool.define(
                 deletions += fileDeletions
                 filediffs.push({
                   file: rec.filePath,
-                  patch: rec.diff,
+                  // Single-file mutations already store the unified patch in `metadata.diff`.
+                  patch: multiple ? rec.diff : "",
                   additions: fileAdditions,
                   deletions: fileDeletions,
                 })

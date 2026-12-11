@@ -43,13 +43,13 @@ afterEach(() => {
   restoreEnv()
 })
 
-test("the default per-origin cap aligns with delegation.max_concurrent (128)", () => {
+test("the default per-origin cap aligns with delegation.max_concurrent (256)", () => {
   delete process.env.OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS
-  expect(DEFAULT_MAX_CONNECTIONS).toBe(128)
-  expect(ConfigDelegation.DEFAULT_MAX_CONCURRENT).toBe(128)
+  expect(DEFAULT_MAX_CONNECTIONS).toBe(256)
+  expect(ConfigDelegation.DEFAULT_MAX_CONCURRENT).toBe(256)
   expect(DEFAULT_MAX_CONNECTIONS).toBe(ConfigDelegation.DEFAULT_MAX_CONCURRENT)
   // The provider resolves its default from delegation.max_concurrent.
-  expect(resolveMaxConnections(undefined, ConfigDelegation.DEFAULT_MAX_CONCURRENT)).toBe(128)
+  expect(resolveMaxConnections(undefined, ConfigDelegation.DEFAULT_MAX_CONCURRENT)).toBe(256)
   // Explicit config and env still win.
   expect(resolveMaxConnections(64, ConfigDelegation.DEFAULT_MAX_CONCURRENT)).toBe(64)
   process.env.OPENCODE_PROVIDER_HTTP_MAX_CONNECTIONS = "12"

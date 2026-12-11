@@ -34,7 +34,7 @@ export class Note extends Schema.Class<Note>("MemoryNote")({
   timeCreated: Schema.Number,
   timeUpdated: Schema.Number,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class ScopeStats extends Schema.Class<ScopeStats>("MemoryScopeStats")({
@@ -50,7 +50,7 @@ export class ScopeStats extends Schema.Class<ScopeStats>("MemoryScopeStats")({
   }),
   jobs: Schema.Record(Schema.String, Schema.Number),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class Status extends Schema.Class<Status>("MemoryStatus")({
@@ -62,51 +62,57 @@ export class Status extends Schema.Class<Status>("MemoryStatus")({
   global: Schema.optional(ScopeStats),
   project: Schema.optional(ScopeStats),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
+let statusQueryZod: z.ZodObject<{ scope: z.ZodOptional<z.ZodEnum<{ global: "global"; project: "project"; all: "all" }>> }> | undefined
 export class StatusQuery extends Schema.Class<StatusQuery>("MemoryStatusQuery")({
   scope: Schema.optional(StatusScope),
 }) {
-  static readonly zod = z.object({ scope: z.enum(["global", "project", "all"]).optional() })
+  static get zod() {
+    return (statusQueryZod ??= z.object({ scope: z.enum(["global", "project", "all"]).optional() }))
+  }
 }
 
+let notesQueryZod: z.ZodObject<{ scope: z.ZodOptional<z.ZodEnum<{ global: "global"; project: "project" }>> }> | undefined
 export class NotesQuery extends Schema.Class<NotesQuery>("MemoryNotesQuery")({
   scope: Schema.optional(Scope),
 }) {
-  static readonly zod = z.object({ scope: z.enum(["global", "project"]).optional() })
+  static get zod() {
+    return (notesQueryZod ??= z.object({ scope: z.enum(["global", "project"]).optional() }))
+  }
 }
 
 export class CreateInput extends Schema.Class<CreateInput>("MemoryCreateInput")({
   text: Schema.String,
   scope: Schema.optional(Scope),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class UpdateInput extends Schema.Class<UpdateInput>("MemoryUpdateInput")({
   text: Schema.String,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class ResetInput extends Schema.Class<ResetInput>("MemoryResetInput")({
   scope: Scope,
   confirm: Schema.Literal(true),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class RebuildInput extends Schema.Class<RebuildInput>("MemoryRebuildInput")({
   scope: Scope,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class DeleteResult extends Schema.Class<DeleteResult>("MemoryDeleteResult")({
   deleted: Schema.Literal(true),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class ResetResult extends Schema.Class<ResetResult>("MemoryResetResult")({
@@ -117,7 +123,7 @@ export class ResetResult extends Schema.Class<ResetResult>("MemoryResetResult")(
   stage2Jobs: Schema.Number,
   sessions: Schema.Number,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class ImportResult extends Schema.Class<ImportResult>("MemoryImportResult")({
@@ -125,14 +131,14 @@ export class ImportResult extends Schema.Class<ImportResult>("MemoryImportResult
   skipped: Schema.Number,
   total: Schema.Number,
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class RebuildResult extends Schema.Class<RebuildResult>("MemoryRebuildResult")({
   scope: Scope,
   queued: Schema.Literal(true),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class BadRequestError extends Schema.ErrorClass<BadRequestError>("MemoryBadRequestError")(
@@ -142,7 +148,7 @@ export class BadRequestError extends Schema.ErrorClass<BadRequestError>("MemoryB
   },
   { httpApiStatus: 400 },
 ) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export class NotFoundError extends Schema.ErrorClass<NotFoundError>("MemoryNotFoundError")(
@@ -152,7 +158,7 @@ export class NotFoundError extends Schema.ErrorClass<NotFoundError>("MemoryNotFo
   },
   { httpApiStatus: 404 },
 ) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export type Error = BadRequestError | NotFoundError

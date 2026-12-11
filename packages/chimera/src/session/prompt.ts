@@ -257,9 +257,27 @@ function historyPrefixKey(input: {
 export type HistoryPrefixCache = {
   key: string
   modelMsgs: ModelMessage[]
-  text: string
+  chars: number
+  bytes: number
   hash: string
   length: number
+}
+
+const HISTORY_PREFIX_CACHE_MAX_BYTES = 512 * 1024
+const SHELL_CMD_MAX_OUTPUT_CHARS = 256 * 1024
+const SHELL_CMD_UPDATE_INTERVAL_MS = 250
+const SHELL_CMD_TRUNCATION_PREFIX = "...(output truncated)...\n"
+
+function prefixHasLazyPdf(prefix: MessageV2.WithParts[]) {
+  return prefix.some((msg) =>
+    msg.parts.some((part) => {
+      if (part.type === "file" && part.mime === "application/pdf" && part.url.startsWith("file://")) return true
+      if (part.type === "tool" && part.state.status === "completed" && !part.state.time.compacted) {
+        return part.state.attachments?.some((a) => a.mime === "application/pdf" && a.url.startsWith("file://")) ?? false
+      }
+      return false
+    }),
+  )
 }
 
 // Resolve the history prefix for one step. On a key hit the cached
@@ -287,7 +305,8 @@ export const resolveHistoryPrefix = Effect.fnUntraced(function* (input: {
   const cache: HistoryPrefixCache = {
     key,
     modelMsgs: history,
-    text,
+    chars: text.length,
+    bytes: Buffer.byteLength(text),
     hash: createHash("sha256").update(text).digest("hex").slice(0, 16),
     length: SessionProcessor.serializeLength(history),
   }
@@ -347,7 +366,7 @@ const RUNTIME_CONTEXT_STORE_ARTIFACTS = [
   "obligations.json",
   "oracle-results.jsonl",
 ]
-const RUNTIME_CONTEXT_CACHE_MAX = 256
+const RUNTIME_CONTEXT_CACHE_MAX = 1024
 
 function runtimeContextStoreFiles(root: string) {
   const info = getGraphDataRootInfo(root)
@@ -651,10 +670,15 @@ export const layer = Layer.effect(
       const signature = yield* runtimeContextStoreSignature(input.sessionID)
       const cached = runtimeContextStoreCache.get(input.sessionID)
       const store = cached?.signature === signature ? cached : undefined
+      if (store) {
+        runtimeContextStoreCache.delete(input.sessionID)
+        runtimeContextStoreCache.set(input.sessionID, store)
+      }
       const [workBriefSuffix, chimeraContextSuffix] = store
         ? [store.workBrief, store.chimera]
         : yield* Effect.all([workBrief.render(input.sessionID), chimeraPromptContext.render(input.sessionID, sessions)])
       if (!store) {
+        runtimeContextStoreCache.delete(input.sessionID)
         runtimeContextStoreCache.set(input.sessionID, {
           signature,
           workBrief: workBriefSuffix,
@@ -688,7 +712,7 @@ export const layer = Layer.effect(
         const backgroundEnabled =
           bgCfg.delegation?.background_subagents ?? ConfigDelegation.DEFAULT_BACKGROUND_SUBAGENTS
         if (!backgroundEnabled) return undefined
-        const running = (yield* jobs.list()).filter(
+        const running = (yield* jobs.listLive()).filter(
           (job) =>
             job.status === "running" &&
             job.ownerSessionId === input.sessionID &&
@@ -892,15 +916,19 @@ export const layer = Layer.effect(
       sessionID: SessionID
       session: Session.Info
       lastUser: MessageV2.User
-      messages: MessageV2.WithParts[]
+      messages?: MessageV2.WithParts[]
+      turnOwner?: { info: MessageV2.User; isGoalContinuation: boolean }
       productive?: boolean
     }) {
       // Subagent sessions never auto-continue: the goal belongs to the root session.
       if (input.session.parentID) return false
       // The turn owner (not `lastUser`, which may be an appended runtime-context
       // message) carries the user intent the continuation streak is measured on.
-      const turnOwner = turnOwnerMessage(input.messages)
-      const owner = turnOwner?.info.role === "user" ? turnOwner.info : input.lastUser
+      const matched = input.turnOwner ? undefined : input.messages ? turnOwnerMessage(input.messages) : undefined
+      const resolvedOwner =
+        input.turnOwner ??
+        (matched ? { info: matched.info, isGoalContinuation: matched.parts.some(isGoalContinuationPart) } : undefined)
+      const owner = resolvedOwner?.info ?? input.lastUser
       // Structured-output requests are one-shot flows; do not extend them.
       if (owner.format?.type === "json_schema") return false
       if (!(yield* goal.get(input.sessionID))) return false
@@ -927,7 +955,7 @@ export const layer = Layer.effect(
       // invisible here, exactly as in the idle-release gate.
       if ((yield* activity.ownedActiveJobs(input.sessionID)).length > 0) return false
 
-      if (turnOwner && turnOwner.parts.some(isGoalContinuationPart)) {
+      if (resolvedOwner?.isGoalContinuation) {
         // The loop-top exit caller passes the productivity it already derived
         // from its fresh snapshot; the stop/blocked caller omits it because
         // handle.message parts are missing from the stale snapshot and need a re-read.
@@ -937,11 +965,13 @@ export const layer = Layer.effect(
         // caller omits it because handle.message parts are missing from the stale
         // snapshot, so one re-read serves both.
         const snapshot =
-          input.productive === undefined ? yield* MessageV2.filterCompactedEffect(input.sessionID) : input.messages
+          input.productive === undefined || !input.messages
+            ? yield* MessageV2.filterCompactedEffect(input.sessionID)
+            : input.messages
         yield* goal.recordContinuation({
           sessionID: input.sessionID,
-          productive: input.productive ?? turnMadeToolCalls(snapshot, turnOwner.info.id),
-          toolOutcomes: turnToolOutcomes(snapshot, turnOwner.info.id),
+          productive: input.productive ?? turnMadeToolCalls(snapshot, resolvedOwner.info.id),
+          toolOutcomes: turnToolOutcomes(snapshot, resolvedOwner.info.id),
         })
       } else {
         yield* goal.resetContinuation(input.sessionID)
@@ -1030,6 +1060,7 @@ export const layer = Layer.effect(
     // kickGoalContinuation make even a spurious arm a no-op. Passive reads that
     // do not enter the live runtime (GET .../goal, status probes, SSE attach)
     // never arm, so viewing goal state alone does not start work.
+    const GOAL_RESUME_ARMED_MAX = 1024
     const goalResumeArmed = yield* InstanceState.make(
       Effect.fn("SessionPrompt.goalResumeArmed")(function* () {
         return new Set<SessionID>()
@@ -1039,6 +1070,10 @@ export const layer = Layer.effect(
       const armed = yield* InstanceState.get(goalResumeArmed)
       if (armed.has(sessionID)) return false
       armed.add(sessionID)
+      if (armed.size > GOAL_RESUME_ARMED_MAX) {
+        const oldest = armed.values().next().value
+        if (oldest !== undefined) armed.delete(oldest)
+      }
       return yield* kickGoalContinuation(sessionID).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("goal resume-on-open kick failed", {
@@ -1283,16 +1318,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "failToolCall">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
+      remoteCompaction?: MessageV2.RemoteCompactionReplay
       abort: AbortSignal
       onPolicyViolation?: (error: AstraToolPolicyViolation) => void
     }) {
       using _ = log.time("resolveTools")
-      const { agent, model, session, processor, bypassAgentCheck, messages } = input
+      const { agent, model, session, processor, bypassAgentCheck, remoteCompaction } = input
+      const rootAbort = input.abort
+      const onPolicyViolation = input.onPolicyViolation
       const tools: Record<string, AITool> = {}
       const run = yield* runner()
       const promptOps = yield* ops()
       const toolAbortGraceMs = 1000
-      const contextMessages = toolContextMessages(messages)
+      const contextMessages = toolContextMessages(input.messages)
+      const compactionTime = latestCompactionTime(input.messages)
       // Tool-visibility snapshot for gates that must know whether a companion
       // tool is callable (the predesign mutation gate must not require
       // chimera_predesign from an agent denied that tool). Computed here — the
@@ -1304,12 +1343,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           "chimera_predesign",
         )
 
-      const context = (args: any, options: ToolExecutionOptions): Tool.Context => ({
+      const context = (
+        args: any,
+        options: ToolExecutionOptions,
+        readDedupLoader?: () => Effect.Effect<MessageV2.WithParts[]>,
+      ): Tool.Context => ({
         sessionID: session.id,
-        abort: options.abortSignal ? AbortSignal.any([input.abort, options.abortSignal]) : input.abort,
+        abort: options.abortSignal ? AbortSignal.any([rootAbort, options.abortSignal]) : rootAbort,
         messageID: processor.message.id,
         callID: options.toolCallId,
-        extra: { model, bypassAgentCheck, promptOps, readDedupMessages: messages, chimeraPredesignAvailable },
+        extra: {
+          model,
+          bypassAgentCheck,
+          promptOps,
+          ...(readDedupLoader ? { readDedupLoader } : {}),
+          chimeraPredesignAvailable,
+        },
         agent: agent.name,
         messages: contextMessages,
         metadata: (val) =>
@@ -1374,7 +1423,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // A tool policy violation is terminal for the run. Abort the shared
               // tool signal so sibling calls stop too; the tool itself only
               // throws the marker and never aborts synchronously.
-              if (AstraToolPolicyViolation.is(failure)) input.onPolicyViolation?.(failure)
+              if (AstraToolPolicyViolation.is(failure)) onPolicyViolation?.(failure)
               return yield* Effect.failCause(cause)
             }),
           ),
@@ -1391,7 +1440,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // across that boundary anyway, so the schema bytes are free).
       const revealedDeferred = yield* toolSearch.revealed(session.id)
       const revealTimes = yield* toolSearch.revealTimes(session.id)
-      const compactionTime = latestCompactionTime(messages)
       const deferredHidden: string[] = []
       const revealedCallable: Record<string, AITool> = {}
       // Wire JSON schema per deferred tool, so the OpenAI-native tool_search
@@ -1411,11 +1459,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           deferredHidden.push(item.id)
           continue
         }
+        const readDedupLoader =
+          item.id === "read"
+            ? () =>
+                SessionHistoryView.scanCompactionView(
+                  session.id,
+                  remoteCompaction === "text" ? { remoteCompaction: "text" } : undefined,
+                ).pipe(Effect.map((scan) => scan.messages))
+            : undefined
         const built = tool({
           description: item.description,
           inputSchema: jsonSchema(schema),
           execute(args, options) {
-            const ctx = context(args, options)
+            const ctx = context(args, options, readDedupLoader)
             return run.promise(
               executeGuarded(
                 options.toolCallId,
@@ -1887,7 +1943,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           abort: taskAbort.signal,
           callID: part.callID,
           extra: { bypassAgentCheck: true, promptOps },
-          messages: msgs,
+          messages: toolContextMessages(msgs),
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
               part = yield* sessions.updatePart({
@@ -2088,10 +2144,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const sh = Shell.preferred(cfg.shell)
           const args = Shell.args(sh, input.command, cwd)
           let output = ""
+          let outputTruncated = false
+          let lastUpdatedAt = 0
           let aborted = false
 
           const finish = Effect.uninterruptible(
             Effect.gen(function* () {
+              if (outputTruncated && !output.startsWith(SHELL_CMD_TRUNCATION_PREFIX)) {
+                output = SHELL_CMD_TRUNCATION_PREFIX + output
+              }
               if (aborted) {
                 output += "\n\n" + ["<metadata>", "User aborted the command", "</metadata>"].join("\n")
               }
@@ -2138,8 +2199,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* Stream.runForEach(Stream.decodeText(handle.all), (chunk) =>
                 Effect.gen(function* () {
                   output += chunk
-                  if (part.state.status === "running") {
-                    part.state.metadata = { output, description: "" }
+                  if (output.length > SHELL_CMD_MAX_OUTPUT_CHARS) {
+                    output = output.slice(-SHELL_CMD_MAX_OUTPUT_CHARS)
+                    outputTruncated = true
+                  }
+                  const now = Date.now()
+                  if (part.state.status === "running" && (lastUpdatedAt === 0 || now - lastUpdatedAt >= SHELL_CMD_UPDATE_INTERVAL_MS)) {
+                    lastUpdatedAt = now
+                    part.state.metadata = {
+                      output: outputTruncated ? SHELL_CMD_TRUNCATION_PREFIX + output : output,
+                      description: "",
+                    }
                     yield* sessions.updatePart(part)
                   }
                 }),
@@ -3187,8 +3257,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // One bounded session scan per step: the boundary scan stops pulling
           // from the pruned newest-first stream at the first valid compaction
           // boundary instead of materializing the whole session.
-          const scan = yield* SessionHistoryView.scanCompactionView(sessionID)
-          let msgs = scan.messages
+          let { messages: msgs, hasRemoteCompaction } = yield* SessionHistoryView.scanCompactionView(sessionID)
           let loopState = inspectLoopMessages(msgs)
 
           if (!loopState.lastUser) throw new Error("No user message found in stream. This should never happen.")
@@ -3202,7 +3271,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // and replay is "text" by definition, so the targeted lock scan (a
           // second session read) is skipped entirely. Parts below the active
           // boundary cannot affect either view.
-          const hasRemoteCompaction = scan.hasRemoteCompaction
           const remoteCompactionTurnKey = loopState.lastUser.id
           const cachedRemoteCompaction =
             remoteCompactionCache?.turnKey === remoteCompactionTurnKey ? remoteCompactionCache.value : undefined
@@ -3285,11 +3353,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           if (task && task.parentID !== lastUser.id) {
             log.warn("skipping stale task", { lastUserID: lastUser.id, parentID: task.parentID, task: task.part.type })
           } else if (task?.part.type === "subtask") {
-            yield* handleSubtask({ task: task.part, model, lastUser, sessionID, session, msgs })
+            historyPrefixCache = undefined
+            const subtaskMsgs = msgs
+            msgs = []
+            yield* handleSubtask({ task: task.part, model, lastUser, sessionID, session, msgs: subtaskMsgs })
             continue
           } else if (task?.part.type === "compaction") {
+            historyPrefixCache = undefined
+            const compactionMsgs = msgs
+            msgs = []
             const result = yield* compaction.process({
-              messages: msgs,
+              messages: compactionMsgs,
               parentID: task.parentID,
               sessionID,
               auto: task.part.auto,
@@ -3380,10 +3454,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               : undefined,
           })
 
+          const activeMsgs = msgs
+          msgs = []
           const toolAbort = new AbortController()
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
-            const lastUserMsg = msgs.findLast(realUser)
+            let stepMsgs = activeMsgs
+            const lastUserMsg = stepMsgs.findLast(realUser)
             const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
+            const ownerMessage = turnOwnerMessage(stepMsgs)
+            const stopTurnOwner = ownerMessage
+              ? { info: ownerMessage.info, isGoalContinuation: ownerMessage.parts.some(isGoalContinuationPart) }
+              : undefined
 
             const { tools, deferredHidden, revealedCallable, nativeToolSearch } = yield* resolveTools({
               agent,
@@ -3392,7 +3473,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               tools: lastUser.tools,
               processor: handle,
               bypassAgentCheck,
-              messages: msgs,
+              messages: stepMsgs,
+              remoteCompaction,
               abort: toolAbort.signal,
               onPolicyViolation: (error) => toolAbort.abort(error),
             })
@@ -3435,7 +3517,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
             }
 
-            yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+            yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: stepMsgs })
 
             const turnKey = lastUser.id
             const cachedInstructions = instructionsCache?.turnKey === turnKey ? instructionsCache.value : undefined
@@ -3454,18 +3536,27 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ),
               sys.mcp(agent, session.permission),
             ])
-            const currentUserIndex = msgs.findIndex((m) => m.info.id === lastUser.id)
-            const splitModelMsgs = yield* Effect.gen(function* () {
+            const currentUserIndex = stepMsgs.findIndex((m) => m.info.id === lastUser.id)
+            let splitModelMsgs:
+              | {
+                  history: ModelMessage[]
+                  historyStats: { chars: number; bytes: number; hash: string; length: number } | undefined
+                  runtime: ModelMessage[]
+                  memory: ModelMessage[]
+                  current: ModelMessage[]
+                }
+              | undefined = yield* Effect.gen(function* () {
+              const currentMsgs = stepMsgs
               if (currentUserIndex === -1) {
                 return {
                   history: [] as ModelMessage[],
-                  historyStats: undefined as { text: string; hash: string; length: number } | undefined,
+                  historyStats: undefined,
                   runtime: [] as ModelMessage[],
                   memory: memoryContext ? [memoryContext.message] : [],
-                  current: yield* MessageV2.toModelMessagesEffect(msgs, model, { remoteCompaction }),
+                  current: yield* MessageV2.toModelMessagesEffect(currentMsgs, model, { remoteCompaction }),
                 }
               }
-              const prefix = msgs.slice(0, currentUserIndex)
+              const prefix = currentMsgs.slice(0, currentUserIndex)
               // A plugin implementing the message-transform hook may rewrite a
               // history text part in place (same id, same length), which the cheap
               // content-length key cannot detect. Disable cross-step reuse whenever
@@ -3476,23 +3567,34 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 (hook) =>
                   typeof (hook as Record<string, unknown>)["experimental.chat.messages.transform"] === "function",
               )
+              const lazyPdfPrefix = prefixHasLazyPdf(prefix)
               const resolved = yield* resolveHistoryPrefix({
-                cache: historyMutable ? undefined : historyPrefixCache,
+                cache: historyMutable || lazyPdfPrefix ? undefined : historyPrefixCache,
                 prefix,
                 index: currentUserIndex,
                 model,
                 remoteCompaction,
                 convert: () => MessageV2.toModelMessagesEffect(prefix, model, { remoteCompaction }),
               })
-              if (!historyMutable) historyPrefixCache = resolved.cache
+              if (historyMutable || lazyPdfPrefix || resolved.cache.bytes > HISTORY_PREFIX_CACHE_MAX_BYTES) {
+                historyPrefixCache = undefined
+              } else {
+                historyPrefixCache = resolved.cache
+              }
               return {
                 history: resolved.history,
-                historyStats: { text: resolved.cache.text, hash: resolved.cache.hash, length: resolved.cache.length },
+                historyStats: {
+                  chars: resolved.cache.chars,
+                  bytes: resolved.cache.bytes,
+                  hash: resolved.cache.hash,
+                  length: resolved.cache.length,
+                },
                 runtime: [] as ModelMessage[],
                 memory: memoryContext ? [memoryContext.message] : [],
-                current: yield* MessageV2.toModelMessagesEffect(msgs.slice(currentUserIndex), model, { remoteCompaction }),
+                current: yield* MessageV2.toModelMessagesEffect(currentMsgs.slice(currentUserIndex), model, { remoteCompaction }),
               }
             })
+            stepMsgs = []
             const modelMsgs = [...splitModelMsgs.history, ...splitModelMsgs.memory, ...splitModelMsgs.current]
             const system = [
               ...env,
@@ -3532,6 +3634,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   historyCount: splitModelMsgs.history.length,
                 }
               : undefined
+            splitModelMsgs = undefined
             const result = yield* handle.process({
               user: lastUser,
               agent,
@@ -3642,7 +3745,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // "continue" and its newer id makes the loop-top exit check skip
               // next iteration, so this turn is recorded once (the loop-top
               // site above will not see it again).
-              if (yield* tryGoalContinuation({ sessionID, session, lastUser, messages: msgs }))
+              if (yield* tryGoalContinuation({ sessionID, session, lastUser, turnOwner: stopTurnOwner }))
                 return "continue" as const
               return "break" as const
             }
@@ -3664,6 +3767,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           continue
         }
 
+        historyPrefixCache = undefined
         yield* finalizeNativeStructuredOutput({ sessionID, session })
         yield* compaction.prune({ sessionID }).pipe(Effect.ignore, Effect.forkIn(scope))
         return yield* lastAssistant(sessionID)
@@ -4188,14 +4292,14 @@ export const PromptInput = Schema.Struct({
       MessageV2.SubtaskPartInput,
     ]).annotate({ discriminator: "type" }),
   ),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type PromptInput = Schema.Schema.Type<typeof PromptInput>
 
 export class LoopInput extends Schema.Class<LoopInput>("SessionPrompt.LoopInput")({
   sessionID: SessionID,
   client: Schema.optional(Session.Client),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export const ShellInput = Schema.Struct({
@@ -4204,7 +4308,7 @@ export const ShellInput = Schema.Struct({
   agent: Schema.String,
   model: Schema.optional(ModelRef),
   command: Schema.String,
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ShellInput = Schema.Schema.Type<typeof ShellInput>
 
 export const CommandInput = Schema.Struct({
@@ -4232,7 +4336,7 @@ export const CommandInput = Schema.Struct({
       ]).annotate({ discriminator: "type" }),
     ),
   ),
-}).pipe(withStatics((s) => ({ zod: zod(s) })))
+}).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type CommandInput = Schema.Schema.Type<typeof CommandInput>
 
 /** @internal Exported for testing */

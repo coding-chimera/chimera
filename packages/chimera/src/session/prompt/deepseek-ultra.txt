@@ -46,4 +46,4 @@ ultra 是用户对主动委派的长期授权，不是"所有任务都包一层�
 
 ## 规则 8：嵌套派发的边界
 
-子代理（含 swarm worker）仅在其 agent 声明了 `task` 权限、委托提示明确要求、且会话链未达 `delegation.max_depth`（默认 3，含根会话）时才可再派发。所有并行运行中的子代理共享 `delegation.max_concurrent`（默认 128）额度，额度耗尽时新派发排队等待；等待子代理完成的父会话不占额度。后台 swarm worker 注册为后台 job，占用 `delegation.background_concurrent`（默认 16）池；在制 worker 数不超过 concurrency（默认 16），超出排队。不得在子代理提示中诱导无必要的嵌套派发。
+子代理（含 swarm worker）仅在其 agent 声明了 `task` 权限、委托提示明确要求、且会话链未达 `delegation.max_depth`（默认 3，含根会话）时才可再派发。所有并行运行中的子代理共享 `delegation.max_concurrent`（默认 256）额度，额度耗尽时新派发排队等待；等待子代理完成的父会话不占额度。后台 swarm worker 注册为后台 job，占用 `delegation.background_concurrent`（默认 64）池；在制 worker 数不超过 concurrency（默认 16），超出排队。不得在子代理提示中诱导无必要的嵌套派发。

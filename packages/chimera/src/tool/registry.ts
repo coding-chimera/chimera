@@ -111,26 +111,38 @@ type ReadDef = Tool.InferDef<typeof ReadTool>
 // rather than a fixed time window, so unchanged inputs never force a rebuild;
 // speed evidence has no revision counter and rides a coarse bucket in the runtime.
 
+const TASK_DESCRIPTION_CACHE_MAX = 32
+const TOOL_LIST_CACHE_MAX = 64
+const objectIds = new WeakMap<object, number>()
+let nextObjectId = 1
+
+function objectId(value: object | null | undefined) {
+  if (!value || typeof value !== "object") return 0
+  const existing = objectIds.get(value)
+  if (existing !== undefined) return existing
+  const id = nextObjectId++
+  objectIds.set(value, id)
+  return id
+}
+
 type CachedTaskDescription = {
-  permission: Agent.Info["permission"]
-  config: Config.Info
-  revision: SubagentModelSchedulingRuntime.SchedulingRevision
+  permissionID: number
+  configID: number
+  providersID: number
+  routingRevision: number
+  speedBucket: number
   deferred: Deferred.Deferred<string>
 }
 
 type CachedToolList = {
-  permission: Agent.Info["permission"]
-  config: Config.Info
-  hooks: Effect.Success<ReturnType<Plugin.Interface["list"]>>
-  revision: SubagentModelSchedulingRuntime.SchedulingRevision
+  permissionID: number
+  configID: number
+  hooksID: number
+  providersID: number
+  routingRevision: number
+  speedBucket: number
   value: Tool.Def[]
 }
-
-const sameSchedulingRevision = (
-  a: SubagentModelSchedulingRuntime.SchedulingRevision,
-  b: SubagentModelSchedulingRuntime.SchedulingRevision,
-) =>
-  a.providers === b.providers && a.routingRevision === b.routingRevision && a.speedBucket === b.speedBucket
 
 type State = {
   custom: Tool.Def[]
@@ -215,6 +227,63 @@ export const layer = Layer.effect(
     const agent = yield* Agent.Service
     const scheduling = yield* SubagentModelSchedulingRuntime.make
 
+    const staticToolsCached = yield* Effect.cached(
+      Effect.all({
+        invalid: Tool.init(invalid),
+        read: Tool.init(read),
+        glob: Tool.init(globtool),
+        grep: Tool.init(greptool),
+        edit: Tool.init(edit),
+        write: Tool.init(writetool),
+        astEdit: Tool.init(astedit),
+        workbrief: Tool.init(workbrief),
+        toolSearch: Tool.init(toolSearchTool),
+        goalGet: Tool.init(goalGet),
+        goalCreate: Tool.init(goalCreate),
+        goalUpdate: Tool.init(goalUpdate),
+        orchestrate: Tool.init(orchestrate),
+        taskCancel: Tool.init(taskCancel),
+        procNotify: Tool.init(procNotify),
+        fetch: Tool.init(webfetch),
+        todo: Tool.init(todo),
+        search: Tool.init(websearch),
+        browserOpen: Tool.init(browserOpen),
+        browserSnapshot: Tool.init(browserSnapshot),
+        browserClick: Tool.init(browserClick),
+        browserType: Tool.init(browserType),
+        browserScreenshot: Tool.init(browserScreenshot),
+        browserClose: Tool.init(browserClose),
+        browserEvaluate: Tool.init(browserEvaluate),
+        skill: Tool.init(skilltool),
+        patch: Tool.init(patchtool),
+        question: Tool.init(question),
+        lsp: Tool.init(lsptool),
+        plan: Tool.init(plan),
+        chimeraStatus: Tool.init(chimeraStatusTool),
+        chimeraSearch: Tool.init(chimeraSearchTool),
+        chimeraFileSymbols: Tool.init(chimeraFileSymbolsTool),
+        chimeraPredesign: Tool.init(chimeraPredesignTool),
+        chimeraInitGraph: Tool.init(chimeraInitGraphTool),
+        chimeraAudit: Tool.init(chimeraAuditTool),
+        chimeraAuditRecent: Tool.init(chimeraAuditRecentTool),
+        chimeraOracleRecent: Tool.init(chimeraOracleRecentTool),
+        chimeraOracleGet: Tool.init(chimeraOracleGetTool),
+        chimeraObligationsList: Tool.init(chimeraObligationsListTool),
+        chimeraObligationsSync: Tool.init(chimeraObligationsSyncTool),
+        chimeraObligationClaim: Tool.init(chimeraObligationClaimTool),
+        chimeraObligationResolve: Tool.init(chimeraObligationResolveTool),
+        chimeraObligationIgnore: Tool.init(chimeraObligationIgnoreTool),
+        subagentModelRoutes: Tool.init(subagentModelRoutesTool),
+        subagentModelSchedule: Tool.init(subagentModelScheduleTool),
+        subagentModelPrefer: Tool.init(subagentModelPreferTool),
+        subagentModelSuppress: Tool.init(subagentModelSuppressTool),
+        memoryRemember: Tool.init(memoryRemember),
+        memoryList: Tool.init(memoryList),
+        memoryForget: Tool.init(memoryForget),
+        memoryRead: Tool.init(memoryRead),
+      }),
+    )
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("ToolRegistry.state")(function* (ctx) {
         const custom: Tool.Def[] = []
@@ -297,70 +366,21 @@ export const layer = Layer.effect(
         const memories = cfg.memories
         const memoryToolsEnabled = memories?.enabled === true && memories?.dedicated_tools === true
 
-        const tool = yield* Effect.all({
-          invalid: Tool.init(invalid),
-          shell: Tool.init(shell),
-          read: Tool.init(read),
-          glob: Tool.init(globtool),
-          grep: Tool.init(greptool),
-          edit: Tool.init(edit),
-          write: Tool.init(writetool),
-          astEdit: Tool.init(astedit),
-          workbrief: Tool.init(workbrief),
-          toolSearch: Tool.init(toolSearchTool),
-          goalGet: Tool.init(goalGet),
-          goalCreate: Tool.init(goalCreate),
-          goalUpdate: Tool.init(goalUpdate),
-          task: Tool.init(task),
-          orchestrate: Tool.init(orchestrate),
-          taskCancel: Tool.init(taskCancel),
-          procNotify: Tool.init(procNotify),
-          fetch: Tool.init(webfetch),
-          todo: Tool.init(todo),
-          search: Tool.init(websearch),
-          browserOpen: Tool.init(browserOpen),
-          browserSnapshot: Tool.init(browserSnapshot),
-          browserClick: Tool.init(browserClick),
-          browserType: Tool.init(browserType),
-          browserScreenshot: Tool.init(browserScreenshot),
-          browserClose: Tool.init(browserClose),
-          browserEvaluate: Tool.init(browserEvaluate),
-          skill: Tool.init(skilltool),
-          patch: Tool.init(patchtool),
-          question: Tool.init(question),
-          lsp: Tool.init(lsptool),
-          plan: Tool.init(plan),
-          chimeraStatus: Tool.init(chimeraStatusTool),
-          chimeraSearch: Tool.init(chimeraSearchTool),
-          chimeraFileSymbols: Tool.init(chimeraFileSymbolsTool),
-          chimeraPredesign: Tool.init(chimeraPredesignTool),
-          chimeraInitGraph: Tool.init(chimeraInitGraphTool),
-          chimeraAudit: Tool.init(chimeraAuditTool),
-          chimeraAuditRecent: Tool.init(chimeraAuditRecentTool),
-          chimeraOracleRecent: Tool.init(chimeraOracleRecentTool),
-          chimeraOracleGet: Tool.init(chimeraOracleGetTool),
-          chimeraObligationsList: Tool.init(chimeraObligationsListTool),
-          chimeraObligationsSync: Tool.init(chimeraObligationsSyncTool),
-          chimeraObligationClaim: Tool.init(chimeraObligationClaimTool),
-          chimeraObligationResolve: Tool.init(chimeraObligationResolveTool),
-          chimeraObligationIgnore: Tool.init(chimeraObligationIgnoreTool),
-          chimeraSwarm: Tool.init(chimeraSwarmTool),
-          subagentModelRoutes: Tool.init(subagentModelRoutesTool),
-          subagentModelSchedule: Tool.init(subagentModelScheduleTool),
-          subagentModelPrefer: Tool.init(subagentModelPreferTool),
-          subagentModelSuppress: Tool.init(subagentModelSuppressTool),
-          memoryRemember: Tool.init(memoryRemember),
-          memoryList: Tool.init(memoryList),
-          memoryForget: Tool.init(memoryForget),
-          memoryRead: Tool.init(memoryRead),
-        })
+        const [tool, dynamic] = yield* Effect.all([
+          staticToolsCached,
+          Effect.all({
+            shell: Tool.init(shell),
+            task: Tool.init(task),
+            chimeraSwarm: Tool.init(chimeraSwarmTool),
+          }),
+        ])
 
         return {
           custom,
           builtin: [
             tool.invalid,
             ...(questionEnabled ? [tool.question] : []),
-            tool.shell,
+            dynamic.shell,
             tool.read,
             tool.glob,
             tool.grep,
@@ -372,11 +392,11 @@ export const layer = Layer.effect(
             tool.goalGet,
             tool.goalCreate,
             tool.goalUpdate,
-            tool.task,
+            dynamic.task,
             tool.orchestrate,
             tool.taskCancel,
             tool.procNotify,
-            tool.chimeraSwarm,
+            dynamic.chimeraSwarm,
             tool.subagentModelRoutes,
             tool.subagentModelSchedule,
             tool.subagentModelPrefer,
@@ -413,7 +433,7 @@ export const layer = Layer.effect(
             tool.lsp,
             ...(Flag.OPENCODE_EXPERIMENTAL_PLAN_MODE && Flag.OPENCODE_CLIENT === "cli" ? [tool.plan] : []),
           ],
-          task: tool.task,
+          task: dynamic.task,
           read: tool.read,
           taskDescriptions,
           toolLists,
@@ -483,17 +503,38 @@ export const layer = Layer.effect(
       // cancellation still works without touching the shared build.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          const permissionID = objectId(agent.permission)
+          const configID = objectId(cfg)
+          const providersID = objectId(revision.providers)
           const claim = yield* Effect.sync((): { deferred: Deferred.Deferred<string>; owner: boolean } => {
             const cached = s.taskDescriptions.get(agent.name)
             if (
               cached &&
-              cached.permission === agent.permission &&
-              cached.config === cfg &&
-              sameSchedulingRevision(cached.revision, revision)
-            )
+              cached.permissionID === permissionID &&
+              cached.configID === configID &&
+              cached.providersID === providersID &&
+              cached.routingRevision === revision.routingRevision &&
+              cached.speedBucket === revision.speedBucket
+            ) {
+              s.taskDescriptions.delete(agent.name)
+              s.taskDescriptions.set(agent.name, cached)
               return { deferred: cached.deferred, owner: false }
+            }
             const deferred = Deferred.makeUnsafe<string>()
-            s.taskDescriptions.set(agent.name, { permission: agent.permission, config: cfg, revision, deferred })
+            s.taskDescriptions.delete(agent.name)
+            s.taskDescriptions.set(agent.name, {
+              permissionID,
+              configID,
+              providersID,
+              routingRevision: revision.routingRevision,
+              speedBucket: revision.speedBucket,
+              deferred,
+            })
+            while (s.taskDescriptions.size > TASK_DESCRIPTION_CACHE_MAX) {
+              const oldest = s.taskDescriptions.keys().next().value
+              if (oldest === undefined || oldest === agent.name) break
+              s.taskDescriptions.delete(oldest)
+            }
             return { deferred, owner: true }
           })
           if (!claim.owner) return yield* restore(Deferred.await(claim.deferred))
@@ -520,15 +561,24 @@ export const layer = Layer.effect(
       const hooks = yield* plugin.list()
       const revision = yield* scheduling.currentRevision()
       const key = `${input.agent.name}\0${input.agent.mode}\0${input.providerID}\0${input.modelID}`
+      const permissionID = objectId(input.agent.permission)
+      const configID = objectId(cfg)
+      const hooksID = objectId(hooks)
+      const providersID = objectId(revision.providers)
       const cached = s.toolLists.get(key)
       if (
         cached &&
-        cached.permission === input.agent.permission &&
-        cached.config === cfg &&
-        cached.hooks === hooks &&
-        sameSchedulingRevision(cached.revision, revision)
-      )
+        cached.permissionID === permissionID &&
+        cached.configID === configID &&
+        cached.hooksID === hooksID &&
+        cached.providersID === providersID &&
+        cached.routingRevision === revision.routingRevision &&
+        cached.speedBucket === revision.speedBucket
+      ) {
+        s.toolLists.delete(key)
+        s.toolLists.set(key, cached)
         return cached.value
+      }
       const filtered = [...s.builtin, ...s.custom].filter((tool) => {
         if (input.agent.mode === "subagent") {
           if (tool.id === SubagentModelPreferTool.id || tool.id === SubagentModelSuppressTool.id) return false
@@ -575,13 +625,21 @@ export const layer = Layer.effect(
         }),
         { concurrency: "unbounded" },
       )
+      s.toolLists.delete(key)
       s.toolLists.set(key, {
-        permission: input.agent.permission,
-        config: cfg,
-        hooks,
-        revision,
+        permissionID,
+        configID,
+        hooksID,
+        providersID,
+        routingRevision: revision.routingRevision,
+        speedBucket: revision.speedBucket,
         value,
       })
+      while (s.toolLists.size > TOOL_LIST_CACHE_MAX) {
+        const oldest = s.toolLists.keys().next().value
+        if (oldest === undefined || oldest === key) break
+        s.toolLists.delete(oldest)
+      }
       return value
     })
 

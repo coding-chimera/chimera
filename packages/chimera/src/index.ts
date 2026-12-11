@@ -1,48 +1,23 @@
-import yargs from "yargs"
+import yargs, { type CommandModule } from "yargs"
 import { hideBin } from "yargs/helpers"
-import { runChimeraCli } from "@/graph/cli/chimera"
-import { RunCommand } from "./cli/cmd/run"
-import { GenerateCommand } from "./cli/cmd/generate"
 import * as Log from "@opencode-ai/core/util/log"
-import { ConsoleCommand } from "./cli/cmd/account"
-import { ProvidersCommand } from "./cli/cmd/providers"
-import { AgentCommand } from "./cli/cmd/agent"
-import { UpgradeCommand } from "./cli/cmd/upgrade"
-import { UninstallCommand } from "./cli/cmd/uninstall"
-import { ModelsCommand } from "./cli/cmd/models"
 import { UI } from "./cli/ui"
 import { Installation } from "./installation"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { NamedError } from "@opencode-ai/core/util/error"
-import { FormatError } from "./cli/error"
-import { ServeCommand } from "./cli/cmd/serve"
-import { BunWorkerCommand } from "./cli/cmd/bun-worker"
-import { AcpCommand } from "./cli/cmd/acp"
 import { Filesystem } from "@/util/filesystem"
-import { DebugCommand } from "./cli/cmd/debug"
-import { StatsCommand } from "./cli/cmd/stats"
-import { McpCommand } from "./cli/cmd/mcp"
-
-import { ExportCommand } from "./cli/cmd/export"
-import { ImportCommand } from "./cli/cmd/import"
-import { AttachCommand } from "./cli/cmd/tui/attach"
-import { TuiThreadCommand } from "./cli/cmd/tui/thread"
 import { EOL } from "os"
-import { WebCommand } from "./cli/cmd/web"
-import { PrCommand } from "./cli/cmd/pr"
-import { SessionCommand } from "./cli/cmd/session"
-import { DbCommand } from "./cli/cmd/db"
-import { MemoryCommand } from "./cli/cmd/memory"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
-import { JsonMigration } from "@/storage/json-migration"
-import { Database } from "@/storage/db"
 import { errorMessage } from "./util/error"
-import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
-import { drizzle } from "drizzle-orm/bun-sqlite"
 import { ensureProcessMetadata } from "@opencode-ai/core/util/opencode-process"
 import { graphCliArgs } from "./cli/graph-route"
+import {
+  type LazyCommandDescriptor,
+  resolveLazyCommandNames,
+  stubCommand,
+} from "./cli/lazy-command"
 
 const processMetadata = ensureProcessMetadata("main")
 
@@ -61,6 +36,7 @@ process.on("uncaughtException", (e) => {
 const args = hideBin(process.argv)
 const graphArgs = graphCliArgs(args, process.argv.slice(1))
 if (graphArgs) {
+  const { runChimeraCli } = await import("@/graph/cli/chimera")
   await runChimeraCli(graphArgs, {
     programName: "chimera graph",
     // Composition-root injection keeps `chimera graph` free of a chimera-module import.
@@ -68,6 +44,136 @@ if (graphArgs) {
       import("@/chimera/store").then((store) => store.compactCommittedChangeEvidence(projectPath, options)),
   })
   process.exit()
+}
+
+const LAZY_COMMANDS: readonly LazyCommandDescriptor[] = [
+  {
+    command: "mcp",
+    describe: "manage MCP (Model Context Protocol) servers",
+    load: () => import("./cli/cmd/mcp").then((m) => m.McpCommand),
+  },
+  {
+    command: "$0 [project]",
+    describe: "start chimera tui",
+    load: () => import("./cli/cmd/tui/thread").then((m) => m.TuiThreadCommand),
+  },
+  {
+    command: "attach <url>",
+    describe: "attach to a running chimera server",
+    load: () => import("./cli/cmd/tui/attach").then((m) => m.AttachCommand),
+  },
+  {
+    command: "run [message..]",
+    describe: "run Chimera with a message",
+    load: () => import("./cli/cmd/run").then((m) => m.RunCommand),
+  },
+  {
+    command: "generate",
+    load: () => import("./cli/cmd/generate").then((m) => m.GenerateCommand),
+  },
+  {
+    command: "debug",
+    describe: "debugging and troubleshooting tools",
+    load: () => import("./cli/cmd/debug").then((m) => m.DebugCommand),
+  },
+  {
+    command: "console",
+    describe: false,
+    load: () => import("./cli/cmd/account").then((m) => m.ConsoleCommand),
+  },
+  {
+    command: "providers",
+    aliases: ["auth"],
+    describe: "manage AI providers and credentials",
+    load: () => import("./cli/cmd/providers").then((m) => m.ProvidersCommand),
+  },
+  {
+    command: "agent",
+    describe: "manage agents",
+    load: () => import("./cli/cmd/agent").then((m) => m.AgentCommand),
+  },
+  {
+    command: "upgrade [target]",
+    describe: "upgrade Chimera to the latest or a specific version",
+    load: () => import("./cli/cmd/upgrade").then((m) => m.UpgradeCommand),
+  },
+  {
+    command: "uninstall",
+    describe: "uninstall Chimera and remove all related files",
+    load: () => import("./cli/cmd/uninstall").then((m) => m.UninstallCommand),
+  },
+  {
+    command: "serve",
+    describe: "starts a headless chimera server",
+    load: () => import("./cli/cmd/serve").then((m) => m.ServeCommand),
+  },
+  {
+    command: "bun-worker [directory]",
+    describe: false,
+    load: () => import("./cli/cmd/bun-worker").then((m) => m.BunWorkerCommand),
+  },
+  {
+    command: "web",
+    describe: "start chimera server and open web interface",
+    load: () => import("./cli/cmd/web").then((m) => m.WebCommand),
+  },
+  {
+    command: "acp",
+    describe: "start ACP (Agent Client Protocol) server",
+    load: () => import("./cli/cmd/acp").then((m) => m.AcpCommand),
+  },
+  {
+    command: "models [provider]",
+    describe: "list all available models",
+    load: () => import("./cli/cmd/models").then((m) => m.ModelsCommand),
+  },
+  {
+    command: "stats",
+    describe: "show token usage and cost statistics",
+    load: () => import("./cli/cmd/stats").then((m) => m.StatsCommand),
+  },
+  {
+    command: "export [sessionID]",
+    describe: "export session data as JSON",
+    load: () => import("./cli/cmd/export").then((m) => m.ExportCommand),
+  },
+  {
+    command: "import <file>",
+    describe: "import session data from JSON file or URL",
+    load: () => import("./cli/cmd/import").then((m) => m.ImportCommand),
+  },
+  {
+    command: "pr <number>",
+    describe: "fetch and checkout a GitHub PR branch, then run Chimera",
+    load: () => import("./cli/cmd/pr").then((m) => m.PrCommand),
+  },
+  {
+    command: "session",
+    describe: "manage sessions",
+    load: () => import("./cli/cmd/session").then((m) => m.SessionCommand),
+  },
+  {
+    command: "memory",
+    describe: "manage cross-session memory",
+    load: () => import("./cli/cmd/memory").then((m) => m.MemoryCommand),
+  },
+  {
+    command: "plugin <module>",
+    aliases: ["plug"],
+    describe: "install plugin and update config",
+    load: () => import("./cli/cmd/plug").then((m) => m.PluginCommand),
+  },
+  {
+    command: "db",
+    describe: "database tools",
+    load: () => import("./cli/cmd/db").then((m) => m.DbCommand),
+  },
+]
+
+const lazyRoute = resolveLazyCommandNames(args, LAZY_COMMANDS)
+if (lazyRoute.mode === "version") {
+  process.stdout.write(InstallationVersion + EOL)
+  process.exit(0)
 }
 
 function show(out: string) {
@@ -140,6 +246,11 @@ const cli = yargs(args)
       let last = -1
       if (tty) process.stderr.write("\x1b[?25l")
       try {
+        const [{ JsonMigration }, { Database }, { drizzle }] = await Promise.all([
+          import("@/storage/json-migration"),
+          import("@/storage/db"),
+          import("drizzle-orm/bun-sqlite"),
+        ])
         await JsonMigration.run(drizzle({ client: Database.Client().$client }), {
           progress: (event) => {
             const percent = Math.floor((event.current / event.total) * 100)
@@ -168,31 +279,12 @@ const cli = yargs(args)
   })
   .usage("")
   .completion("completion", "generate shell completion script")
-  .command(McpCommand)
-  .command(TuiThreadCommand)
-  .command(AttachCommand)
-  .command(RunCommand)
-  .command(GenerateCommand)
-  .command(DebugCommand)
-  .command(ConsoleCommand)
-  .command(ProvidersCommand)
-  .command(AgentCommand)
-  .command(UpgradeCommand)
-  .command(UninstallCommand)
-  .command(ServeCommand)
-  .command(BunWorkerCommand)
-  .command(WebCommand)
-  .command(AcpCommand)
-  .command(ModelsCommand)
-  .command(StatsCommand)
-  .command(ExportCommand)
-  .command(ImportCommand)
 
-  .command(PrCommand)
-  .command(SessionCommand)
-  .command(MemoryCommand)
-  .command(PluginCommand)
-  .command(DbCommand)
+for (const desc of LAZY_COMMANDS) {
+  cli.command((lazyRoute.loadKeys.has(desc.command) ? await desc.load() : stubCommand(desc)) as CommandModule<any, any>)
+}
+
+cli
   .fail((msg, err) => {
     if (
       msg?.startsWith("Unknown argument") ||
@@ -247,6 +339,7 @@ try {
     })
   }
   Log.Default.error("fatal", data)
+  const { FormatError } = await import("./cli/error")
   const formatted = FormatError(e)
   if (formatted) UI.error(formatted)
   if (formatted === undefined) {

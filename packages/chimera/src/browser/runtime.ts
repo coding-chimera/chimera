@@ -6,6 +6,7 @@ import { pathToFileURL } from "url"
 import { ulid } from "ulid"
 import { Config } from "@/config/config"
 import { InstanceState } from "@/effect/instance-state"
+import { registerSessionRemoveHook } from "@/util/session-cleanup-hooks"
 import { ProcessRegistry } from "@/chimera/process-registry"
 import { BrowserArtifact } from "./artifact"
 import { BrowserDiscovery } from "./discovery"
@@ -174,9 +175,20 @@ type State = {
   readonly lock: Semaphore.Semaphore
   readonly sessions: Map<string, SessionState>
   connection?: Connection
+  lastActivityAt: number
+  idleTimer?: ReturnType<typeof setTimeout>
 }
 
 const DEFAULT_TIMEOUT = 15_000
+const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 5 * 60_000
+
+function browserIdleTimeoutMs() {
+  const raw = process.env.CHIMERA_BROWSER_IDLE_TIMEOUT_MS
+  if (raw === undefined || raw === "") return DEFAULT_BROWSER_IDLE_TIMEOUT_MS
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_BROWSER_IDLE_TIMEOUT_MS
+  return Math.floor(parsed)
+}
 
 // Descriptive command text for the session process registry entry of a locally
 // launched browser (the registry row is shared with bash-tool child processes).
@@ -231,6 +243,10 @@ export const layerWith = (driver: Driver) =>
 
       const cleanupState = (current: State) =>
         Effect.gen(function* () {
+          if (current.idleTimer) {
+            clearTimeout(current.idleTimer)
+            current.idleTimer = undefined
+          }
           yield* Effect.forEach(Array.from(current.sessions.values()), cleanupSession, { concurrency: "unbounded" })
           current.sessions.clear()
           const connection = current.connection
@@ -244,13 +260,65 @@ export const layerWith = (driver: Driver) =>
             )
         })
 
+      const touchIdleTimer = (current: State) => {
+        current.lastActivityAt = Date.now()
+        if (current.idleTimer) {
+          clearTimeout(current.idleTimer)
+          current.idleTimer = undefined
+        }
+        const timeoutMs = browserIdleTimeoutMs()
+        if (timeoutMs <= 0 || !current.connection) return
+        const schedule = (delay: number) => {
+          current.idleTimer = setTimeout(() => {
+            current.idleTimer = undefined
+            const liveTimeout = browserIdleTimeoutMs()
+            if (liveTimeout <= 0 || !current.connection) return
+            const remaining = current.lastActivityAt + liveTimeout - Date.now()
+            if (remaining > 0) {
+              schedule(remaining)
+              return
+            }
+            void Effect.runPromise(
+              current.lock.withPermits(1)(
+                Effect.gen(function* () {
+                  if (!current.connection) return
+                  const stillRemaining = current.lastActivityAt + liveTimeout - Date.now()
+                  if (stillRemaining > 0) {
+                    schedule(stillRemaining)
+                    return
+                  }
+                  yield* cleanupState(current)
+                }),
+              ),
+            ).catch(() => undefined)
+          }, delay)
+          current.idleTimer.unref?.()
+        }
+        schedule(timeoutMs)
+      }
+
       const state = yield* InstanceState.make<State>(() =>
         Effect.gen(function* () {
           const current: State = {
             lock: Semaphore.makeUnsafe(1),
             sessions: new Map(),
+            lastActivityAt: Date.now(),
           }
-          yield* Effect.addFinalizer(() => cleanupState(current))
+          const offRemove = registerSessionRemoveHook(async (sessionID) => {
+            if (!current.sessions.has(sessionID)) return
+            await Effect.runPromise(
+              current.lock.withPermits(1)(
+                Effect.gen(function* () {
+                  const session = current.sessions.get(sessionID)
+                  if (!session) return
+                  yield* cleanupSession(session)
+                  current.sessions.delete(sessionID)
+                  touchIdleTimer(current)
+                }),
+              ),
+            )
+          })
+          yield* Effect.addFinalizer(() => Effect.sync(offRemove).pipe(Effect.andThen(cleanupState(current))))
           return current
         }),
       )
@@ -446,6 +514,7 @@ export const layerWith = (driver: Driver) =>
         open: Effect.fn("BrowserRuntime.open")(function* (input: OpenInput) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getSession(current, input.sessionID, input.launch)
               const page = yield* attempt("open browser tab", () => resolved.session.context.newPage())
               if (input.url)
@@ -466,12 +535,14 @@ export const layerWith = (driver: Driver) =>
                 // cannot leave an entry that poisons later enumeration.
                 Effect.tapError(() => Effect.sync(() => dropTab(resolved.session, tab.id))),
               )
+              touchIdleTimer(current)
               return resolved.relaunched ? { ...opened, relaunched: true } : opened
             }),
           )
         }),
         tabs: Effect.fn("BrowserRuntime.tabs")(function* (sessionID: string) {
           return yield* InstanceState.useEffect(state, (current) => {
+            touchIdleTimer(current)
             const session = current.sessions.get(sessionID)
             if (!session) return Effect.succeed([])
             return collectTabs(sessionID, session)
@@ -480,6 +551,7 @@ export const layerWith = (driver: Driver) =>
         select: Effect.fn("BrowserRuntime.select")(function* (sessionID: string, tabID: string) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, { sessionID, tabID })
               resolved.session.current = resolved.tab.id
             }),
@@ -490,6 +562,7 @@ export const layerWith = (driver: Driver) =>
         ) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               const roots = yield* attempt("collect browser snapshot", () =>
                 resolved.tab.page.evaluate<readonly BrowserSnapshot.Node[]>(COLLECTOR_SCRIPT),
@@ -500,6 +573,7 @@ export const layerWith = (driver: Driver) =>
                 resolved.tab.generation,
               )
               resolved.tab.refs = new Map(rendered.refs)
+              touchIdleTimer(current)
               return {
                 ...rendered,
                 tabID: resolved.tab.id,
@@ -512,10 +586,12 @@ export const layerWith = (driver: Driver) =>
         evaluate: Effect.fn("BrowserRuntime.evaluate")(function* (input: TabInput & { readonly script: string }) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               const value = yield* attempt("evaluate browser script", () =>
                 resolved.tab.page.evaluate<unknown>(input.script),
               ).pipe(Effect.ensuring(Effect.sync(() => invalidate(resolved.tab))))
+              touchIdleTimer(current)
               return {
                 tabID: resolved.tab.id,
                 value,
@@ -529,6 +605,7 @@ export const layerWith = (driver: Driver) =>
         click: Effect.fn("BrowserRuntime.click")(function* (input: RefInput) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               const target = resolved.tab.refs.get(input.ref)
               if (!target)
@@ -540,12 +617,14 @@ export const layerWith = (driver: Driver) =>
                 resolved.tab.page.locator(target.id).click({ timeout: input.timeout ?? DEFAULT_TIMEOUT }),
               )
               invalidate(resolved.tab)
+              touchIdleTimer(current)
             }),
           )
         }),
         type: Effect.fn("BrowserRuntime.type")(function* (input: RefInput & { readonly text: string }) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               const target = resolved.tab.refs.get(input.ref)
               if (!target)
@@ -557,6 +636,7 @@ export const layerWith = (driver: Driver) =>
                 resolved.tab.page.locator(target.id).fill(input.text, { timeout: input.timeout ?? DEFAULT_TIMEOUT }),
               )
               invalidate(resolved.tab)
+              touchIdleTimer(current)
             }),
           )
         }),
@@ -565,6 +645,7 @@ export const layerWith = (driver: Driver) =>
         ) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               const bytes = yield* attempt("capture browser screenshot", () =>
                 resolved.tab.page.screenshot({ fullPage: input.fullPage ?? false, type: "png" }),
@@ -600,6 +681,7 @@ export const layerWith = (driver: Driver) =>
                       new RuntimeError({ operation: "resolve browser artifact url", message: errorMessage(cause) }),
                   ),
                 )
+              touchIdleTimer(current)
               return { artifact, attachment, url }
             }),
           )
@@ -607,6 +689,7 @@ export const layerWith = (driver: Driver) =>
         closeTab: Effect.fn("BrowserRuntime.closeTab")(function* (input: TabInput) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const resolved = yield* getTab(current, input)
               yield* attempt("close browser tab", () => resolved.tab.page.close())
               resolved.session.tabs.delete(resolved.tab.id)
@@ -615,16 +698,19 @@ export const layerWith = (driver: Driver) =>
               if (resolved.session.tabs.size) return
               yield* attempt("close browser context", () => resolved.session.context.close())
               current.sessions.delete(input.sessionID)
+              touchIdleTimer(current)
             }),
           )
         }),
         closeSession: Effect.fn("BrowserRuntime.closeSession")(function* (sessionID: string) {
           return yield* InstanceState.useEffect(state, (current) =>
             Effect.gen(function* () {
+              touchIdleTimer(current)
               const session = current.sessions.get(sessionID)
               if (!session) return
               yield* cleanupSession(session)
               current.sessions.delete(sessionID)
+              touchIdleTimer(current)
             }),
           )
         }),

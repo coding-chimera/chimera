@@ -39,6 +39,15 @@ import { withStatics } from "@/util/schema"
 
 const log = Log.create({ service: "mcp" })
 const DEFAULT_TIMEOUT = 30_000
+const DEFAULT_LOCAL_IDLE_TIMEOUT_MS = 15 * 60_000
+
+export function mcpIdleTimeoutMs() {
+  const raw = process.env.CHIMERA_MCP_IDLE_TIMEOUT_MS
+  if (raw === undefined || raw === "") return DEFAULT_LOCAL_IDLE_TIMEOUT_MS
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_LOCAL_IDLE_TIMEOUT_MS
+  return Math.floor(parsed)
+}
 
 const CLIENT_OPTIONS = {
   capabilities: {
@@ -70,7 +79,7 @@ export const Resource = Schema.Struct({
   client: Schema.String,
 })
   .annotate({ identifier: "McpResource" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type Resource = Schema.Schema.Type<typeof Resource>
 
 export const ToolsChanged = BusEvent.define(
@@ -126,7 +135,7 @@ export const Status = Schema.Union([
   StatusNeedsClientRegistration,
 ])
   .annotate({ identifier: "MCPStatus", discriminator: "status" })
-  .pipe(withStatics((s) => ({ zod: effectZod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return effectZod(s) } })))
 export type Status = Schema.Schema.Type<typeof Status>
 
 // Store transports for OAuth servers to allow finishing auth. The provider is kept alongside so
@@ -175,6 +184,14 @@ interface State {
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
   instructions: Record<string, string>
+  lastUsedAt: Map<string, number>
+  activeCalls: Map<string, number>
+  reclaiming: Set<string>
+  reclaimedLocal: Set<string>
+  reconnecting: Map<string, Promise<MCPClient | undefined>>
+  idleTimer?: ReturnType<typeof setInterval>
+  disposed?: boolean
+  bridge?: EffectBridge.Shape
 }
 
 /** Server-supplied instructions, paired with the tool names they apply to. */
@@ -486,10 +503,14 @@ export const layer = Layer.effect(
 
     function watch(s: State, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
       client.onclose = () => {
+        if (s.reclaiming.has(name)) return
         if (s.clients[name] !== client) return
         delete s.clients[name]
         delete s.defs[name]
         delete s.instructions[name]
+        s.lastUsedAt.delete(name)
+        s.reclaimedLocal.delete(name)
+        stopIdleTimerIfUnused(s)
         s.status[name] = { status: "failed", error: "Connection closed" }
         bridge.fork(
           bus.publish(ToolsChanged, { server: name }).pipe(
@@ -539,6 +560,80 @@ export const layer = Layer.effect(
       }
     }
 
+    function hasLiveLocalClients(s: State) {
+      return Object.values(s.clients).some((client) => client.transport instanceof StdioClientTransport)
+    }
+
+    function stopIdleTimerIfUnused(s: State) {
+      if (!s.idleTimer) return
+      if (!s.disposed && mcpIdleTimeoutMs() > 0 && hasLiveLocalClients(s)) return
+      clearInterval(s.idleTimer)
+      s.idleTimer = undefined
+    }
+
+    async function reclaimIdleLocal(s: State, name: string, bridge: EffectBridge.Shape) {
+      const client = s.clients[name]
+      if (!client || !(client.transport instanceof StdioClientTransport)) return
+      if ((s.activeCalls.get(name) ?? 0) > 0) return
+      s.reclaiming.add(name)
+      try {
+        delete s.clients[name]
+        s.lastUsedAt.delete(name)
+        s.reclaimedLocal.add(name)
+        s.status[name] = { status: "connected" }
+        const pid = client.transport.pid
+        if (typeof pid === "number") {
+          const pids = await bridge.promise(descendants(pid)).catch(() => [] as number[])
+          for (const dpid of pids) {
+            try {
+              process.kill(dpid, "SIGTERM")
+            } catch {}
+          }
+        }
+        await client.close().catch(() => undefined)
+        log.info("reclaimed idle local mcp server", { server: name })
+      } finally {
+        s.reclaiming.delete(name)
+        stopIdleTimerIfUnused(s)
+      }
+    }
+
+    function ensureIdleTimer(s: State, bridge: EffectBridge.Shape) {
+      if (s.disposed || s.idleTimer || !hasLiveLocalClients(s)) return
+      const timeoutMs = mcpIdleTimeoutMs()
+      if (timeoutMs <= 0) return
+      const sweepMs = Math.max(100, Math.min(Math.floor(timeoutMs / 2), 60_000))
+      s.idleTimer = setInterval(() => {
+        if (s.disposed) {
+          stopIdleTimerIfUnused(s)
+          return
+        }
+        const liveTimeout = mcpIdleTimeoutMs()
+        if (liveTimeout <= 0 || !hasLiveLocalClients(s)) {
+          stopIdleTimerIfUnused(s)
+          return
+        }
+        const now = Date.now()
+        for (const [name, client] of Object.entries(s.clients)) {
+          if (!(client.transport instanceof StdioClientTransport)) continue
+          if ((s.activeCalls.get(name) ?? 0) > 0) continue
+          const lastUsed = s.lastUsedAt.get(name) ?? now
+          if (now - lastUsed >= liveTimeout) {
+            void reclaimIdleLocal(s, name, bridge)
+          }
+        }
+      }, sweepMs)
+      s.idleTimer.unref?.()
+    }
+
+    function touchClient(s: State, name: string, client: MCPClient, bridge?: EffectBridge.Shape) {
+      s.lastUsedAt.set(name, Date.now())
+      if (client.transport instanceof StdioClientTransport) {
+        const activeBridge = bridge ?? s.bridge
+        if (activeBridge) ensureIdleTimer(s, activeBridge)
+      }
+    }
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfg = yield* cfgSvc.get()
@@ -549,6 +644,12 @@ export const layer = Layer.effect(
           clients: {},
           defs: {},
           instructions: {},
+          lastUsedAt: new Map(),
+          activeCalls: new Map(),
+          reclaiming: new Set(),
+          reclaimedLocal: new Set(),
+          reconnecting: new Map(),
+          bridge,
         }
 
         yield* Effect.forEach(
@@ -572,6 +673,7 @@ export const layer = Layer.effect(
                 s.defs[key] = result.defs!
                 if (result.instructions) s.instructions[key] = result.instructions
                 watch(s, key, result.mcpClient, bridge, mcp.timeout)
+                touchClient(s, key, result.mcpClient, bridge)
               }
             }),
           { concurrency: "unbounded" },
@@ -579,10 +681,20 @@ export const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            s.disposed = true
+            if (s.idleTimer) {
+              clearInterval(s.idleTimer)
+              s.idleTimer = undefined
+            }
             const clients = Object.values(s.clients)
             s.clients = {}
             s.defs = {}
             s.instructions = {}
+            s.lastUsedAt.clear()
+            s.activeCalls.clear()
+            s.reclaiming.clear()
+            s.reclaimedLocal.clear()
+            s.reconnecting.clear()
             yield* Effect.forEach(
               clients,
               (client) =>
@@ -612,6 +724,9 @@ export const layer = Layer.effect(
       const client = s.clients[name]
       delete s.defs[name]
       delete s.instructions[name]
+      s.lastUsedAt.delete(name)
+      s.reclaimedLocal.delete(name)
+      stopIdleTimerIfUnused(s)
       if (!client) return Effect.void
       return Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
     }
@@ -624,7 +739,7 @@ export const layer = Layer.effect(
       instructions: string | undefined,
       timeout?: number,
     ) {
-      const bridge = yield* EffectBridge.make()
+      const bridge = s.bridge ?? (yield* EffectBridge.make())
       yield* closeClient(s, name)
       s.status[name] = { status: "connected" }
       s.clients[name] = client
@@ -632,6 +747,7 @@ export const layer = Layer.effect(
       if (instructions) s.instructions[name] = instructions
       else delete s.instructions[name]
       watch(s, name, client, bridge, timeout)
+      touchClient(s, name, client, bridge)
       return s.status[name]
     })
 
@@ -727,6 +843,45 @@ export const layer = Layer.effect(
       s.status[name] = { status: "disabled" }
     })
 
+    const acquireActiveClient = async (s: State, name: string): Promise<MCPClient | undefined> => {
+      const existing = s.clients[name]
+      if (existing) {
+        s.lastUsedAt.set(name, Date.now())
+        return existing
+      }
+      if (!s.reclaimedLocal.has(name) || s.disposed) return undefined
+      const inflight = s.reconnecting.get(name)
+      if (inflight) return inflight
+
+      const bridge = s.bridge
+      if (!bridge) return undefined
+
+      const reconnect = (async () => {
+        try {
+          const mcpConfig = await bridge.promise(getMcpConfig(name))
+          if (!mcpConfig || mcpConfig.enabled === false) return undefined
+          const result = await bridge.promise(create(name, mcpConfig))
+          s.status[name] = result.status
+          if (!result.mcpClient) {
+            s.reclaimedLocal.delete(name)
+            return undefined
+          }
+          s.reclaimedLocal.delete(name)
+          s.clients[name] = result.mcpClient
+          s.defs[name] = result.defs!
+          if (result.instructions) s.instructions[name] = result.instructions
+          watch(s, name, result.mcpClient, bridge, mcpConfig.timeout)
+          touchClient(s, name, result.mcpClient, bridge)
+          return result.mcpClient
+        } finally {
+          s.reconnecting.delete(name)
+        }
+      })()
+
+      s.reconnecting.set(name, reconnect)
+      return reconnect
+    }
+
     const tools = Effect.fn("MCP.tools")(function* () {
       const result: Record<string, Tool> = {}
       const s = yield* InstanceState.get(state)
@@ -735,11 +890,13 @@ export const layer = Layer.effect(
       const config = cfg.mcp ?? {}
       const defaultTimeout = cfg.experimental?.mcp_timeout
 
-      const connectedClients = Object.entries(s.clients).filter(
-        ([clientName]) => s.status[clientName]?.status === "connected",
+      const connectedNames = Object.keys(s.defs).filter(
+        (clientName) =>
+          s.status[clientName]?.status === "connected" &&
+          (Boolean(s.clients[clientName]) || s.reclaimedLocal.has(clientName)),
       )
 
-      for (const [clientName, client] of connectedClients) {
+      for (const clientName of connectedNames) {
         const listed = s.defs[clientName]
         if (!listed) {
           log.warn("missing cached tools for connected server", { clientName })
@@ -748,7 +905,15 @@ export const layer = Layer.effect(
 
         const timeout = requestTimeout(config[clientName], defaultTimeout)
         for (const mcpTool of listed) {
-          result[McpCatalog.toolName(clientName, mcpTool.name)] = McpCatalog.convertTool(mcpTool, client, timeout)
+          result[McpCatalog.toolName(clientName, mcpTool.name)] = McpCatalog.convertTool(
+            mcpTool,
+            async () => {
+              const client = await acquireActiveClient(s, clientName)
+              if (!client) throw new Error(`MCP server "${clientName}" is not connected`)
+              return client
+            },
+            timeout,
+          )
         }
       }
       return result
@@ -763,18 +928,37 @@ export const layer = Layer.effect(
       return Effect.gen(function* () {
         const s = yield* InstanceState.get(state)
         const cfg = yield* cfgSvc.get()
+        const names = Object.keys(s.status).filter(
+          (name) =>
+            s.status[name]?.status === "connected" &&
+            (!targetClientName || name === targetClientName) &&
+            (Boolean(s.clients[name]) || s.reclaimedLocal.has(name)),
+        )
         return yield* Effect.forEach(
-          Object.entries(s.clients).filter(
-            ([name]) => s.status[name]?.status === "connected" && (!targetClientName || name === targetClientName),
-          ),
-          ([clientName, client]) =>
-            McpCatalog.fetch(
-              clientName,
-              client,
-              (c) => listFn(c, requestTimeout(cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)),
-              label,
-              key,
-            ).pipe(Effect.map((items) => Object.entries(items ?? {}))),
+          names,
+          (clientName) =>
+            Effect.gen(function* () {
+              const client = yield* Effect.promise(() => acquireActiveClient(s, clientName))
+              if (!client) return []
+              s.activeCalls.set(clientName, (s.activeCalls.get(clientName) ?? 0) + 1)
+              const items = yield* McpCatalog.fetch(
+                clientName,
+                client,
+                (c) => listFn(c, requestTimeout(cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)),
+                label,
+                key,
+              ).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    const next = Math.max(0, (s.activeCalls.get(clientName) ?? 1) - 1)
+                    if (next === 0) s.activeCalls.delete(clientName)
+                    else s.activeCalls.set(clientName, next)
+                    if (s.clients[clientName]) s.lastUsedAt.set(clientName, Date.now())
+                  }),
+                ),
+              )
+              return Object.entries(items ?? {})
+            }),
           { concurrency: "unbounded" },
         ).pipe(Effect.map((results) => Object.fromEntries<T & { client: string }>(results.flat())))
       })
@@ -814,20 +998,31 @@ export const layer = Layer.effect(
       meta?: Record<string, unknown>,
     ) {
       const s = yield* InstanceState.get(state)
-      const client = s.clients[clientName]
+      const client = yield* Effect.promise(() => acquireActiveClient(s, clientName))
       if (!client) {
         log.warn(`client not found for ${label}`, { clientName })
         return undefined
       }
       const cfg = yield* cfgSvc.get()
       const timeout = requestTimeout(cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)
+      s.activeCalls.set(clientName, (s.activeCalls.get(clientName) ?? 0) + 1)
       return yield* Effect.tryPromise({
         try: () => fn(client, timeout),
         catch: (e: any) => {
           log.error(`failed to ${label}`, { clientName, ...meta, error: e?.message })
           return e
         },
-      }).pipe(Effect.orElseSucceed(() => undefined))
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const next = Math.max(0, (s.activeCalls.get(clientName) ?? 1) - 1)
+            if (next === 0) s.activeCalls.delete(clientName)
+            else s.activeCalls.set(clientName, next)
+            if (s.clients[clientName]) s.lastUsedAt.set(clientName, Date.now())
+          }),
+        ),
+        Effect.orElseSucceed(() => undefined),
+      )
     })
 
     const getPrompt = Effect.fn("MCP.getPrompt")(function* (

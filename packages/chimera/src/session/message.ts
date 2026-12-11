@@ -39,7 +39,7 @@ export const ToolCall = Schema.Struct({
   args: Schema.Unknown,
 })
   .annotate({ identifier: "ToolCall" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ToolCall = Schema.Schema.Type<typeof ToolCall>
 
 export const ToolPartialCall = Schema.Struct({
@@ -50,7 +50,7 @@ export const ToolPartialCall = Schema.Struct({
   args: Schema.Unknown,
 })
   .annotate({ identifier: "ToolPartialCall" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ToolPartialCall = Schema.Schema.Type<typeof ToolPartialCall>
 
 export const ToolResult = Schema.Struct({
@@ -62,12 +62,12 @@ export const ToolResult = Schema.Struct({
   result: Schema.String,
 })
   .annotate({ identifier: "ToolResult" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
 export const ToolInvocation = Schema.Union([ToolCall, ToolPartialCall, ToolResult])
   .annotate({ identifier: "ToolInvocation", discriminator: "state" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ToolInvocation = Schema.Schema.Type<typeof ToolInvocation>
 
 export const TextPart = Schema.Struct({
@@ -75,7 +75,7 @@ export const TextPart = Schema.Struct({
   text: Schema.String,
 })
   .annotate({ identifier: "TextPart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type TextPart = Schema.Schema.Type<typeof TextPart>
 
 export const ReasoningPart = Schema.Struct({
@@ -84,7 +84,7 @@ export const ReasoningPart = Schema.Struct({
   providerMetadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 })
   .annotate({ identifier: "ReasoningPart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ReasoningPart = Schema.Schema.Type<typeof ReasoningPart>
 
 export const ToolInvocationPart = Schema.Struct({
@@ -92,7 +92,7 @@ export const ToolInvocationPart = Schema.Struct({
   toolInvocation: ToolInvocation,
 })
   .annotate({ identifier: "ToolInvocationPart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ToolInvocationPart = Schema.Schema.Type<typeof ToolInvocationPart>
 
 export const SourceUrlPart = Schema.Struct({
@@ -103,7 +103,7 @@ export const SourceUrlPart = Schema.Struct({
   providerMetadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 })
   .annotate({ identifier: "SourceUrlPart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type SourceUrlPart = Schema.Schema.Type<typeof SourceUrlPart>
 
 export const FilePart = Schema.Struct({
@@ -113,14 +113,14 @@ export const FilePart = Schema.Struct({
   url: Schema.String,
 })
   .annotate({ identifier: "FilePart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type FilePart = Schema.Schema.Type<typeof FilePart>
 
 export const StepStartPart = Schema.Struct({
   type: Schema.Literal("step-start"),
 })
   .annotate({ identifier: "StepStartPart" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type StepStartPart = Schema.Schema.Type<typeof StepStartPart>
 
 export const MessagePart = Schema.Union([
@@ -132,7 +132,7 @@ export const MessagePart = Schema.Union([
   StepStartPart,
 ])
   .annotate({ identifier: "MessagePart", discriminator: "type" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type MessagePart = Schema.Schema.Type<typeof MessagePart>
 
 export const Info = Schema.Struct({
@@ -186,7 +186,7 @@ export const Info = Schema.Struct({
   }).annotate({ identifier: "MessageMetadata" }),
 })
   .annotate({ identifier: "Message" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Info = Schema.Schema.Type<typeof Info>
 
 export * as Message from "./message"

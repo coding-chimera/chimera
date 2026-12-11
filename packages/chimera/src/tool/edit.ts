@@ -77,22 +77,49 @@ type NormalizedEdit = {
   relocations: string[]
 }
 
-const locks = new Map<string, Semaphore.Semaphore>()
+const MAX_DIFF_HUNK_LINE_IDS = 200
 
-function lock(filePath: string) {
-  const resolvedFilePath = AppFileSystem.resolve(filePath)
-  const hit = locks.get(resolvedFilePath)
-  if (hit) return hit
+function boundedRangeIDs(lines: string[], ranges: ReadonlyArray<{ startLine: number; endLine: number }>) {
+  const out: string[] = []
+  for (const range of ranges) {
+    if (out.length >= MAX_DIFF_HUNK_LINE_IDS) break
+    const remaining = MAX_DIFF_HUNK_LINE_IDS - out.length
+    const ids = rangeIDs(lines, range.startLine, range.endLine)
+    out.push(...ids.slice(0, remaining))
+  }
+  return out
+}
 
-  const next = Semaphore.makeUnsafe(1)
-  locks.set(resolvedFilePath, next)
-  return next
+const locks = new Map<string, { lock: Semaphore.Semaphore; waiters: number }>()
+
+function withFileLock<T, E, R>(filePath: string, effect: Effect.Effect<T, E, R>) {
+  const resolved = AppFileSystem.resolve(filePath)
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const existing = locks.get(resolved)
+      if (existing) {
+        existing.waiters++
+        return existing
+      }
+      const created = { lock: Semaphore.makeUnsafe(1), waiters: 1 }
+      locks.set(resolved, created)
+      return created
+    }),
+    (entry) => entry.lock.withPermits(1)(effect),
+    (entry) =>
+      Effect.sync(() => {
+        entry.waiters--
+        if (entry.waiters === 0 && locks.get(resolved) === entry) {
+          locks.delete(resolved)
+        }
+      }),
+  )
 }
 
 function withLocks<T, E, R>(filePaths: string[], effect: Effect.Effect<T, E, R>) {
   return [...new Set(filePaths.map(AppFileSystem.resolve))]
     .toSorted((a, b) => a.localeCompare(b))
-    .reduceRight((next, filePath) => lock(filePath).withPermits(1)(next), effect)
+    .reduceRight((next, filePath) => withFileLock(filePath, next), effect)
 }
 
 function verifyAnchor(lines: string[], anchor: LineAnchor) {
@@ -422,6 +449,9 @@ export const EditTool = Tool.define(
                 const computedAfterRanges = deleted ? [] : afterRanges(beforeLines, after.lines)
                 const afterRangeList = computedAfterRanges.length > 0 ? computedAfterRanges : renamePath && after.lines.length ? [hashlineRange(after.lines, 1, after.lines.length)] : []
                 diff = trimDiff(createTwoFilesPatch(filePath, finalPath, normalizeLineEndings(contentOld), normalizeLineEndings(contentNew)))
+                const beforeHunkRanges =
+                  (hashline?.beforeRanges as ReturnType<typeof beforeRanges> | undefined) ??
+                  (beforeLines.length ? [hashlineRange(beforeLines, 1, beforeLines.length)] : [])
                 hashline = {
                   ...(hashline ?? {
                     schemaVersion: SCHEMA_VERSION,
@@ -429,15 +459,15 @@ export const EditTool = Tool.define(
                     operations: deleted ? ["delete"] : [renamePath ? "rename" : "replace"],
                     filePath,
                     fileHashBefore: fileHash(contentOld),
-                    beforeRanges: beforeLines.length ? [hashlineRange(beforeLines, 1, beforeLines.length)] : [],
+                    beforeRanges: beforeHunkRanges,
                   }),
                   fileHashAfter: fileHash(contentNew),
                   formatterTouched,
                   afterRanges: afterRangeList,
                   diffHunks: [
                     {
-                      beforeLineIDs: beforeLines.length ? rangeIDs(beforeLines, 1, beforeLines.length) : [],
-                      afterLineIDs: after.lines.length ? rangeIDs(after.lines, 1, after.lines.length) : [],
+                      beforeLineIDs: beforeLines.length ? boundedRangeIDs(beforeLines, beforeHunkRanges) : [],
+                      afterLineIDs: after.lines.length ? boundedRangeIDs(after.lines, afterRangeList) : [],
                       diffHash: diffHash(diff),
                     },
                   ],
@@ -454,7 +484,8 @@ export const EditTool = Tool.define(
           }
           const filediff: Snapshot.FileDiff = {
             file: finalPath,
-            patch: diff,
+            // Full unified diff is stored once in `metadata.diff`.
+            patch: "",
             additions,
             deletions,
           }

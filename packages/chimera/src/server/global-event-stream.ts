@@ -74,6 +74,37 @@ function deltaKey(event: GlobalEvent) {
   return [event.directory, event.project, event.workspace, sessionID, messageID, partID, field].join("\u0000")
 }
 
+function scopePrefix(event: GlobalEvent, sessionID: string) {
+  return [event.directory, event.project, event.workspace, sessionID].join("\u0000")
+}
+
+function deltaSessionScope(event: GlobalEvent): string | undefined {
+  const properties = event.payload?.properties
+  if (!properties || typeof properties !== "object") return
+  const { sessionID } = properties as Record<string, unknown>
+  return typeof sessionID === "string" ? scopePrefix(event, sessionID) : undefined
+}
+
+function eventSessionScope(event: GlobalEvent): string | undefined {
+  const properties = event.payload?.properties
+  if (!properties || typeof properties !== "object") return
+  const props = properties as Record<string, unknown>
+  if (typeof props.sessionID === "string") return scopePrefix(event, props.sessionID)
+  const part = props.part
+  if (part && typeof part === "object" && typeof (part as Record<string, unknown>).sessionID === "string") {
+    return scopePrefix(event, (part as Record<string, unknown>).sessionID as string)
+  }
+  const info = props.info
+  if (info && typeof info === "object") {
+    const infoRecord = info as Record<string, unknown>
+    if (typeof infoRecord.sessionID === "string") return scopePrefix(event, infoRecord.sessionID)
+    if (typeof event.payload?.type === "string" && event.payload.type.startsWith("session.") && typeof infoRecord.id === "string") {
+      return scopePrefix(event, infoRecord.id)
+    }
+  }
+  return undefined
+}
+
 function mergedDeltaEvent(pending: PendingDelta): GlobalEvent {
   return {
     ...pending.event,
@@ -91,11 +122,12 @@ export function createGlobalEventStream(options: GlobalEventStreamOptions = {}) 
   })
   const mergeWindowMs = options.deltaMergeWindowMs ?? DELTA_MERGE_WINDOW_MS
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS
-const pending = new Map<string, PendingDelta>()
+  const pending = new Map<string, PendingDelta>()
+  const pendingBySession = new Map<string, Set<string>>()
   let flushTimer: Timer | undefined
   let startWatchdog: Timer | undefined
   let started = false
-let closed = false
+  let closed = false
 
   const flush = () => {
     if (flushTimer) clearTimeout(flushTimer)
@@ -103,14 +135,35 @@ let closed = false
     if (pending.size === 0) return
     const batch = [...pending.values()]
     pending.clear()
+    pendingBySession.clear()
     for (const item of batch) queue.push(item.merged > 1 ? mergedDeltaEvent(item) : item.event)
+  }
+
+  const flushSession = (scope: string) => {
+    const keys = pendingBySession.get(scope)
+    if (!keys) return
+    pendingBySession.delete(scope)
+    for (const key of keys) {
+      const item = pending.get(key)
+      if (!item) continue
+      pending.delete(key)
+      queue.push(item.merged > 1 ? mergedDeltaEvent(item) : item.event)
+    }
+    if (pending.size === 0 && flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
+    }
   }
 
   const handler = (event: GlobalEvent) => {
     // Consumers replay deltas on top of part snapshots, so anything that is not
-    // a delta must be ordered after the deltas already buffered for that part.
+    // a delta must be ordered after the deltas already buffered for that session.
+    // Flush only the matching session scope so one session's events never collapse
+    // coalescing for other concurrent sessions.
     if (event.payload?.type !== DELTA_EVENT_TYPE) {
-      flush()
+      const scope = eventSessionScope(event)
+      if (scope !== undefined) flushSession(scope)
+      else flush()
       queue.push(event)
       return
     }
@@ -126,6 +179,15 @@ let closed = false
       return
     }
     pending.set(key, { event, delta: (event.payload.properties as { delta: string }).delta, merged: 1 })
+    const scope = deltaSessionScope(event)
+    if (scope !== undefined) {
+      let keys = pendingBySession.get(scope)
+      if (!keys) {
+        keys = new Set()
+        pendingBySession.set(scope, keys)
+      }
+      keys.add(key)
+    }
     // The window is measured from the first buffered delta, so coalescing adds
     // at most mergeWindowMs of latency to any single chunk.
     flushTimer ??= setTimeout(flush, mergeWindowMs)
@@ -258,6 +320,7 @@ export function createSharedGlobalEventStream(options: SharedGlobalEventStreamOp
 
   const connections = new Set<{ queue: AsyncQueue<Uint8Array | null> }>()
   const pending = new Map<string, PendingDelta>()
+  const pendingBySession = new Map<string, Set<string>>()
   let flushTimer: Timer | undefined
   let busAttached = false
 
@@ -271,14 +334,35 @@ export function createSharedGlobalEventStream(options: SharedGlobalEventStreamOp
     if (pending.size === 0) return
     const batch = [...pending.values()]
     pending.clear()
+    pendingBySession.clear()
     for (const item of batch) broadcast(encode(item.merged > 1 ? mergedDeltaEvent(item) : item.event))
+  }
+
+  const flushSession = (scope: string) => {
+    const keys = pendingBySession.get(scope)
+    if (!keys) return
+    pendingBySession.delete(scope)
+    for (const key of keys) {
+      const item = pending.get(key)
+      if (!item) continue
+      pending.delete(key)
+      broadcast(encode(item.merged > 1 ? mergedDeltaEvent(item) : item.event))
+    }
+    if (pending.size === 0 && flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
+    }
   }
 
   const handler = (event: GlobalEvent) => {
     // Consumers replay deltas on top of part snapshots, so anything that is not
-    // a delta must be ordered after the deltas already buffered for that part.
+    // a delta must be ordered after the deltas already buffered for that session.
+    // Flush only the matching session scope so one session's events never collapse
+    // coalescing for other concurrent sessions.
     if (event.payload?.type !== DELTA_EVENT_TYPE) {
-      flush()
+      const scope = eventSessionScope(event)
+      if (scope !== undefined) flushSession(scope)
+      else flush()
       broadcast(encode(event))
       return
     }
@@ -294,6 +378,15 @@ export function createSharedGlobalEventStream(options: SharedGlobalEventStreamOp
       return
     }
     pending.set(key, { event, delta: (event.payload.properties as { delta: string }).delta, merged: 1 })
+    const scope = deltaSessionScope(event)
+    if (scope !== undefined) {
+      let keys = pendingBySession.get(scope)
+      if (!keys) {
+        keys = new Set()
+        pendingBySession.set(scope, keys)
+      }
+      keys.add(key)
+    }
     // The window is measured from the first buffered delta, so coalescing adds
     // at most mergeWindowMs of latency to any single chunk.
     flushTimer ??= setTimeout(flush, mergeWindowMs)
@@ -312,6 +405,7 @@ export function createSharedGlobalEventStream(options: SharedGlobalEventStreamOp
     if (flushTimer) clearTimeout(flushTimer)
     flushTimer = undefined
     pending.clear()
+    pendingBySession.clear()
   }
 
   const subscribe = (): SharedFrameSubscription | undefined => {

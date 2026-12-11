@@ -12,5 +12,5 @@ export class PermissionID extends Newtype<PermissionID>()(
     return this.make(Identifier.ascending("permission", id))
   }
 
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }

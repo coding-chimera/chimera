@@ -10,6 +10,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/
 import { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { SessionID } from "@/contracts/session-ids"
+import { lazy } from "@/util/lazy"
 import { withStatics } from "@/util/schema"
 import { zod } from "@/util/effect-zod"
 import type { RemoteCompactionLock } from "./session"
@@ -91,15 +92,22 @@ export const StatusQuery = Schema.Struct({
 })
   .annotate({ identifier: "RemoteCompactionStatusQuery" })
   .pipe(
-    withStatics(() => ({
-      zod: z
-        .object({
-          providerID: ProviderID.zod,
-          modelID: ModelID.zod,
-          sessionID: (z.string() as unknown as z.ZodType<SessionID>).optional(),
-        })
-        .strict(),
-    })),
+    withStatics(() => {
+      const getZod = lazy(() =>
+        z
+          .object({
+            providerID: ProviderID.zod,
+            modelID: ModelID.zod,
+            sessionID: (z.string() as unknown as z.ZodType<SessionID>).optional(),
+          })
+          .strict(),
+      )
+      return {
+        get zod() {
+          return getZod()
+        },
+      }
+    }),
   )
 export type StatusQuery = Schema.Schema.Type<typeof StatusQuery>
 
@@ -112,14 +120,21 @@ export const PolicyPatch = Schema.StructWithRest(
 )
   .annotate({ identifier: "RemoteCompactionPolicyPatch" })
   .pipe(
-    withStatics(() => ({
-      zod: z
-        .object({
-          remote: z.enum(["auto", "on", "off"]).nullable().optional(),
-          remote_protocol: z.enum(["auto", "v2", "legacy"]).nullable().optional(),
-        })
-        .strict(),
-    })),
+    withStatics(() => {
+      const getZod = lazy(() =>
+        z
+          .object({
+            remote: z.enum(["auto", "on", "off"]).nullable().optional(),
+            remote_protocol: z.enum(["auto", "v2", "legacy"]).nullable().optional(),
+          })
+          .strict(),
+      )
+      return {
+        get zod() {
+          return getZod()
+        },
+      }
+    }),
   )
 export type PolicyPatch = Schema.Schema.Type<typeof PolicyPatch>
 
@@ -152,7 +167,7 @@ export const Policy = Schema.Struct({
   metadata: PolicyMetadata,
 })
   .annotate({ identifier: "RemoteCompactionPolicy" })
-  .pipe(withStatics((schema) => ({ zod: zod(schema) })))
+  .pipe(withStatics((schema) => ({ get zod() { return zod(schema) } })))
 export type Policy = Schema.Schema.Type<typeof Policy>
 
 export const ResolutionReason = Schema.Literals([
@@ -233,7 +248,7 @@ export const Resolution = Schema.Struct({
   replay: ReplayResolution,
 })
   .annotate({ identifier: "RemoteCompactionResolution" })
-  .pipe(withStatics((schema) => ({ zod: zod(schema) })))
+  .pipe(withStatics((schema) => ({ get zod() { return zod(schema) } })))
 export type Resolution = Schema.Schema.Type<typeof Resolution>
 
 const EligibilityProtocols = Schema.Union([
@@ -253,22 +268,29 @@ export const EligibilityPatch = Schema.StructWithRest(
 )
   .annotate({ identifier: "RemoteCompactionEligibilityPatch" })
   .pipe(
-    withStatics(() => ({
-      zod: z
-        .object({
-          providerID: ProviderID.zod,
-          modelID: ModelID.zod,
-          enabled: z.boolean().nullable(),
-          protocols: z
-            .union([
-              z.tuple([z.enum(["v2", "legacy"])]),
-              z.tuple([z.literal("v2"), z.literal("legacy")]),
-              z.tuple([z.literal("legacy"), z.literal("v2")]),
-            ])
-            .optional(),
-        })
-        .passthrough(),
-    })),
+    withStatics(() => {
+      const getZod = lazy(() =>
+        z
+          .object({
+            providerID: ProviderID.zod,
+            modelID: ModelID.zod,
+            enabled: z.boolean().nullable(),
+            protocols: z
+              .union([
+                z.tuple([z.enum(["v2", "legacy"])]),
+                z.tuple([z.literal("v2"), z.literal("legacy")]),
+                z.tuple([z.literal("legacy"), z.literal("v2")]),
+              ])
+              .optional(),
+          })
+          .passthrough(),
+      )
+      return {
+        get zod() {
+          return getZod()
+        },
+      }
+    }),
   )
 export type EligibilityPatch = Schema.Schema.Type<typeof EligibilityPatch>
 
@@ -295,14 +317,14 @@ export const Eligibility = Schema.Struct({
   metadata: EligibilityMetadata,
 })
   .annotate({ identifier: "RemoteCompactionEligibility" })
-  .pipe(withStatics((schema) => ({ zod: zod(schema) })))
+  .pipe(withStatics((schema) => ({ get zod() { return zod(schema) } })))
 export type Eligibility = Schema.Schema.Type<typeof Eligibility>
 
 export const EligibilityList = Schema.Struct({
   items: Schema.Array(Eligibility),
 })
   .annotate({ identifier: "RemoteCompactionEligibilityList" })
-  .pipe(withStatics((schema) => ({ zod: zod(schema) })))
+  .pipe(withStatics((schema) => ({ get zod() { return zod(schema) } })))
 export type EligibilityList = Schema.Schema.Type<typeof EligibilityList>
 
 export const EligibilityErrorReason = Schema.Literals([
@@ -324,7 +346,7 @@ const EligibilityErrorFields = {
 
 export const EligibilityErrorResponse = Schema.Struct(EligibilityErrorFields)
   .annotate({ identifier: "RemoteCompactionEligibilityError" })
-  .pipe(withStatics((schema) => ({ zod: zod(schema) })))
+  .pipe(withStatics((schema) => ({ get zod() { return zod(schema) } })))
 export type EligibilityErrorResponse = Schema.Schema.Type<typeof EligibilityErrorResponse>
 
 export class EligibilityError extends Schema.ErrorClass<EligibilityError>("RemoteCompactionEligibilityError")(

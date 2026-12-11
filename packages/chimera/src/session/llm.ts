@@ -713,6 +713,9 @@ const live: Layer.Layer<
       if (!structuredOutput) input.structuredOutput = undefined
 
       return streamText({
+        // Strip the echoed request body so AI SDK step/result objects do not pin
+        // a 1.8x copy of the outbound prompt payload across tool calls and waits.
+        experimental_include: { requestBody: false },
         // Copilot returns the authoritative billed amount only in provider-specific response fields.
         includeRawChunks: input.model.providerID.includes("github-copilot"),
         onError(error) {
@@ -835,6 +838,13 @@ const live: Layer.Layer<
                   args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
                 }
                 return args.params
+              },
+              async wrapStream({ doStream }) {
+                const result = await doStream()
+                if (result.request && "body" in result.request) {
+                  result.request = { ...result.request, body: undefined }
+                }
+                return result
               },
             },
           ],

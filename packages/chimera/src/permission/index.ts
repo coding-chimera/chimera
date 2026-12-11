@@ -20,7 +20,7 @@ const log = Log.create({ service: "permission" })
 
 export const Action = Schema.Literals(["allow", "deny", "ask"])
   .annotate({ identifier: "PermissionAction" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Action = Schema.Schema.Type<typeof Action>
 
 export const Rule = Schema.Struct({
@@ -29,12 +29,12 @@ export const Rule = Schema.Struct({
   action: Action,
 })
   .annotate({ identifier: "PermissionRule" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Rule = Schema.Schema.Type<typeof Rule>
 
 export const Ruleset = Schema.mutable(Schema.Array(Rule))
   .annotate({ identifier: "PermissionRuleset" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Ruleset = Schema.Schema.Type<typeof Ruleset>
 
 export class Request extends Schema.Class<Request>("PermissionRequest")({
@@ -51,10 +51,10 @@ export class Request extends Schema.Class<Request>("PermissionRequest")({
     }),
   ),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
-export const Reply = Schema.Literals(["once", "always", "reject"]).pipe(withStatics((s) => ({ zod: zod(s) })))
+export const Reply = Schema.Literals(["once", "always", "reject"]).pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type Reply = Schema.Schema.Type<typeof Reply>
 
 const reply = {
@@ -64,14 +64,14 @@ const reply = {
 
 export const ReplyBody = Schema.Struct(reply)
   .annotate({ identifier: "PermissionReplyBody" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ReplyBody = Schema.Schema.Type<typeof ReplyBody>
 
 export class Approval extends Schema.Class<Approval>("PermissionApproval")({
   projectID: ProjectID,
   patterns: Schema.Array(Schema.String),
 }) {
-  static readonly zod = zod(this)
+  static get zod() { return zod(this) }
 }
 
 export const Event = {
@@ -116,7 +116,7 @@ export const AskInput = Schema.Struct({
   ruleset: Ruleset,
 })
   .annotate({ identifier: "PermissionAskInput" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type AskInput = Schema.Schema.Type<typeof AskInput>
 
 export const ReplyInput = Schema.Struct({
@@ -124,7 +124,7 @@ export const ReplyInput = Schema.Struct({
   ...reply,
 })
   .annotate({ identifier: "PermissionReplyInput" })
-  .pipe(withStatics((s) => ({ zod: zod(s) })))
+  .pipe(withStatics((s) => ({ get zod() { return zod(s) } })))
 export type ReplyInput = Schema.Schema.Type<typeof ReplyInput>
 
 export interface Interface {

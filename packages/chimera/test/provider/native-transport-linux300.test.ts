@@ -407,9 +407,9 @@ it("buffered bytes stay bounded by 300 x 256KiB while 300 bodies are unread, the
 })
 
 /** The crate sizes its runtime from the env override or availableParallelism
- *  (runtime.rs worker_threads) — the stats gauge must match exactly. */
+ *  capped at DEFAULT_MAX_WORKER_THREADS (4) — the stats gauge must match. */
 function expectedWorkerThreads() {
   const raw = process.env.OPENCODE_RUST_TRANSPORT_WORKER_THREADS
   const parsed = raw ? Number(raw.trim()) : Number.NaN
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : os.availableParallelism()
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : Math.min(os.availableParallelism(), 4)
 }

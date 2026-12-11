@@ -604,3 +604,45 @@ describe("LSPClient schemas", () => {
     expect(LSPClient.DiagnosticsEventPayload.safeParse({ serverID: "typescript" }).success).toBe(false)
   })
 })
+
+describe("LSPClient open file LRU bound", () => {
+  test("evicts oldest open documents past LSP_OPEN_FILES_MAX and notifies didClose", async () => {
+    const handle = spawnFakeServer() as any
+    await using tmp = await tmpdir()
+    const total = LSPClient.LSP_OPEN_FILES_MAX + 2
+    const filePaths = await Promise.all(
+      Array.from({ length: total }, async (_, index) => {
+        const file = path.join(tmp.path, `file_${String(index).padStart(3, "0")}.ts`)
+        await Bun.write(file, `export const v${index} = ${index}\n`)
+        return file
+      }),
+    )
+
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const client = await LSPClient.create({
+          serverID: "fake",
+          server: handle as unknown as LSPServer.Handle,
+          root: tmp.path,
+          directory: tmp.path,
+        })
+
+        for (const file of filePaths) {
+          await client.notify.open({ path: file })
+        }
+
+        // Oldest two documents should be evicted; newest should remain tracked.
+        expect(client.documentVersion({ path: filePaths[0] })).toBeUndefined()
+        expect(client.documentVersion({ path: filePaths[1] })).toBeUndefined()
+        expect(client.documentVersion({ path: filePaths[2] })).toBe(0)
+        expect(client.documentVersion({ path: filePaths.at(-1)! })).toBe(0)
+
+        const closed = (await client.connection.sendRequest("test/get-closed-uris")) as string[]
+        expect(closed).toEqual([pathToFileURL(filePaths[0]).href, pathToFileURL(filePaths[1]).href])
+
+        await client.shutdown()
+      },
+    })
+  })
+})

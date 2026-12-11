@@ -43,7 +43,11 @@ export function defs(client: Client, timeout?: number) {
   return listTools(client, timeout ?? DEFAULT_TIMEOUT).pipe(Effect.catch(() => Effect.void))
 }
 
-export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: number): Tool {
+export function convertTool(
+  mcpTool: MCPToolDef,
+  client: Client | (() => Promise<Client>),
+  timeout?: number,
+): Tool {
   // Spread first, then override type so a server-supplied inputSchema cannot change it.
   const inputSchema: JSONSchema7 = {
     ...(mcpTool.inputSchema as JSONSchema7),
@@ -56,8 +60,9 @@ export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: numbe
     description: mcpTool.description ?? "",
     inputSchema: jsonSchema(inputSchema),
     execute: async (args: unknown, options) => {
+      const activeClient = typeof client === "function" ? await client() : client
       // The installed SDK copy predates our callTool patch, so its return union widens `content` to unknown.
-      const result = (await client.callTool(
+      const result = (await activeClient.callTool(
         {
           name: mcpTool.name,
           arguments: (args || {}) as Record<string, unknown>,

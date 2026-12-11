@@ -841,47 +841,59 @@ function factFromStorageRow(db: ChimeraDb, row: Pick<ChangeFactRow, "payload_jso
 // synchronous (bun:sqlite), so a single connection per key can never be
 // interleaved by concurrent callers.
 const STORE_CONNECTION_POOL_MAX = 16
-const storeConnections = new Map<string, DatabaseConnection>()
+export const STORE_CONNECTION_IDLE_TTL_MS = 10 * 60 * 1000
+type StoreConnectionEntry = {
+  connection: DatabaseConnection
+  lastUsed: number
+  dbPath: string
+}
+const storeConnections = new Map<string, StoreConnectionEntry>()
 
 function storeConnectionKey(dbPath: string, readOnly: boolean) {
   return `${readOnly ? "ro" : "rw"}\u0000${dbPath}`
 }
 
 function acquireStoreConnection(dbPath: string, readOnly: boolean) {
+  const now = Date.now()
   const key = storeConnectionKey(dbPath, readOnly)
   const existing = storeConnections.get(key)
   if (existing) {
-    if (existing.isOpen()) {
+    if (existing.connection.isOpen()) {
       // Re-insert to refresh LRU position (Map iterates in insertion order).
+      existing.lastUsed = now
       storeConnections.delete(key)
       storeConnections.set(key, existing)
-      return existing
+      return existing.connection
     }
     storeConnections.delete(key)
   }
-  const connection = DatabaseConnection.open(dbPath, { readOnly, storageExtensions: [CHIMERA_STORAGE_EXTENSION] })
+  const connection = DatabaseConnection.open(dbPath, {
+    readOnly,
+    ...(readOnly ? { cacheSizeMB: 4 } : {}),
+    storageExtensions: [CHIMERA_STORAGE_EXTENSION],
+  })
   while (storeConnections.size >= STORE_CONNECTION_POOL_MAX) {
     const oldest = storeConnections.keys().next()
     if (oldest.done) break
     const evicted = storeConnections.get(oldest.value)
     storeConnections.delete(oldest.value)
     try {
-      evicted?.close()
+      evicted?.connection.close()
     } catch {
       // already gone — dropping the map entry is what matters
     }
   }
-  storeConnections.set(key, connection)
+  storeConnections.set(key, { connection, lastUsed: now, dbPath })
   return connection
 }
 
 function releaseStoreConnection(dbPath: string, readOnly: boolean) {
   const key = storeConnectionKey(dbPath, readOnly)
-  const connection = storeConnections.get(key)
-  if (!connection) return
+  const entry = storeConnections.get(key)
+  if (!entry) return
   storeConnections.delete(key)
   try {
-    connection.close()
+    entry.connection.close()
   } catch {
     // already gone — dropping the map entry is what matters
   }
@@ -892,13 +904,49 @@ export function storeConnectionCount() {
   return storeConnections.size
 }
 
+/** Reap idle or closed pooled store connections past the idle TTL. */
+export function reapIdleStoreConnections(now = Date.now(), idleTtlMs = STORE_CONNECTION_IDLE_TTL_MS) {
+  let closed = 0
+  for (const [key, entry] of [...storeConnections.entries()]) {
+    if (entry.connection.isOpen() && now - entry.lastUsed < idleTtlMs) continue
+    storeConnections.delete(key)
+    try {
+      entry.connection.close()
+      closed++
+    } catch {
+      // already gone — dropping the map entry is what matters
+    }
+  }
+  return closed
+}
+
+/** Close pooled store connections whose database belongs to the given project root. */
+export function closeStoreConnectionsForRoot(projectRoot: string) {
+  const resolvedRoot = path.resolve(projectRoot)
+  const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
+  const primaryDb = path.resolve(databaseStorePath(projectRoot))
+  let closed = 0
+  for (const [key, entry] of [...storeConnections.entries()]) {
+    const resolvedDb = path.resolve(entry.dbPath)
+    if (resolvedDb !== primaryDb && !resolvedDb.startsWith(rootPrefix)) continue
+    storeConnections.delete(key)
+    try {
+      entry.connection.close()
+      closed++
+    } catch {
+      // already gone — dropping the map entry is what matters
+    }
+  }
+  return closed
+}
+
 /** Close every pooled store connection (test cleanup / host teardown). */
 export function closeStoreConnections() {
-  const connections = [...storeConnections.values()]
+  const entries = [...storeConnections.values()]
   storeConnections.clear()
-  for (const connection of connections) {
+  for (const entry of entries) {
     try {
-      connection.close()
+      entry.connection.close()
     } catch {
       // already gone — the pool is cleared regardless
     }

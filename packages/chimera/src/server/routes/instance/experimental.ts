@@ -432,7 +432,7 @@ export const ExperimentalRoutes = lazy(() =>
             cfg.delegation?.background_subagents ?? ConfigDelegation.DEFAULT_BACKGROUND_SUBAGENTS
           if (!backgroundEnabled) return false
           const jobs = yield* BackgroundJob.Service
-          const candidates = (yield* jobs.list()).filter(
+          const candidates = (yield* jobs.listLive()).filter(
             (job) =>
               (job.type === "task" || job.type === "swarm") &&
               job.status === "running" &&

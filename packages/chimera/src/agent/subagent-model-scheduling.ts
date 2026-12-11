@@ -369,11 +369,19 @@ export function buildProfile(input: {
   }
 }
 
-function normalized(value: number, values: number[]) {
-  const min = Math.min(...values)
-  const max = Math.max(...values)
-  if (min === max) return 0.5
-  return (value - min) / (max - min)
+function vectorBounds(values: number[]) {
+  let min = Infinity
+  let max = -Infinity
+  for (const v of values) {
+    if (v < min) min = v
+    if (v > max) max = v
+  }
+  return { min, max }
+}
+
+function normalized(value: number, bounds: { min: number; max: number }) {
+  if (bounds.min === bounds.max) return 0.5
+  return (value - bounds.min) / (bounds.max - bounds.min)
 }
 
 function sizeSmallness(sizeClass: SizeClass | undefined) {
@@ -383,20 +391,23 @@ function sizeSmallness(sizeClass: SizeClass | undefined) {
 function scoreCandidates(candidates: Candidate[], archetype: WorkloadArchetype) {
   const quality = candidates.map((candidate) => candidate.quality)
   const speed = candidates.map((candidate) => candidate.profile.speed.norm)
-  const knownPositiveCosts = candidates.flatMap((candidate) =>
-    candidate.profile.unitCost.usd !== undefined && candidate.profile.unitCost.usd > 0
-      ? [candidate.profile.unitCost.usd]
-      : [],
-  )
-  const fallbackCost = knownPositiveCosts.length === 0 ? Number.EPSILON : Math.max(...knownPositiveCosts) * 1.1
+  let maxKnownPositiveCost = 0
+  for (const candidate of candidates) {
+    const usd = candidate.profile.unitCost.usd
+    if (usd !== undefined && usd > 0 && usd > maxKnownPositiveCost) maxKnownPositiveCost = usd
+  }
+  const fallbackCost = maxKnownPositiveCost === 0 ? Number.EPSILON : maxKnownPositiveCost * 1.1
   const cost = candidates.map((candidate) => candidate.profile.unitCost.usd ?? fallbackCost)
+  const qualityBounds = vectorBounds(quality)
+  const speedBounds = vectorBounds(speed)
+  const costBounds = vectorBounds(cost)
   const sizeWeight = archetype.weights.size ?? 0
   return candidates.map((candidate, index) => ({
     ...candidate,
     score:
-      archetype.weights.quality * normalized(candidate.quality, quality) +
-      archetype.weights.speed * normalized(candidate.profile.speed.norm, speed) +
-      archetype.weights.cost * (1 - normalized(cost[index], cost)) +
+      archetype.weights.quality * normalized(candidate.quality, qualityBounds) +
+      archetype.weights.speed * normalized(candidate.profile.speed.norm, speedBounds) +
+      archetype.weights.cost * (1 - normalized(cost[index], costBounds)) +
       (sizeWeight > 0 ? sizeWeight * sizeSmallness(candidate.route.sizeClass) : 0) +
       (candidate.route.preferred ? 0.05 : 0),
   }))
