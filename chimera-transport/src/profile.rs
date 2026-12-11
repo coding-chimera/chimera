@@ -15,6 +15,7 @@
 //! /Volumes/workspace/codex-upstream-main/codex-rs/http-client/src/client_tls.rs
 //! (Apache-2.0, Copyright OpenAI).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use rustls_pki_types::ServerName;
@@ -65,13 +66,32 @@ pub struct ProfileSpec {
     pub proxy: Option<String>,
 }
 
-static PROFILES: OnceLock<Mutex<Vec<Arc<TlsProfile>>>> = OnceLock::new();
-
-fn registry() -> &'static Mutex<Vec<Arc<TlsProfile>>> {
-    PROFILES.get_or_init(|| Mutex::new(vec![Arc::new(TlsProfile::default_profile())]))
+#[derive(Hash, PartialEq, Eq)]
+struct ProfileKey {
+    ca_pem: Option<String>,
+    identity_pem: Option<String>,
+    reject_unauthorized: bool,
+    server_name: Option<String>,
+    proxy: Option<String>,
 }
 
-fn registry_lock() -> MutexGuard<'static, Vec<Arc<TlsProfile>>> {
+struct ProfileRegistry {
+    profiles: Vec<Arc<TlsProfile>>,
+    index: HashMap<ProfileKey, u32>,
+}
+
+static PROFILES: OnceLock<Mutex<ProfileRegistry>> = OnceLock::new();
+
+fn registry() -> &'static Mutex<ProfileRegistry> {
+    PROFILES.get_or_init(|| {
+        Mutex::new(ProfileRegistry {
+            profiles: vec![Arc::new(TlsProfile::default_profile())],
+            index: HashMap::new(),
+        })
+    })
+}
+
+fn registry_lock() -> MutexGuard<'static, ProfileRegistry> {
     registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -125,30 +145,43 @@ pub fn configure(spec: ProfileSpec) -> Result<u32, String> {
         }
     }
 
-    let mut profiles = registry_lock();
-    let id = profiles.len() as u32;
-    profiles.push(Arc::new(TlsProfile {
+    // Only an explicit `false` disables verification; absent means on.
+    let reject_unauthorized = spec.reject_unauthorized.unwrap_or(true);
+    let key = ProfileKey {
+        ca_pem: spec.ca_pem.clone(),
+        identity_pem: identity_pem.clone(),
+        reject_unauthorized,
+        server_name: spec.server_name.clone(),
+        proxy: spec.proxy.clone(),
+    };
+
+    let mut reg = registry_lock();
+    if let Some(&existing_id) = reg.index.get(&key) {
+        return Ok(existing_id);
+    }
+    let id = reg.profiles.len() as u32;
+    reg.profiles.push(Arc::new(TlsProfile {
         id,
         ca_pem: spec.ca_pem,
         identity_pem,
-        // Only an explicit `false` disables verification; absent means on.
-        reject_unauthorized: spec.reject_unauthorized.unwrap_or(true),
+        reject_unauthorized,
         server_name: spec.server_name,
         proxy: spec.proxy,
     }));
+    reg.index.insert(key, id);
     Ok(id)
 }
 
 /// Look up a registered profile. `None` means the caller passed an id that was
 /// never registered (or a profile registered by a different process).
 pub fn get(id: u32) -> Option<Arc<TlsProfile>> {
-    registry_lock().get(id as usize).cloned()
+    registry_lock().profiles.get(id as usize).cloned()
 }
 
 /// Number of registered profiles including the reserved default.
 #[cfg(test)]
 pub fn count() -> usize {
-    registry_lock().len()
+    registry_lock().profiles.len()
 }
 
 #[cfg(test)]
@@ -186,9 +219,14 @@ Sw==
 
     #[test]
     fn ids_are_monotonic_and_zero_is_reserved_for_the_default() {
+        let mut first_spec = spec();
+        first_spec.server_name = Some("mono-first.test".to_string());
+        let mut second_spec = spec();
+        second_spec.server_name = Some("mono-second.test".to_string());
+
         let before = count();
-        let first = configure(spec()).expect("profile registers");
-        let second = configure(spec()).expect("profile registers");
+        let first = configure(first_spec).expect("profile registers");
+        let second = configure(second_spec).expect("profile registers");
 
         assert_eq!(first as usize, before);
         assert_eq!(second, first + 1);
@@ -196,6 +234,21 @@ Sw==
         assert_eq!(get(0).expect("default exists").id, 0);
         assert!(get(0).expect("default exists").reject_unauthorized);
         assert!(get(second).is_some());
+    }
+
+    #[test]
+    fn identical_specs_deduplicate_to_same_profile_id() {
+        let mut first_spec = spec();
+        first_spec.server_name = Some("dedup.test".to_string());
+        let mut second_spec = spec();
+        second_spec.server_name = Some("dedup.test".to_string());
+
+        let first = configure(first_spec).expect("first registers");
+        let after_first = count();
+        let second = configure(second_spec).expect("duplicate reuses id");
+
+        assert_eq!(second, first);
+        assert_eq!(count(), after_first);
     }
 
     #[test]

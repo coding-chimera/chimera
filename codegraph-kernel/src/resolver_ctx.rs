@@ -198,21 +198,46 @@ fn err(e: rusqlite::Error) -> Error {
 /// refreshes, eviction (oldest first) happens only when a NEW key lands in a
 /// full cache — exactly lru-cache.ts:29-57.
 pub(crate) struct Lru<K, V> {
-    map: HashMap<K, (u64, V)>,
+    map: HashMap<K, (u64, usize, V)>,
     order: BTreeMap<u64, K>,
     next_seq: u64,
     max: usize,
+    max_bytes: Option<usize>,
+    current_bytes: usize,
 }
 
 impl<K: Clone + Ord + Eq + std::hash::Hash, V> Lru<K, V> {
     pub(crate) fn new(max: usize) -> Self {
-        Lru { map: HashMap::new(), order: BTreeMap::new(), next_seq: 0, max: max.max(1) }
+        Lru {
+            map: HashMap::new(),
+            order: BTreeMap::new(),
+            next_seq: 0,
+            max: max.max(1),
+            max_bytes: None,
+            current_bytes: 0,
+        }
+    }
+
+    pub(crate) fn with_byte_limit(max: usize, max_bytes: usize) -> Self {
+        Lru {
+            map: HashMap::new(),
+            order: BTreeMap::new(),
+            next_seq: 0,
+            max: max.max(1),
+            max_bytes: Some(max_bytes.max(1)),
+            current_bytes: 0,
+        }
     }
 
     /// The entry count (capacity tests).
     #[cfg(test)]
     fn len(&self) -> usize {
         self.map.len()
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.current_bytes
     }
 
     pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
@@ -222,7 +247,7 @@ impl<K: Clone + Ord + Eq + std::hash::Hash, V> Lru<K, V> {
         self.map.get_mut(key)?.0 = seq;
         self.order.remove(&old_seq);
         self.order.insert(seq, key.clone());
-        Some(&self.map.get(key)?.1)
+        Some(&self.map.get(key)?.2)
     }
 
     pub(crate) fn has(&self, key: &K) -> bool {
@@ -230,21 +255,42 @@ impl<K: Clone + Ord + Eq + std::hash::Hash, V> Lru<K, V> {
     }
 
     pub(crate) fn set(&mut self, key: K, value: V) {
-        if let Some((old_seq, _)) = self.map.get(&key) {
-            self.order.remove(old_seq);
-        } else if self.map.len() >= self.max {
-            // Evict the OLDEST (lowest seq = first in ascending order).
-            if let Some((_, oldest)) = self.order.iter().next() {
-                let oldest = oldest.clone();
-                if let Some((old_seq, _)) = self.map.remove(&oldest) {
+        self.set_with_bytes(key, value, 0);
+    }
+
+    pub(crate) fn set_with_bytes(&mut self, key: K, value: V, bytes: usize) {
+        if let Some((old_seq, old_bytes, _)) = self.map.remove(&key) {
+            self.order.remove(&old_seq);
+            self.current_bytes = self.current_bytes.saturating_sub(old_bytes);
+        }
+        if let Some(cap) = self.max_bytes {
+            if bytes > cap {
+                return;
+            }
+            while self.map.len() >= self.max
+                || self.current_bytes.saturating_add(bytes) > cap
+            {
+                let Some(oldest) = self.order.values().next().cloned() else {
+                    break;
+                };
+                if let Some((old_seq, old_bytes, _)) = self.map.remove(&oldest) {
                     self.order.remove(&old_seq);
+                    self.current_bytes = self.current_bytes.saturating_sub(old_bytes);
+                }
+            }
+        } else if self.map.len() >= self.max {
+            if let Some(oldest) = self.order.values().next().cloned() {
+                if let Some((old_seq, old_bytes, _)) = self.map.remove(&oldest) {
+                    self.order.remove(&old_seq);
+                    self.current_bytes = self.current_bytes.saturating_sub(old_bytes);
                 }
             }
         }
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.map.insert(key.clone(), (seq, value));
+        self.map.insert(key.clone(), (seq, bytes, value));
         self.order.insert(seq, key);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
     }
 
     /// The LRU (first-evicted) key, for capacity tests.
@@ -256,6 +302,7 @@ impl<K: Clone + Ord + Eq + std::hash::Hash, V> Lru<K, V> {
     pub(crate) fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
+        self.current_bytes = 0;
     }
 }
 
@@ -293,6 +340,8 @@ pub(crate) fn js_trim(s: &str) -> &str {
     s.trim_matches(is_js_space)
 }
 
+const DEFAULT_CONTENT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
 fn resolve_cache_limit() -> usize {
     match std::env::var("CODEGRAPH_RESOLVER_CACHE_SIZE").ok().filter(|s| !s.is_empty()) {
         Some(raw) => match js_parse_int(&raw) {
@@ -300,6 +349,16 @@ fn resolve_cache_limit() -> usize {
             _ => DEFAULT_CACHE_LIMIT,
         },
         None => DEFAULT_CACHE_LIMIT,
+    }
+}
+
+fn resolve_content_cache_bytes() -> usize {
+    match std::env::var("CODEGRAPH_CTX_CONTENT_CACHE_BYTES").ok().filter(|s| !s.is_empty()) {
+        Some(raw) => match js_parse_int(&raw) {
+            Some(v) if v > 0 => v as usize,
+            _ => DEFAULT_CONTENT_CACHE_BYTES,
+        },
+        None => DEFAULT_CONTENT_CACHE_BYTES,
     }
 }
 
@@ -831,6 +890,7 @@ impl CtxConn {
         conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
         conn.pragma_update(None, "synchronous", "NORMAL").map_err(err)?;
         let limit = resolve_cache_limit();
+        let content_bytes = resolve_content_cache_bytes();
         // resolution/index.ts:184 — contentLimit = max(64, floor(limit / 5)).
         let content_limit = (limit / 5).max(64);
         Ok(CtxConn {
@@ -847,11 +907,25 @@ impl CtxConn {
             qualified_name_cache: Lru::new(limit),
             node_cache: Lru::new(limit),
             by_id_cache: Lru::new(BY_ID_CACHE_LIMIT),
-            file_cache: Lru::new(content_limit),
-            lines_cache: Lru::new(content_limit),
+            file_cache: Lru::with_byte_limit(content_limit, content_bytes),
+            lines_cache: Lru::with_byte_limit(content_limit, content_bytes),
             import_mapping_cache: Lru::new(limit),
             re_export_cache: Lru::new(limit),
         })
+    }
+
+    fn clear_caches(&mut self) {
+        self.known_names = None;
+        self.known_files = None;
+        self.name_cache.clear();
+        self.lower_name_cache.clear();
+        self.qualified_name_cache.clear();
+        self.node_cache.clear();
+        self.by_id_cache.clear();
+        self.file_cache.clear();
+        self.lines_cache.clear();
+        self.import_mapping_cache.clear();
+        self.re_export_cache.clear();
     }
 
     /// Generation check at every entry point: a committed store write (gen
@@ -868,17 +942,7 @@ impl CtxConn {
         }
         self.seen_gen = g;
         self.seen_epoch = self.epoch;
-        self.known_names = None;
-        self.known_files = None;
-        self.name_cache.clear();
-        self.lower_name_cache.clear();
-        self.qualified_name_cache.clear();
-        self.node_cache.clear();
-        self.by_id_cache.clear();
-        self.file_cache.clear();
-        self.lines_cache.clear();
-        self.import_mapping_cache.clear();
-        self.re_export_cache.clear();
+        self.clear_caches();
         Ok(())
     }
 
@@ -935,7 +999,8 @@ impl CtxConn {
             }
             _ => None,
         };
-        self.file_cache.set(file_path.to_string(), content.clone());
+        let bytes = content.as_ref().map_or(0, String::len);
+        self.file_cache.set_with_bytes(file_path.to_string(), content.clone(), bytes);
         Ok(content)
     }
 
@@ -949,7 +1014,8 @@ impl CtxConn {
         }
         let Some(content) = self.read_file(file_path)? else { return Ok(Vec::new()) };
         let lines: Vec<String> = content.split('\n').map(|s| s.to_string()).collect();
-        self.lines_cache.set(key, lines.clone());
+        let bytes: usize = lines.iter().map(|s| s.len() + std::mem::size_of::<String>()).sum();
+        self.lines_cache.set_with_bytes(key, lines.clone(), bytes);
         Ok(lines)
     }
 
@@ -1475,7 +1541,12 @@ pub fn ctx_warm(handle: &CtxHandle) -> Result<()> {
 #[napi]
 pub fn ctx_invalidate(handle: &CtxHandle) -> Result<()> {
     handle.with(|c| {
+        c.clear_caches();
+        if let Some(conn) = &c.conn {
+            let _ = conn.execute_batch("PRAGMA shrink_memory;");
+        }
         c.epoch = c.epoch.wrapping_add(1);
+        c.seen_epoch = c.epoch;
         Ok(())
     })
 }
@@ -1488,6 +1559,7 @@ pub fn ctx_close(handle: &CtxHandle) -> Result<()> {
     handle.with(|c| {
         let conn = c.conn.take().ok_or_else(closed_err)?;
         drop(conn);
+        c.clear_caches();
         Ok(())
     })
 }
@@ -2624,6 +2696,55 @@ mod tests {
             Err(err) => assert!(err.to_string().contains("closed"), "{err}"),
             Ok(_) => panic!("ctx_open on a closed store must fail"),
         }
+    }
+
+    #[test]
+    fn lru_byte_limit_evicts_oldest_and_skips_oversized_entry() {
+        let mut cache: Lru<String, String> = Lru::with_byte_limit(10, 10);
+        cache.set_with_bytes("a".into(), "12345".into(), 5);
+        cache.set_with_bytes("b".into(), "67890".into(), 5);
+        assert_eq!(cache.bytes(), 10);
+        // Refresh "a", then insert "c" (4 bytes) so "b" is evicted instead of "a".
+        assert_eq!(cache.get(&"a".to_string()).map(String::as_str), Some("12345"));
+        cache.set_with_bytes("c".into(), "abcd".into(), 4);
+        assert!(cache.has(&"a".to_string()));
+        assert!(!cache.has(&"b".to_string()));
+        assert!(cache.has(&"c".to_string()));
+        assert_eq!(cache.bytes(), 9);
+
+        // Oversized entry exceeding cap is skipped without displacing smaller entries.
+        cache.set_with_bytes("huge".into(), "x".repeat(20), 20);
+        assert!(!cache.has(&"huge".to_string()));
+        assert_eq!(cache.bytes(), 9);
+    }
+
+    #[test]
+    fn ctx_invalidate_clears_content_caches_immediately() {
+        let env = TempEnv::new();
+        env.write_file("src/a.ts", "export const a = 1;\n");
+        let sh = store::store_open(env.path.clone()).unwrap();
+        let h = ctx_open(&sh, env.dir.to_string_lossy().to_string()).unwrap();
+
+        assert!(h.with(|c| c.read_file("src/a.ts")).unwrap().is_some());
+        h.with(|c| {
+            assert_eq!(c.file_cache.len(), 1);
+            assert!(c.file_cache.bytes() > 0);
+            Ok(())
+        })
+        .unwrap();
+
+        ctx_invalidate(&h).unwrap();
+        h.with(|c| {
+            assert_eq!(c.file_cache.len(), 0);
+            assert_eq!(c.file_cache.bytes(), 0);
+            Ok(())
+        })
+        .unwrap();
+
+        // Still readable cleanly after invalidation.
+        assert!(h.with(|c| c.read_file("src/a.ts")).unwrap().is_some());
+        ctx_close(&h).unwrap();
+        store::store_close(&sh).unwrap();
     }
 }
 

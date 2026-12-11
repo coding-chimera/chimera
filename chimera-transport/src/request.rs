@@ -463,7 +463,7 @@ pub fn start(spec: StartSpec) -> Result<u32, String> {
         method,
         url: url.clone(),
         headers,
-        body: spec.body,
+        body: spec.body.map(Bytes::from),
     };
 
     // A pinned profile proxy never falls back to direct, so its mode is fixed
@@ -521,7 +521,7 @@ struct RequestPlan {
     method: Method,
     url: Url,
     headers: Vec<(HeaderName, HeaderValue)>,
-    body: Option<Vec<u8>>,
+    body: Option<Bytes>,
 }
 
 impl RequestPlan {
@@ -533,6 +533,7 @@ impl RequestPlan {
             builder = builder.header(name.clone(), value.clone());
         }
         if let Some(body) = &self.body {
+            // Bytes::clone increments the atomic refcount without copying payload bytes.
             builder = builder.body(body.clone());
         }
         builder
@@ -544,40 +545,33 @@ impl RequestPlan {
     /// 307/308 preserve both method and body. Payload headers are dropped
     /// whenever the body is, and sensitive headers are stripped when the hop
     /// crosses origin.
-    fn redirect(&self, next: Url, status: u16) -> Self {
-        let mut method = self.method.clone();
-        let mut body = self.body.clone();
-        let mut headers = self.headers.clone();
-
+    fn redirect(mut self, next: Url, status: u16) -> Self {
         let drop_payload = match status {
-            301 | 302 if method == Method::POST => {
-                method = Method::GET;
-                body = None;
+            301 | 302 if self.method == Method::POST => {
+                self.method = Method::GET;
+                self.body = None;
                 true
             }
             303 => {
-                if method != Method::HEAD {
-                    method = Method::GET;
+                if self.method != Method::HEAD {
+                    self.method = Method::GET;
                 }
-                body = None;
+                self.body = None;
                 true
             }
             _ => false,
         };
 
         if drop_payload {
-            headers.retain(|(name, _)| !PAYLOAD_HEADERS.contains(&name.as_str()));
+            self.headers
+                .retain(|(name, _)| !PAYLOAD_HEADERS.contains(&name.as_str()));
         }
         if !same_origin(&self.url, &next) {
-            headers.retain(|(name, _)| !SENSITIVE_HEADERS.contains(&name.as_str()));
+            self.headers
+                .retain(|(name, _)| !SENSITIVE_HEADERS.contains(&name.as_str()));
         }
-
-        Self {
-            method,
-            url: next,
-            headers,
-            body,
-        }
+        self.url = next;
+        self
     }
 }
 
@@ -753,6 +747,9 @@ async fn run_inner(
         redirected: hops > 0,
     };
     state.set_headers(snapshot);
+    // Drop the request plan (including any large prompt body) before draining
+    // the response stream so streamed turns do not pin dead request payloads.
+    drop(current);
 
     let mut stream = response.bytes_stream();
     while let Some(item) = stream.next().await {
@@ -1680,7 +1677,7 @@ mod fallback_tests {
             method: Method::POST,
             url: Url::parse(url).expect("test url parses"),
             headers: Vec::new(),
-            body: Some(body.to_vec()),
+            body: Some(Bytes::copy_from_slice(body)),
         }
     }
 
@@ -1914,5 +1911,29 @@ mod fallback_tests {
         );
         assert_eq!(server.request_count(), 21);
         restore_proxy_env(previous_env);
+    }
+
+    #[test]
+    fn request_plan_build_shares_bytes_allocation_without_copy() {
+        let payload = Bytes::from(vec![b'x'; 4096]);
+        let ptr = payload.as_ptr();
+        let plan = RequestPlan {
+            method: Method::POST,
+            url: Url::parse("http://127.0.0.1/test").expect("url parses"),
+            headers: Vec::new(),
+            body: Some(payload),
+        };
+        let key = default_key();
+        let client = runtime::client_for(key).expect("default client builds");
+        let built = plan
+            .build(&client)
+            .build()
+            .expect("request builds");
+        let bytes = built
+            .body()
+            .and_then(|body| body.as_bytes())
+            .expect("built request carries slice body");
+        assert_eq!(bytes.len(), 4096);
+        assert_eq!(bytes.as_ptr(), ptr, "RequestPlan::build must reuse Bytes buffer without copying");
     }
 }

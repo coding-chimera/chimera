@@ -1,4 +1,5 @@
 pub mod history;
+mod pool;
 mod spool;
 mod writer;
 mod sqlite_bridge;
@@ -44,20 +45,21 @@ fn history(id: u32) -> Result<Arc<Mutex<HistoryReplica>>> {
 
 #[napi]
 pub async fn history_rebuild(session_id: String, db_path: String) -> Result<u32> {
-    let replica = tokio::task::spawn_blocking(move || HistoryReplica::rebuild(session_id, db_path))
-        .await
-        .map_err(|error| {
-            Error::new(
-                Status::GenericFailure,
-                format!("history rebuild join failed: {error}"),
-            )
-        })?
-        .map_err(|error| Error::new(Status::GenericFailure, error))?;
+    let replica =
+        tokio::task::spawn_blocking(move || HistoryReplica::rebuild_shared(session_id, db_path))
+            .await
+            .map_err(|error| {
+                Error::new(
+                    Status::GenericFailure,
+                    format!("history rebuild join failed: {error}"),
+                )
+            })?
+            .map_err(|error| Error::new(Status::GenericFailure, error))?;
     let id = NEXT_HISTORY_ID.fetch_add(1, Ordering::Relaxed);
     histories()
         .lock()
         .map_err(|_| Error::new(Status::GenericFailure, "history registry poisoned"))?
-        .insert(id, Arc::new(Mutex::new(replica)));
+        .insert(id, replica);
     Ok(id)
 }
 
@@ -192,6 +194,7 @@ pub fn history_drop(id: u32) -> Result<bool> {
         .remove(&id)
         .is_some();
     if removed {
+        pool::shrink_all();
         release_unused_memory();
     }
     Ok(removed)
@@ -735,6 +738,7 @@ pub fn writer_drop(id: u32) -> Result<bool> {
         .unwrap_or_else(|error| error.into_inner())
         .remove(&session_id);
     drop(writer);
+    pool::shrink_all();
     release_unused_memory();
     Ok(true)
 }
@@ -743,13 +747,13 @@ pub fn writer_drop(id: u32) -> Result<bool> {
 fn release_unused_memory() {
     unsafe extern "C" {
         fn malloc_default_zone() -> *mut std::ffi::c_void;
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void);
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize);
     }
     // SAFETY: the default zone is process-global and remains valid for the
-    // process lifetime. Pressure relief only releases free pages; live objects
-    // are never moved or invalidated.
+    // process lifetime. Passing goal = 0 asks macOS to release as many free
+    // pages as possible without moving or invalidating live objects.
     unsafe {
-        malloc_zone_pressure_relief(malloc_default_zone());
+        malloc_zone_pressure_relief(malloc_default_zone(), 0);
     }
 }
 
@@ -767,3 +771,64 @@ fn release_unused_memory() {
 
 #[cfg(not(unix))]
 fn release_unused_memory() {}
+
+const WORKER_THREADS_ENV: &str = "CHIMERA_SESSION_DATA_WORKER_THREADS";
+pub const DEFAULT_MAX_WORKER_THREADS: usize = 1;
+const MAX_BLOCKING_THREADS: usize = 16;
+
+fn resolve_worker_threads(raw: Option<&str>) -> usize {
+    if let Some(raw) = raw {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            if parsed > 0 {
+                return parsed;
+            }
+        }
+    }
+    DEFAULT_MAX_WORKER_THREADS
+}
+
+pub fn worker_threads() -> usize {
+    resolve_worker_threads(std::env::var(WORKER_THREADS_ENV).ok().as_deref())
+}
+
+#[napi_derive::module_init]
+fn initialize_session_data() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads())
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .thread_name("chimera-session-data")
+        .enable_time()
+        .build();
+    match runtime {
+        Ok(runtime) => {
+            #[cfg(test)]
+            std::mem::forget(runtime);
+            #[cfg(not(test))]
+            napi::bindgen_prelude::create_custom_tokio_runtime(runtime);
+        }
+        Err(error) => {
+            eprintln!("chimera-session-data: failed to build the tokio runtime: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{release_unused_memory, resolve_worker_threads, DEFAULT_MAX_WORKER_THREADS};
+
+    #[test]
+    fn release_unused_memory_is_safe_to_call() {
+        let mut scratch = vec![0x55u8; 256 * 1024];
+        scratch[0] = 1;
+        drop(scratch);
+        release_unused_memory();
+    }
+
+    #[test]
+    fn worker_threads_defaults_to_bounded_single_driver() {
+        assert_eq!(resolve_worker_threads(None), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(Some("3")), 3);
+        assert_eq!(resolve_worker_threads(Some("0")), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(Some("invalid")), DEFAULT_MAX_WORKER_THREADS);
+    }
+}

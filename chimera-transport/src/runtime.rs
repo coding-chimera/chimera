@@ -30,6 +30,13 @@ use crate::profile;
 /// bottleneck is the runtime or the network). Ignored when unset or invalid.
 const WORKER_THREADS_ENV: &str = "OPENCODE_RUST_TRANSPORT_WORKER_THREADS";
 
+/// Upper bound for default worker threads so a multi-addon host process on
+/// many-core machines does not allocate dozens of idle Tokio workers.
+pub const DEFAULT_MAX_WORKER_THREADS: usize = 4;
+
+/// Bounded blocking thread pool for synchronous resolver/TLS work.
+const MAX_BLOCKING_THREADS: usize = 8;
+
 /// Idle connections kept per host. This is an idle-pool ceiling, not an active
 /// connection limit: reqwest does not cap concurrent in-flight connections, so
 /// 300 parallel streams to one host are allowed and 512 of them can be reused
@@ -138,19 +145,24 @@ fn cache() -> MutexGuard<'static, ClientCache> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Worker count for the shared runtime: the env override when it parses to a
-/// positive number, otherwise the process's available parallelism.
-pub fn worker_threads() -> usize {
-    if let Ok(raw) = std::env::var(WORKER_THREADS_ENV) {
+fn resolve_worker_threads(raw: Option<&str>, available: usize) -> usize {
+    if let Some(raw) = raw {
         if let Ok(parsed) = raw.trim().parse::<usize>() {
             if parsed > 0 {
                 return parsed;
             }
         }
     }
-    std::thread::available_parallelism()
+    available.clamp(1, DEFAULT_MAX_WORKER_THREADS)
+}
+
+/// Worker count for the shared runtime: the env override when it parses to a
+/// positive number, otherwise available parallelism capped at `DEFAULT_MAX_WORKER_THREADS`.
+pub fn worker_threads() -> usize {
+    let available = std::thread::available_parallelism()
         .map(|value| value.get())
-        .unwrap_or(1)
+        .unwrap_or(1);
+    resolve_worker_threads(std::env::var(WORKER_THREADS_ENV).ok().as_deref(), available)
 }
 
 /// Build the runtime and install it as napi's async runtime. Called once, from
@@ -167,6 +179,7 @@ pub fn init() {
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .thread_name("chimera-transport")
         .enable_all()
         .build();
@@ -442,5 +455,15 @@ mod tests {
         let error = client_for(key(4242, HttpVersion::Auto, ProxyMode::Auto))
             .expect_err("unregistered profile ids must not build a client");
         assert!(error.contains("unknown tls profile"));
+    }
+
+    #[test]
+    fn default_worker_threads_is_capped() {
+        assert_eq!(resolve_worker_threads(None, 32), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(None, 2), 2);
+        assert_eq!(resolve_worker_threads(None, 0), 1);
+        assert_eq!(resolve_worker_threads(Some("6"), 32), 6);
+        assert_eq!(resolve_worker_threads(Some("0"), 32), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(Some("bad"), 32), DEFAULT_MAX_WORKER_THREADS);
     }
 }

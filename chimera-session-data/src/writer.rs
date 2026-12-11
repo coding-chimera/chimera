@@ -1,8 +1,9 @@
 use crate::history::{canonical_json, HistoryMessageInput, HistoryPartInput, HistoryReplica};
 use napi_derive::napi;
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(thiserror::Error, Debug)]
 pub enum WriterError {
@@ -87,9 +88,9 @@ pub struct WriterResult {
 }
 
 pub struct SessionWriter {
-    connection: Connection,
+    connection: Arc<Mutex<Connection>>,
     options: WriterOptions,
-    replica: HistoryReplica,
+    replica: Arc<Mutex<HistoryReplica>>,
     fence: Option<String>,
     injected_failure: bool,
 }
@@ -97,16 +98,19 @@ pub struct SessionWriter {
 impl SessionWriter {
     pub fn new(options: WriterOptions) -> Result<Self, WriterError> {
         let connection =
-            Connection::open_with_flags(&options.db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .map_err(|error| format!("failed to open writer database: {error}"))?;
-        connection
-            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
-            .map_err(|error| format!("failed to configure writer database: {error}"))?;
-        let replica = HistoryReplica::rebuild(options.session_id.clone(), options.db_path.clone())
-            .map_err(WriterError::Message)?;
+            crate::pool::acquire_write_connection(&options.db_path).map_err(WriterError::Message)?;
+        let replica = HistoryReplica::rebuild_shared(
+            options.session_id.clone(),
+            options.db_path.clone(),
+        )
+        .map_err(WriterError::Message)?;
         let fence = options.expected_history_hash.clone();
         if let Some(expected) = &fence {
-            if replica.history_hash() != *expected {
+            let current_hash = replica
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .history_hash();
+            if current_hash != *expected {
                 return Err(WriterError::Message(format!(
                     "expected history hash mismatch for session {}",
                     options.session_id
@@ -122,19 +126,39 @@ impl SessionWriter {
         })
     }
 
+    fn lock_replica(&self) -> Result<MutexGuard<'_, HistoryReplica>, WriterError> {
+        self.replica
+            .lock()
+            .map_err(|_| WriterError::Message("history replica mutex poisoned".to_string()))
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, WriterError> {
+        self.connection
+            .lock()
+            .map_err(|_| WriterError::Message("writer connection mutex poisoned".to_string()))
+    }
+
     pub fn session_id(&self) -> &str {
         &self.options.session_id
     }
 
     pub fn history_hash(&self) -> String {
-        self.replica.history_hash()
+        self.replica
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .history_hash()
     }
 
-    fn already_committed(&self) -> WriterResult {
+    fn already_committed(&self) -> Result<WriterResult, WriterError> {
+        let hash = self.lock_replica()?.history_hash();
+        Ok(self.already_committed_with_hash(hash))
+    }
+
+    fn already_committed_with_hash(&self, history_hash: String) -> WriterResult {
         WriterResult {
             status: "already_committed".to_string(),
             changed: false,
-            history_hash: Some(self.replica.history_hash()),
+            history_hash: Some(history_hash),
             aggregate_seq: None,
         }
     }
@@ -144,7 +168,7 @@ impl SessionWriter {
         changed: bool,
         aggregate_seq: Option<i64>,
     ) -> Result<WriterResult, WriterError> {
-        let hash = self.replica.history_hash();
+        let hash = self.lock_replica()?.history_hash();
         self.fence = Some(hash.clone());
         if changed && self.options.fail_after_commit == Some(true) && !self.injected_failure {
             self.injected_failure = true;
@@ -164,182 +188,170 @@ impl SessionWriter {
         &mut self,
         input: HistoryMessageInput,
     ) -> Result<WriterResult, WriterError> {
-        serde_json::from_str::<Value>(&input.data)?;
-        let current = self.replica.history_hash();
+        let parsed: Value = serde_json::from_str(&input.data)?;
+        let current = self.lock_replica()?.history_hash();
         let fence_conflict = self
             .fence
             .as_ref()
             .is_some_and(|expected| expected != &current);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fence_conflict {
-            return Ok(WriterResult {
-                status: "revision_conflict".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        let existing = transaction
-            .query_row(
-                "SELECT time_created, time_updated, data FROM message WHERE id = ?1 AND session_id = ?2",
-                params![input.id, self.options.session_id],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((_, time_updated, data)) = &existing {
-            if *time_updated == input.time_updated && *data == input.data {
+        let (changed, time_created, aggregate_seq) = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if fence_conflict {
                 return Ok(WriterResult {
-                    status: "already_committed".to_string(),
+                    status: "revision_conflict".to_string(),
                     changed: false,
                     history_hash: Some(current),
                     aggregate_seq: None,
                 });
             }
-        }
-        let time_created = existing
-            .as_ref()
-            .map(|(created, _, _)| *created)
-            .unwrap_or(input.time_created);
-        let changed = match transaction.execute(
-            "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
-            params![
+            let existing = transaction
+                .query_row(
+                    "SELECT time_created, time_updated, data FROM message WHERE id = ?1 AND session_id = ?2",
+                    params![input.id, self.options.session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((_, time_updated, data)) = &existing {
+                if *time_updated == input.time_updated && *data == input.data {
+                    return Ok(self.already_committed_with_hash(current));
+                }
+            }
+            let time_created = existing
+                .as_ref()
+                .map(|(created, _, _)| *created)
+                .unwrap_or(input.time_created);
+            let changed = match transaction.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
+                params![
+                    input.id,
+                    self.options.session_id,
+                    time_created,
+                    input.time_updated,
+                    input.data
+                ],
+            ) {
+                Ok(rows) => rows > 0,
+                Err(error) if is_foreign_key(&error) => false,
+                Err(error) => return Err(error.into()),
+            };
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "message.updated.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            (changed, time_created, aggregate_seq)
+        };
+        if changed {
+            self.lock_replica()?.upsert_message_parsed(
                 input.id,
-                self.options.session_id,
                 time_created,
                 input.time_updated,
-                input.data
-            ],
-        ) {
-            Ok(rows) => rows > 0,
-            Err(error) if is_foreign_key(&error) => false,
-            Err(error) => return Err(error.into()),
-        };
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "message.updated.1",
-            )?
-        } else {
-            None
-        };
-        transaction.commit()?;
-        if changed {
-            self.replica
-                .upsert_message(HistoryMessageInput {
-                    id: input.id,
-                    time_created,
-                    time_updated: input.time_updated,
-                    data: input.data,
-                    event_id: None,
-                    event_data: None,
-                })
-                .map_err(WriterError::Message)?;
+                &parsed,
+            );
         }
         self.finish(changed, aggregate_seq)
     }
 
     pub fn upsert_part(&mut self, input: HistoryPartInput) -> Result<WriterResult, WriterError> {
-        serde_json::from_str::<Value>(&input.data)?;
-        let current = self.replica.history_hash();
+        let parsed: Value = serde_json::from_str(&input.data)?;
+        let current = self.lock_replica()?.history_hash();
         let fence_conflict = self
             .fence
             .as_ref()
             .is_some_and(|expected| expected != &current);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fence_conflict {
-            return Ok(WriterResult {
-                status: "revision_conflict".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        let existing = transaction
-            .query_row(
-                "SELECT message_id, time_created, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
-                params![input.id, self.options.session_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((_, _, time_updated, data)) = &existing {
-            if *time_updated == input.time_updated && *data == input.data {
+        let (changed, message_id, time_created, aggregate_seq) = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if fence_conflict {
                 return Ok(WriterResult {
-                    status: "already_committed".to_string(),
+                    status: "revision_conflict".to_string(),
                     changed: false,
                     history_hash: Some(current),
                     aggregate_seq: None,
                 });
             }
-        }
-        let message_id = existing
-            .as_ref()
-            .map(|(message_id, _, _, _)| message_id.clone())
-            .unwrap_or_else(|| input.message_id.clone());
-        let time_created = existing
-            .as_ref()
-            .map(|(_, created, _, _)| *created)
-            .unwrap_or(input.time_created);
-        let changed = match transaction.execute(
-            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
-            params![
+            let existing = transaction
+                .query_row(
+                    "SELECT message_id, time_created, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
+                    params![input.id, self.options.session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((_, _, time_updated, data)) = &existing {
+                if *time_updated == input.time_updated && *data == input.data {
+                    return Ok(self.already_committed_with_hash(current));
+                }
+            }
+            let message_id = existing
+                .as_ref()
+                .map(|(message_id, _, _, _)| message_id.clone())
+                .unwrap_or_else(|| input.message_id.clone());
+            let time_created = existing
+                .as_ref()
+                .map(|(_, created, _, _)| *created)
+                .unwrap_or(input.time_created);
+            let changed = match transaction.execute(
+                "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
+                params![
+                    input.id,
+                    message_id,
+                    self.options.session_id,
+                    time_created,
+                    input.time_updated,
+                    input.data
+                ],
+            ) {
+                Ok(rows) => rows > 0,
+                Err(error) if is_foreign_key(&error) => false,
+                Err(error) => return Err(error.into()),
+            };
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "message.part.updated.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            (changed, message_id, time_created, aggregate_seq)
+        };
+        if changed {
+            self.lock_replica()?.upsert_part_parsed(
                 input.id,
                 message_id,
-                self.options.session_id,
                 time_created,
                 input.time_updated,
-                input.data
-            ],
-        ) {
-            Ok(rows) => rows > 0,
-            Err(error) if is_foreign_key(&error) => false,
-            Err(error) => return Err(error.into()),
-        };
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "message.part.updated.1",
-            )?
-        } else {
-            None
-        };
-        transaction.commit()?;
-        if changed {
-            self.replica
-                .upsert_part(HistoryPartInput {
-                    id: input.id,
-                    message_id,
-                    time_created,
-                    time_updated: input.time_updated,
-                    data: input.data,
-                    event_id: None,
-                    event_data: None,
-                })
-                .map_err(WriterError::Message)?;
+                &parsed,
+            );
         }
         self.finish(changed, aggregate_seq)
     }
@@ -348,124 +360,120 @@ impl SessionWriter {
         &mut self,
         input: RemoveMessageInput,
     ) -> Result<WriterResult, WriterError> {
-        let current = self.replica.history_hash();
+        let current = self.lock_replica()?.history_hash();
         let fence_conflict = self
             .fence
             .as_ref()
             .is_some_and(|expected| expected != &current);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fence_conflict {
-            return Ok(WriterResult {
-                status: "revision_conflict".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        let message_exists = transaction
-            .query_row(
-                "SELECT 1 FROM message WHERE id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        let parts_exist = transaction
-            .query_row(
-                "SELECT 1 FROM part WHERE message_id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if !message_exists && !parts_exist {
-            return Ok(WriterResult {
-                status: "already_committed".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        if parts_exist {
-            transaction.execute(
-                "DELETE FROM part WHERE message_id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-            )?;
-        }
-        if message_exists {
-            transaction.execute(
-                "DELETE FROM message WHERE id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-            )?;
-        }
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "message.removed.1",
-            )?
-        } else {
-            None
+        let aggregate_seq = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if fence_conflict {
+                return Ok(WriterResult {
+                    status: "revision_conflict".to_string(),
+                    changed: false,
+                    history_hash: Some(current),
+                    aggregate_seq: None,
+                });
+            }
+            let message_exists = transaction
+                .query_row(
+                    "SELECT 1 FROM message WHERE id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            let parts_exist = transaction
+                .query_row(
+                    "SELECT 1 FROM part WHERE message_id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !message_exists && !parts_exist {
+                return Ok(self.already_committed_with_hash(current));
+            }
+            if parts_exist {
+                transaction.execute(
+                    "DELETE FROM part WHERE message_id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                )?;
+            }
+            if message_exists {
+                transaction.execute(
+                    "DELETE FROM message WHERE id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                )?;
+            }
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "message.removed.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            aggregate_seq
         };
-        transaction.commit()?;
-        self.replica.remove_message(&input.message_id);
+        self.lock_replica()?.remove_message(&input.message_id);
         self.finish(true, aggregate_seq)
     }
 
     pub fn remove_part(&mut self, input: RemovePartInput) -> Result<WriterResult, WriterError> {
-        let current = self.replica.history_hash();
+        let current = self.lock_replica()?.history_hash();
         let fence_conflict = self
             .fence
             .as_ref()
             .is_some_and(|expected| expected != &current);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fence_conflict {
-            return Ok(WriterResult {
-                status: "revision_conflict".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        let exists = transaction
-            .query_row(
-                "SELECT 1 FROM part WHERE id = ?1 AND session_id = ?2",
+        let aggregate_seq = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if fence_conflict {
+                return Ok(WriterResult {
+                    status: "revision_conflict".to_string(),
+                    changed: false,
+                    history_hash: Some(current),
+                    aggregate_seq: None,
+                });
+            }
+            let exists = transaction
+                .query_row(
+                    "SELECT 1 FROM part WHERE id = ?1 AND session_id = ?2",
+                    params![input.part_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !exists {
+                return Ok(self.already_committed_with_hash(current));
+            }
+            transaction.execute(
+                "DELETE FROM part WHERE id = ?1 AND session_id = ?2",
                 params![input.part_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if !exists {
-            return Ok(WriterResult {
-                status: "already_committed".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        transaction.execute(
-            "DELETE FROM part WHERE id = ?1 AND session_id = ?2",
-            params![input.part_id, self.options.session_id],
-        )?;
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "message.part.removed.1",
-            )?
-        } else {
-            None
+            )?;
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "message.part.removed.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            aggregate_seq
         };
-        transaction.commit()?;
-        self.replica.remove_part(&input.part_id);
+        self.lock_replica()?.remove_part(&input.part_id);
         self.finish(true, aggregate_seq)
     }
 
@@ -480,55 +488,51 @@ impl SessionWriter {
             .and_then(|(_, value)| value.as_str())
             .ok_or_else(|| "session metadata missing string id".to_string())?
             .to_string();
-        let current = self.replica.history_hash();
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match session_row_matches(&transaction, &id, &entries)? {
-            Some(true) => {
-                return Ok(WriterResult {
-                    status: "already_committed".to_string(),
-                    changed: false,
-                    history_hash: Some(current),
-                    aggregate_seq: None,
-                })
+        let current = self.lock_replica()?.history_hash();
+        let aggregate_seq = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match session_row_matches(&transaction, &id, &entries)? {
+                Some(true) => return Ok(self.already_committed_with_hash(current)),
+                Some(false) => {
+                    return Err(WriterError::Message(format!(
+                        "session already exists with different data: {id}"
+                    )))
+                }
+                None => {}
             }
-            Some(false) => {
-                return Err(WriterError::Message(format!(
-                    "session already exists with different data: {id}"
-                )))
-            }
-            None => {}
-        }
-        let columns = entries
-            .iter()
-            .map(|(column, _)| column.as_str())
-            .collect::<Vec<_>>();
-        let placeholders = (1..=columns.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "INSERT INTO session ({}) VALUES ({placeholders})",
-            columns.join(", ")
-        );
-        let values = entries
-            .iter()
-            .map(|(_, value)| json_to_sql(value))
-            .collect::<Vec<_>>();
-        transaction.execute(&sql, rusqlite::params_from_iter(values))?;
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "session.created.1",
-            )?
-        } else {
-            None
+            let columns = entries
+                .iter()
+                .map(|(column, _)| column.as_str())
+                .collect::<Vec<_>>();
+            let placeholders = (1..=columns.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "INSERT INTO session ({}) VALUES ({placeholders})",
+                columns.join(", ")
+            );
+            let values = entries
+                .iter()
+                .map(|(_, value)| json_to_sql(value))
+                .collect::<Vec<_>>();
+            transaction.execute(&sql, rusqlite::params_from_iter(values))?;
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "session.created.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            aggregate_seq
         };
-        transaction.commit()?;
         self.finish(true, aggregate_seq)
     }
 
@@ -544,50 +548,46 @@ impl SessionWriter {
             entries.push(("time_updated".to_string(), Value::from(input.time_updated)));
         }
         let id = self.options.session_id.clone();
-        let current = self.replica.history_hash();
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match session_row_matches(&transaction, &id, &entries)? {
-            None => return Err(WriterError::Message(format!("Session not found: {id}"))),
-            Some(true) => {
-                return Ok(WriterResult {
-                    status: "already_committed".to_string(),
-                    changed: false,
-                    history_hash: Some(current),
-                    aggregate_seq: None,
-                })
+        let current = self.lock_replica()?.history_hash();
+        let aggregate_seq = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match session_row_matches(&transaction, &id, &entries)? {
+                None => return Err(WriterError::Message(format!("Session not found: {id}"))),
+                Some(true) => return Ok(self.already_committed_with_hash(current)),
+                Some(false) => {}
             }
-            Some(false) => {}
-        }
-        let assignments = entries
-            .iter()
-            .enumerate()
-            .map(|(index, (column, _))| format!("{column} = ?{}", index + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "UPDATE session SET {assignments} WHERE id = ?{}",
-            entries.len() + 1
-        );
-        let mut values = entries
-            .iter()
-            .map(|(_, value)| json_to_sql(value))
-            .collect::<Vec<_>>();
-        values.push(SqlValue::Text(id));
-        transaction.execute(&sql, rusqlite::params_from_iter(values))?;
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                &self.options.session_id,
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "session.updated.1",
-            )?
-        } else {
-            None
+            let assignments = entries
+                .iter()
+                .enumerate()
+                .map(|(index, (column, _))| format!("{column} = ?{}", index + 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "UPDATE session SET {assignments} WHERE id = ?{}",
+                entries.len() + 1
+            );
+            let mut values = entries
+                .iter()
+                .map(|(_, value)| json_to_sql(value))
+                .collect::<Vec<_>>();
+            values.push(SqlValue::Text(id));
+            transaction.execute(&sql, rusqlite::params_from_iter(values))?;
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    &self.options.session_id,
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "session.updated.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            aggregate_seq
         };
-        transaction.commit()?;
         self.finish(true, aggregate_seq)
     }
 
@@ -596,38 +596,36 @@ impl SessionWriter {
         input: SessionMetadataInput,
     ) -> Result<WriterResult, WriterError> {
         let id = self.options.session_id.clone();
-        let current = self.replica.history_hash();
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists = transaction
-            .query_row("SELECT 1 FROM session WHERE id = ?1", [id.as_str()], |_| {
-                Ok(true)
-            })
-            .optional()?
-            .unwrap_or(false);
-        if !exists {
-            return Ok(WriterResult {
-                status: "already_committed".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        transaction.execute("DELETE FROM session WHERE id = ?1", [id.as_str()])?;
-        let aggregate_seq = if self.options.workspaces {
-            append_workspace_event(
-                &transaction,
-                id.as_str(),
-                input.event_id.as_deref(),
-                input.event_data.as_deref(),
-                "session.deleted.1",
-            )?
-        } else {
-            None
+        let current = self.lock_replica()?.history_hash();
+        let aggregate_seq = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let exists = transaction
+                .query_row("SELECT 1 FROM session WHERE id = ?1", [id.as_str()], |_| {
+                    Ok(true)
+                })
+                .optional()?
+                .unwrap_or(false);
+            if !exists {
+                return Ok(self.already_committed_with_hash(current));
+            }
+            transaction.execute("DELETE FROM session WHERE id = ?1", [id.as_str()])?;
+            let aggregate_seq = if self.options.workspaces {
+                append_workspace_event(
+                    &transaction,
+                    id.as_str(),
+                    input.event_id.as_deref(),
+                    input.event_data.as_deref(),
+                    "session.deleted.1",
+                )?
+            } else {
+                None
+            };
+            transaction.commit()?;
+            aggregate_seq
         };
-        transaction.commit()?;
-        self.replica.clear();
+        self.lock_replica()?.clear();
         self.finish(true, aggregate_seq)
     }
 
@@ -641,20 +639,21 @@ impl SessionWriter {
             .find(|(column, _)| column.as_str() == "id")
             .and_then(|(_, value)| value.as_str())
             .ok_or_else(|| "session metadata missing string id".to_string())?;
-        if !matches!(
-            session_row_matches(&self.connection, id, &entries)?,
-            Some(true)
-        ) {
-            return Err(WriterError::Message(
-                "probe: session creation not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            if !matches!(session_row_matches(&connection, id, &entries)?, Some(true)) {
+                return Err(WriterError::Message(
+                    "probe: session creation not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "session.created.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "session.created.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn probe_patch_session(
@@ -668,295 +667,308 @@ impl SessionWriter {
         {
             entries.push(("time_updated".to_string(), Value::from(input.time_updated)));
         }
-        if !matches!(
-            session_row_matches(&self.connection, &self.options.session_id, &entries)?,
-            Some(true)
-        ) {
-            return Err(WriterError::Message(
-                "probe: session patch not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            if !matches!(
+                session_row_matches(&connection, &self.options.session_id, &entries)?,
+                Some(true)
+            ) {
+                return Err(WriterError::Message(
+                    "probe: session patch not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "session.updated.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "session.updated.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn probe_delete_session(
         &self,
         input: &SessionMetadataInput,
     ) -> Result<WriterResult, WriterError> {
-        let exists = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM session WHERE id = ?1",
-                [self.options.session_id.as_str()],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if exists {
-            return Err(WriterError::Message(
-                "probe: session deletion not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            let exists = connection
+                .query_row(
+                    "SELECT 1 FROM session WHERE id = ?1",
+                    [self.options.session_id.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if exists {
+                return Err(WriterError::Message(
+                    "probe: session deletion not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "session.deleted.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "session.deleted.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn commit_tool_result(
         &mut self,
         input: ToolResultInput,
     ) -> Result<WriterResult, WriterError> {
-        serde_json::from_str::<Value>(&input.part_data)?;
-        let current = self.replica.history_hash();
+        let parsed: Value = serde_json::from_str(&input.part_data)?;
+        let current = self.lock_replica()?.history_hash();
         let fence_conflict = self
             .fence
             .as_ref()
             .is_some_and(|expected| expected != &current);
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if fence_conflict {
-            return Ok(WriterResult {
-                status: "revision_conflict".to_string(),
-                changed: false,
-                history_hash: Some(current),
-                aggregate_seq: None,
-            });
-        }
-        let existing = transaction
-            .query_row(
-                "SELECT message_id, time_created, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
-                params![input.part_id, self.options.session_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((_, _, time_updated, data)) = &existing {
-            if *time_updated == input.time_updated && *data == input.part_data {
+        let (changed, message_id, time_created, aggregate_seq) = {
+            let mut connection = self.lock_conn()?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if fence_conflict {
                 return Ok(WriterResult {
-                    status: "already_committed".to_string(),
+                    status: "revision_conflict".to_string(),
                     changed: false,
                     history_hash: Some(current),
                     aggregate_seq: None,
                 });
             }
-        }
-        let message_id = existing
-            .as_ref()
-            .map(|(message_id, _, _, _)| message_id.clone())
-            .unwrap_or_else(|| input.message_id.clone());
-        let time_created = existing
-            .as_ref()
-            .map(|(_, created, _, _)| *created)
-            .unwrap_or(input.time_created);
-        let changed = match transaction.execute(
-            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
-            params![
+            let existing = transaction
+                .query_row(
+                    "SELECT message_id, time_created, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
+                    params![input.part_id, self.options.session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((_, _, time_updated, data)) = &existing {
+                if *time_updated == input.time_updated && *data == input.part_data {
+                    return Ok(self.already_committed_with_hash(current));
+                }
+            }
+            let message_id = existing
+                .as_ref()
+                .map(|(message_id, _, _, _)| message_id.clone())
+                .unwrap_or_else(|| input.message_id.clone());
+            let time_created = existing
+                .as_ref()
+                .map(|(_, created, _, _)| *created)
+                .unwrap_or(input.time_created);
+            let changed = match transaction.execute(
+                "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data, time_updated = excluded.time_updated",
+                params![
+                    input.part_id,
+                    message_id,
+                    self.options.session_id,
+                    time_created,
+                    input.time_updated,
+                    input.part_data
+                ],
+            ) {
+                Ok(rows) => rows > 0,
+                Err(error) if is_foreign_key(&error) => false,
+                Err(error) => return Err(error.into()),
+            };
+            if self.options.event_v2 {
+                if let Some(data) = &input.v2_event_data {
+                    let value: Value = serde_json::from_str(data)
+                        .map_err(|error| format!("invalid v2 event JSON: {error}"))?;
+                    project_tool_result(
+                        &transaction,
+                        &self.options.session_id,
+                        &value,
+                        input.success,
+                        input.time_updated,
+                    )?;
+                }
+            }
+            let mut aggregate_seq = None;
+            if self.options.workspaces {
+                if let Some(event_id) = &input.v2_event_id {
+                    let data = input.v2_event_data.as_deref().unwrap_or("{}");
+                    let event_type = if input.success {
+                        "session.next.tool.success.1"
+                    } else {
+                        "session.next.tool.failed.1"
+                    };
+                    aggregate_seq = Some(append_event(
+                        &transaction,
+                        &self.options.session_id,
+                        event_id,
+                        event_type,
+                        data,
+                    )?);
+                }
+                if let Some(event_id) = &input.part_event_id {
+                    let data = input.part_event_data.as_deref().unwrap_or("{}");
+                    aggregate_seq = Some(append_event(
+                        &transaction,
+                        &self.options.session_id,
+                        event_id,
+                        "message.part.updated.1",
+                        data,
+                    )?);
+                }
+            }
+            transaction.commit()?;
+            (changed, message_id, time_created, aggregate_seq)
+        };
+        if changed {
+            self.lock_replica()?.upsert_part_parsed(
                 input.part_id,
                 message_id,
-                self.options.session_id,
                 time_created,
                 input.time_updated,
-                input.part_data
-            ],
-        ) {
-            Ok(rows) => rows > 0,
-            Err(error) if is_foreign_key(&error) => false,
-            Err(error) => return Err(error.into()),
-        };
-        if self.options.event_v2 {
-            if let Some(data) = &input.v2_event_data {
-                let value: Value = serde_json::from_str(data)
-                    .map_err(|error| format!("invalid v2 event JSON: {error}"))?;
-                project_tool_result(
-                    &transaction,
-                    &self.options.session_id,
-                    &value,
-                    input.success,
-                    input.time_updated,
-                )?;
-            }
-        }
-        let mut aggregate_seq = None;
-        if self.options.workspaces {
-            if let Some(event_id) = &input.v2_event_id {
-                let data = input.v2_event_data.as_deref().unwrap_or("{}");
-                let event_type = if input.success {
-                    "session.next.tool.success.1"
-                } else {
-                    "session.next.tool.failed.1"
-                };
-                aggregate_seq = Some(append_event(
-                    &transaction,
-                    &self.options.session_id,
-                    event_id,
-                    event_type,
-                    data,
-                )?);
-            }
-            if let Some(event_id) = &input.part_event_id {
-                let data = input.part_event_data.as_deref().unwrap_or("{}");
-                aggregate_seq = Some(append_event(
-                    &transaction,
-                    &self.options.session_id,
-                    event_id,
-                    "message.part.updated.1",
-                    data,
-                )?);
-            }
-        }
-        transaction.commit()?;
-        if changed {
-            self.replica
-                .upsert_part(HistoryPartInput {
-                    id: input.part_id,
-                    message_id,
-                    time_created,
-                    time_updated: input.time_updated,
-                    data: input.part_data,
-                    event_id: None,
-                    event_data: None,
-                })
-                .map_err(WriterError::Message)?;
+                &parsed,
+            );
         }
         self.finish(changed, aggregate_seq)
     }
 
     pub fn probe_message(&self, input: &HistoryMessageInput) -> Result<WriterResult, WriterError> {
-        let existing = self
-            .connection
-            .query_row(
-                "SELECT time_updated, data FROM message WHERE id = ?1 AND session_id = ?2",
-                params![input.id, self.options.session_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        let matches = existing.as_ref().is_some_and(|(time_updated, data)| {
-            *time_updated == input.time_updated && *data == input.data
-        });
-        if !matches {
-            return Err(WriterError::Message(
-                "probe: message final state not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            let existing = connection
+                .query_row(
+                    "SELECT time_updated, data FROM message WHERE id = ?1 AND session_id = ?2",
+                    params![input.id, self.options.session_id],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let matches = existing.as_ref().is_some_and(|(time_updated, data)| {
+                *time_updated == input.time_updated && *data == input.data
+            });
+            if !matches {
+                return Err(WriterError::Message(
+                    "probe: message final state not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "message.updated.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "message.updated.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn probe_part(&self, input: &HistoryPartInput) -> Result<WriterResult, WriterError> {
-        let existing = self
-            .connection
-            .query_row(
-                "SELECT message_id, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
-                params![input.id, self.options.session_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let matches = existing
-            .as_ref()
-            .is_some_and(|(message_id, time_updated, data)| {
-                *message_id == input.message_id
-                    && *time_updated == input.time_updated
-                    && *data == input.data
-            });
-        if !matches {
-            return Err(WriterError::Message(
-                "probe: part final state not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            let existing = connection
+                .query_row(
+                    "SELECT message_id, time_updated, data FROM part WHERE id = ?1 AND session_id = ?2",
+                    params![input.id, self.options.session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let matches = existing
+                .as_ref()
+                .is_some_and(|(message_id, time_updated, data)| {
+                    *message_id == input.message_id
+                        && *time_updated == input.time_updated
+                        && *data == input.data
+                });
+            if !matches {
+                return Err(WriterError::Message(
+                    "probe: part final state not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "message.part.updated.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "message.part.updated.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn probe_remove_message(
         &self,
         input: &RemoveMessageInput,
     ) -> Result<WriterResult, WriterError> {
-        let message_exists = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM message WHERE id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        let parts_exist = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM part WHERE message_id = ?1 AND session_id = ?2",
-                params![input.message_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if message_exists || parts_exist {
-            return Err(WriterError::Message(
-                "probe: message removal not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            let message_exists = connection
+                .query_row(
+                    "SELECT 1 FROM message WHERE id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            let parts_exist = connection
+                .query_row(
+                    "SELECT 1 FROM part WHERE message_id = ?1 AND session_id = ?2",
+                    params![input.message_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if message_exists || parts_exist {
+                return Err(WriterError::Message(
+                    "probe: message removal not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "message.removed.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "message.removed.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     pub fn probe_remove_part(&self, input: &RemovePartInput) -> Result<WriterResult, WriterError> {
-        let exists = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM part WHERE id = ?1 AND session_id = ?2",
-                params![input.part_id, self.options.session_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if exists {
-            return Err(WriterError::Message(
-                "probe: part removal not committed".to_string(),
-            ));
+        {
+            let connection = self.lock_conn()?;
+            let exists = connection
+                .query_row(
+                    "SELECT 1 FROM part WHERE id = ?1 AND session_id = ?2",
+                    params![input.part_id, self.options.session_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if exists {
+                return Err(WriterError::Message(
+                    "probe: part removal not committed".to_string(),
+                ));
+            }
+            self.probe_event(
+                &connection,
+                input.event_id.as_deref(),
+                input.event_data.as_deref(),
+                "message.part.removed.1",
+            )?;
         }
-        self.probe_event(
-            input.event_id.as_deref(),
-            input.event_data.as_deref(),
-            "message.part.removed.1",
-        )?;
-        Ok(self.already_committed())
+        self.already_committed()
     }
 
     fn probe_event(
         &self,
+        connection: &Connection,
         event_id: Option<&str>,
         event_data: Option<&str>,
         event_type: &str,
@@ -968,8 +980,7 @@ impl SessionWriter {
             return Ok(());
         };
         let expected_data = event_data.unwrap_or("{}");
-        let existing = self
-            .connection
+        let existing = connection
             .query_row(
                 "SELECT type, data FROM event WHERE id = ?1",
                 [event_id],
@@ -1800,6 +1811,68 @@ mod tests {
         assert_eq!(updated, 2);
         assert_eq!(event_ids(&path).len(), 2);
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pooled_writers_and_readers_share_connections_and_replica() {
+        let path = database();
+        {
+            let conn = Connection::open(&path).unwrap();
+            for i in 0..12 {
+                conn.execute(
+                    "INSERT INTO session (id) VALUES (?1)",
+                    [format!("ses_pool_{i}")],
+                )
+                .unwrap();
+            }
+        }
+
+        let mut writers_vec = Vec::new();
+        let mut readers_vec = Vec::new();
+        for i in 0..12 {
+            let sid = format!("ses_pool_{i}");
+            let mut w = SessionWriter::new(WriterOptions {
+                db_path: path.clone(),
+                session_id: sid.clone(),
+                expected_history_hash: None,
+                event_v2: false,
+                workspaces: false,
+                fail_after_commit: None,
+            })
+            .unwrap();
+            w.upsert_message(message(&format!("msg_{i}"), 1, 1, r#"{"role":"user"}"#))
+                .unwrap();
+            w.upsert_part(part(
+                &format!("prt_{i}"),
+                &format!("msg_{i}"),
+                1,
+                1,
+                r#"{"type":"text","text":"hi"}"#,
+            ))
+            .unwrap();
+            let r = HistoryReplica::rebuild_shared(sid, path.clone()).unwrap();
+            assert!(
+                Arc::ptr_eq(&w.connection, &writers_vec.first().map(|f: &SessionWriter| &f.connection).unwrap_or(&w.connection)),
+                "all writers for same db share one write connection"
+            );
+            assert!(
+                Arc::ptr_eq(&w.replica, &r),
+                "writer and shared reader share one HistoryReplica"
+            );
+            assert_eq!(r.lock().unwrap().counts().messages, 1);
+            assert_eq!(r.lock().unwrap().counts().parts, 1);
+            if let Some(opened) = r.lock().unwrap().read_pool_opened_count() {
+                assert!(opened <= 4, "read pool opened {opened} > 4");
+            }
+            writers_vec.push(w);
+            readers_vec.push(r);
+        }
+
+        assert_eq!(crate::pool::active_write_connection_count(&path), 1);
+        assert_eq!(crate::pool::active_read_pool_count(&path), 1);
+        drop(readers_vec);
+        drop(writers_vec);
         let _ = std::fs::remove_file(path);
     }
 }

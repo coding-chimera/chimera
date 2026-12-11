@@ -37,6 +37,45 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde_json::Value;
 
+const WORKER_THREADS_ENV: &str = "CHIMERA_SCHEDULE_CORE_WORKER_THREADS";
+pub const DEFAULT_MAX_WORKER_THREADS: usize = 1;
+const MAX_BLOCKING_THREADS: usize = 4;
+
+fn resolve_worker_threads(raw: Option<&str>) -> usize {
+    if let Some(raw) = raw {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            if parsed > 0 {
+                return parsed;
+            }
+        }
+    }
+    DEFAULT_MAX_WORKER_THREADS
+}
+
+pub fn worker_threads() -> usize {
+    resolve_worker_threads(std::env::var(WORKER_THREADS_ENV).ok().as_deref())
+}
+
+#[napi_derive::module_init]
+fn initialize_schedule_core() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads())
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .thread_name("chimera-schedule-core")
+        .build();
+    match runtime {
+        Ok(runtime) => {
+            #[cfg(test)]
+            std::mem::forget(runtime);
+            #[cfg(not(test))]
+            napi::bindgen_prelude::create_custom_tokio_runtime(runtime);
+        }
+        Err(error) => {
+            eprintln!("chimera-schedule-core: failed to build the tokio runtime: {error}");
+        }
+    }
+}
+
 /// Mirrors `chimera-session-data/src/lib.rs` ContractInfo (abi_major/abi_minor/
 /// capabilities → JS abiMajor/abiMinor/capabilities) and the TS interface in
 /// `packages/chimera/src/session/data-plane.ts`.
@@ -66,16 +105,19 @@ pub async fn schedule_view(input_json: String) -> Result<String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let request: Value = serde_json::from_str(&input_json)
                 .map_err(|e| Error::new(Status::InvalidArg, format!("input JSON parse: {e}")))?;
-            let kind = request
-                .get("kind")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::new(Status::InvalidArg, "missing or non-string \"kind\""))?;
-            let input = request
-                .get("input")
+            let mut map = match request {
+                Value::Object(map) => map,
+                _ => return Err(Error::new(Status::InvalidArg, "missing or non-string \"kind\"")),
+            };
+            let kind = match map.remove("kind") {
+                Some(Value::String(kind)) => kind,
+                _ => return Err(Error::new(Status::InvalidArg, "missing or non-string \"kind\"")),
+            };
+            let input = map
+                .remove("input")
                 .ok_or_else(|| Error::new(Status::InvalidArg, "missing \"input\""))?;
-            let output = crate::compute(kind, input).map_err(|e| Error::new(Status::GenericFailure, e))?;
-            serde_json::to_string(&output)
-                .map_err(|e| Error::new(Status::GenericFailure, format!("output serialize: {e}")))
+            crate::compute_owned_to_json(&kind, input)
+                .map_err(|e| Error::new(Status::GenericFailure, e))
         }))
         .unwrap_or_else(|payload| {
             let message = payload
@@ -96,4 +138,17 @@ pub async fn schedule_view(input_json: String) -> Result<String> {
             format!("schedule view join failed: {error}"),
         )
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_worker_threads, DEFAULT_MAX_WORKER_THREADS};
+
+    #[test]
+    fn worker_threads_defaults_to_bounded_single_driver() {
+        assert_eq!(resolve_worker_threads(None), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(Some("2")), 2);
+        assert_eq!(resolve_worker_threads(Some("0")), DEFAULT_MAX_WORKER_THREADS);
+        assert_eq!(resolve_worker_threads(Some("nope")), DEFAULT_MAX_WORKER_THREADS);
+    }
 }

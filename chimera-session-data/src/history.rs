@@ -1,14 +1,12 @@
 use napi_derive::napi;
-use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
+use rusqlite::{types::Value as SqlValue, Connection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const CLEARED_TOOL_OUTPUT: &str = "[Old tool result content cleared]";
-/// Upper bound for `PRAGMA mmap_size` on the read-only reader connection; the
-/// kernel maps only as much of the database/WAL as actually exists.
-const MMAP_SIZE_BYTES: i64 = 256 * 1024 * 1024;
+const SHARED_REPLICA_PRUNE_THRESHOLD: usize = 128;
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -152,7 +150,7 @@ struct PartEntry {
 pub struct HistoryReplica {
     session_id: String,
     database_path: Option<String>,
-    connection: RefCell<Option<Connection>>,
+    read_pool: Option<Arc<crate::pool::ReadPool>>,
     messages: BTreeMap<(i64, String), MessageEntry>,
     parts: BTreeMap<(i64, String), PartEntry>,
 }
@@ -162,7 +160,7 @@ impl HistoryReplica {
         Self {
             session_id,
             database_path: None,
-            connection: RefCell::new(None),
+            read_pool: None,
             messages: BTreeMap::new(),
             parts: BTreeMap::new(),
         }
@@ -176,46 +174,83 @@ impl HistoryReplica {
     }
 
     pub fn upsert_message(&mut self, input: HistoryMessageInput) -> Result<bool, String> {
-        let data = canonical_data(&input.data)?;
-        let data_hash = data_hash(&data);
-        let key = (input.time_created, input.id.clone());
+        let parsed = parse_data(&input.data)?;
+        Ok(self.upsert_message_parsed(input.id, input.time_created, input.time_updated, &parsed))
+    }
+
+    pub(crate) fn upsert_message_parsed(
+        &mut self,
+        id: String,
+        time_created: i64,
+        time_updated: i64,
+        parsed: &Value,
+    ) -> bool {
+        let (data_hash, data) = if self.database_path.is_some() {
+            (data_hash_value(parsed), None)
+        } else {
+            let canonical = canonical_json(parsed);
+            (data_hash(&canonical), Some(canonical))
+        };
+        let key = (time_created, id.clone());
         let changed = self
             .messages
             .get(&key)
-            .map(|old| old.time_updated != input.time_updated || old.data_hash != data_hash)
+            .map(|old| old.time_updated != time_updated || old.data_hash != data_hash)
             .unwrap_or(true);
-        self.messages.retain(|(_, id), _| id != &input.id);
+        self.messages.retain(|(_, existing_id), _| existing_id != &id);
         self.messages.insert(
             key,
             MessageEntry {
-                time_updated: input.time_updated,
+                time_updated,
                 data_hash,
-                data: self.database_path.is_none().then_some(data),
+                data,
             },
         );
-        Ok(changed)
+        changed
     }
 
     pub fn upsert_part(&mut self, input: HistoryPartInput) -> Result<bool, String> {
-        let data = canonical_data(&input.data)?;
-        let data_hash = data_hash(&data);
-        let key = (input.time_updated, input.id.clone());
+        let parsed = parse_data(&input.data)?;
+        Ok(self.upsert_part_parsed(
+            input.id,
+            input.message_id,
+            input.time_created,
+            input.time_updated,
+            &parsed,
+        ))
+    }
+
+    pub(crate) fn upsert_part_parsed(
+        &mut self,
+        id: String,
+        message_id: String,
+        _time_created: i64,
+        time_updated: i64,
+        parsed: &Value,
+    ) -> bool {
+        let (data_hash, data) = if self.database_path.is_some() {
+            (data_hash_value(parsed), None)
+        } else {
+            let canonical = canonical_json(parsed);
+            (data_hash(&canonical), Some(canonical))
+        };
+        let key = (time_updated, id.clone());
         let changed = self
             .parts
             .get(&key)
-            .map(|old| old.time_updated != input.time_updated || old.data_hash != data_hash)
+            .map(|old| old.time_updated != time_updated || old.data_hash != data_hash)
             .unwrap_or(true);
-        self.parts.retain(|(_, id), _| id != &input.id);
+        self.parts.retain(|(_, existing_id), _| existing_id != &id);
         self.parts.insert(
             key,
             PartEntry {
-                message_id: input.message_id,
-                time_updated: input.time_updated,
+                message_id,
+                time_updated,
                 data_hash,
-                data: self.database_path.is_none().then_some(data),
+                data,
             },
         );
-        Ok(changed)
+        changed
     }
 
     pub fn remove_message(&mut self, id: &str) -> bool {
@@ -567,32 +602,18 @@ impl HistoryReplica {
         })
     }
 
-    /// Lazily open one read-only connection per replica and reuse it across
-    /// every reader call. The replica already lives behind a session lock, so
-    /// the connection is opened once instead of once per `read_page`/`read_parts`/
-    /// `read_parts_tail`/`read_media_blob` call.
-fn connection(&self) -> Result<Option<Ref<'_, Connection>>, String> {
-if self.database_path.is_none() {
-return Ok(None);
-}
-let needs_open = self.connection.borrow().is_none();
-if needs_open {
-let path = self.database_path.as_deref().unwrap_or_default();
-let opened = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|error| format!("failed to open history database: {error}"))?;
-            // Reader rows are TEXT blobs that can be many MB (tool outputs, base64
-            // media). Without mmap SQLite copies each value through its
-            // overflow-page loop and re-validates UTF-8, which dominated a 2MB
-            // page read (~0.44ms of ~0.85ms). Mapping the database/WAL lets the
-            // reader hand out page-backed slices instead; the pragma is
-            // best-effort and ignored where mmap is unavailable.
-            let _ = opened.pragma_update(None, "mmap_size", MMAP_SIZE_BYTES);
-*self.connection.borrow_mut() = Some(opened);
-}
-Ok(Some(Ref::map(self.connection.borrow(), |slot| {
-slot.as_ref().expect("history connection opened above")
-})))
-}
+    /// Check out a pooled read-only connection on demand. The replica lives
+    /// behind a bounded per-database read pool so 300+ concurrent sessions share
+    /// at most a handful of read-only SQLite handles and controlled mmap state.
+    fn connection(&self) -> Result<Option<crate::pool::ReadConnGuard>, String> {
+        if let Some(pool) = &self.read_pool {
+            return pool.checkout().map(Some);
+        }
+        let Some(path) = &self.database_path else {
+            return Ok(None);
+        };
+        crate::pool::acquire_read_pool(path).checkout().map(Some)
+    }
 
     fn load_page_rows(
         &self,
@@ -1101,51 +1122,154 @@ slot.as_ref().expect("history connection opened above")
         Ok(messages)
     }
     pub fn rebuild(session_id: String, db_path: String) -> Result<Self, String> {
-        let connection = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("failed to open history database: {error}"))?;
+        let read_pool = crate::pool::acquire_read_pool(&db_path);
+        let connection = read_pool.checkout()?;
         let mut replica = Self::new(session_id.clone());
         replica.database_path = Some(db_path);
+        replica.read_pool = Some(read_pool);
         let mut messages = connection
-            .prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id = ?1 ORDER BY time_created, id")
+            .prepare_cached("SELECT id, time_created, time_updated, data FROM message WHERE session_id = ?1 ORDER BY time_created, id")
             .map_err(|error| error.to_string())?;
         let rows = messages
             .query_map([&session_id], |row| {
-                Ok(HistoryMessageInput {
-                    id: row.get(0)?,
-                    time_created: row.get(1)?,
-                    time_updated: row.get(2)?,
-                    data: row.get(3)?,
-                    event_id: None,
-                    event_data: None,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    parse_row_json(row, 3)?,
+                ))
             })
             .map_err(|error| error.to_string())?;
         for row in rows {
-            replica.upsert_message(row.map_err(|error| error.to_string())?)?;
+            let (id, time_created, time_updated, parsed) =
+                row.map_err(|error| error.to_string())?;
+            replica.upsert_message_parsed(id, time_created, time_updated, &parsed);
         }
         let mut parts = connection
-            .prepare("SELECT id, message_id, time_created, time_updated, data FROM part WHERE session_id = ?1 ORDER BY message_id, id")
+            .prepare_cached("SELECT id, message_id, time_created, time_updated, data FROM part WHERE session_id = ?1 ORDER BY message_id, id")
             .map_err(|error| error.to_string())?;
         let rows = parts
             .query_map([&session_id], |row| {
-                Ok(HistoryPartInput {
-                    id: row.get(0)?,
-                    message_id: row.get(1)?,
-                    time_created: row.get(2)?,
-                    time_updated: row.get(3)?,
-                    data: row.get(4)?,
-                    event_id: None,
-                    event_data: None,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    parse_row_json(row, 4)?,
+                ))
             })
             .map_err(|error| error.to_string())?;
         for row in rows {
-            replica.upsert_part(row.map_err(|error| error.to_string())?)?;
+            let (id, message_id, time_created, time_updated, parsed) =
+                row.map_err(|error| error.to_string())?;
+            replica.upsert_part_parsed(id, message_id, time_created, time_updated, &parsed);
         }
         Ok(replica)
     }
+
+    pub(crate) fn rebuild_shared(
+        session_id: String,
+        db_path: String,
+    ) -> Result<Arc<Mutex<Self>>, String> {
+        let fresh = Self::rebuild(session_id.clone(), db_path.clone())?;
+        if crate::pool::is_memory_path(&db_path) {
+            return Ok(Arc::new(Mutex::new(fresh)));
+        }
+        let mut map = shared_replicas()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.len() > SHARED_REPLICA_PRUNE_THRESHOLD {
+            map.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let key = (db_path, session_id);
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            drop(map);
+            let mut guard = existing
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = fresh;
+            drop(guard);
+            return Ok(existing);
+        }
+        let shared = Arc::new(Mutex::new(fresh));
+        map.insert(key, Arc::downgrade(&shared));
+        Ok(shared)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_pool_opened_count(&self) -> Option<usize> {
+        self.read_pool.as_ref().map(|pool| pool.opened_count())
+    }
 }
 
+static SHARED_REPLICAS: OnceLock<Mutex<HashMap<(String, String), Weak<Mutex<HistoryReplica>>>>> =
+    OnceLock::new();
+
+fn shared_replicas() -> &'static Mutex<HashMap<(String, String), Weak<Mutex<HistoryReplica>>>> {
+    SHARED_REPLICAS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct ShaWriter<'a>(&'a mut Sha256);
+
+impl std::io::Write for ShaWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn update_canonical_json(hasher: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hasher.update(b"null"),
+        Value::Bool(value) => hasher.update(if *value {
+            b"true".as_slice()
+        } else {
+            b"false".as_slice()
+        }),
+        Value::Number(value) => {
+            let _ = serde_json::to_writer(ShaWriter(hasher), value);
+        }
+        Value::String(value) => {
+            let _ = serde_json::to_writer(ShaWriter(hasher), value);
+        }
+        Value::Array(values) => {
+            hasher.update(b"[");
+            for (index, item) in values.iter().enumerate() {
+                if index > 0 {
+                    hasher.update(b",");
+                }
+                update_canonical_json(hasher, item);
+            }
+            hasher.update(b"]");
+        }
+        Value::Object(values) => {
+            let mut entries = values.iter().collect::<Vec<_>>();
+            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+            hasher.update(b"{");
+            for (index, (key, value)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    hasher.update(b",");
+                }
+                let _ = serde_json::to_writer(ShaWriter(hasher), key);
+                hasher.update(b":");
+                update_canonical_json(hasher, value);
+            }
+            hasher.update(b"}");
+        }
+    }
+}
+
+pub(crate) fn data_hash_value(value: &Value) -> String {
+    let mut hasher = Sha256::new();
+    update_canonical_json(&mut hasher, value);
+    format!("sha256:{}", hex(&hasher.finalize()))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn canonical_data(data: &str) -> Result<String, String> {
     let value: Value =
         serde_json::from_str(data).map_err(|error| format!("invalid history JSON: {error}"))?;
@@ -2500,5 +2624,18 @@ mod tests {
         let page = empty.read_page_json(&options).unwrap();
         assert_eq!(page.json, "[]");
         assert_eq!(page.session_exists, Some(true));
+    }
+
+    #[test]
+    fn streaming_canonical_hash_matches_string_canonical_json() {
+        let sample = json!({
+            "z": 1,
+            "a": [true, false, null, -3.5, 42, "line\n\"quote\"\\slash"],
+            "nested": { "k2": "v2", "k1": { "deep": [1, 2, 3] } }
+        });
+        assert_eq!(
+            data_hash_value(&sample),
+            data_hash(&canonical_json(&sample))
+        );
     }
 }

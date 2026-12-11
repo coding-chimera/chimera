@@ -69,25 +69,30 @@ fn de<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
     serde_json::from_value(input.clone()).map_err(|e| format!("input deserialize: {e}"))
 }
 
+fn de_owned<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    serde_json::from_value(input).map_err(|e| format!("input deserialize: {e}"))
+}
+
 fn val<T: serde::Serialize>(output: T) -> Result<Value, String> {
     serde_json::to_value(output).map_err(|e| format!("output serialize: {e}"))
 }
 
-/// The PoC harness dispatch: one fixture `kind` → one pure computation.
-/// Mirrored by `fixtures/gen.ts` (golden generation) and the TS-side parity
-/// test (live recomputation). Unknown kinds and malformed inputs are errors,
-/// never panics — the future FFI surface must keep that property.
-pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
-    match kind {
-        "buildSnapshot" => val(catalog::build_snapshot(&de(input)?)),
+fn to_json<T: serde::Serialize>(output: T) -> Result<String, String> {
+    serde_json::to_string(&output).map_err(|e| format!("output serialize: {e}"))
+}
+
+macro_rules! dispatch_compute {
+    ($kind:expr, $input:expr, $de:ident, $emit:ident) => {
+        match $kind {
+        "buildSnapshot" => $emit(catalog::build_snapshot(&$de($input)?)),
         "visible" => {
             #[derive(Deserialize)]
             struct In {
                 snapshot: catalog::Snapshot,
                 ruleset: permission::Ruleset,
             }
-            let input: In = de(input)?;
-            val(catalog::visible(&input.snapshot, &input.ruleset))
+            let input: In = $de($input)?;
+            $emit(catalog::visible(&input.snapshot, &input.ruleset))
         }
         "applyPreferences" => {
             #[derive(Deserialize)]
@@ -98,8 +103,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(rename = "projectID")]
                 project_id: String,
             }
-            let input: In = de(input)?;
-            val(catalog::apply_preferences(&input.snapshot, &input.state, &input.project_id))
+            let input: In = $de($input)?;
+            $emit(catalog::apply_preferences(&input.snapshot, &input.state, &input.project_id))
         }
         "catalogRoutes" => {
             #[derive(Deserialize)]
@@ -107,8 +112,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 snapshot: catalog::Snapshot,
                 query: catalog::RoutesQuery,
             }
-            let input: In = de(input)?;
-            val(catalog::routes_query(&input.snapshot, &input.query))
+            let input: In = $de($input)?;
+            $emit(catalog::routes_query(&input.snapshot, &input.query))
         }
         "catalogDisclosure" => {
             #[derive(Deserialize)]
@@ -118,19 +123,19 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 max_chars: Option<usize>,
             }
-            let input: In = de(input)?;
-            val(catalog::disclosure(&input.snapshot, input.max_chars.unwrap_or(catalog::DISCLOSURE_MAX_CHARS)))
+            let input: In = $de($input)?;
+            $emit(catalog::disclosure(&input.snapshot, input.max_chars.unwrap_or(catalog::DISCLOSURE_MAX_CHARS)))
         }
         "catalogDisclosureProjection" => {
             #[derive(Deserialize)]
             struct In {
                 snapshot: catalog::Snapshot,
             }
-            let input: In = de(input)?;
-            val(catalog::disclosure_projection(&input.snapshot))
+            let input: In = $de($input)?;
+            $emit(catalog::disclosure_projection(&input.snapshot))
         }
-        "resolveSchedule" => val(scheduling::resolve_schedule(&de(input)?)),
-        "buildSchedulingView" => val(scheduling::build_scheduling_view(&de(input)?)),
+        "resolveSchedule" => $emit(scheduling::resolve_schedule(&$de($input)?)),
+        "buildSchedulingView" => $emit(scheduling::build_scheduling_view(&$de($input)?)),
         "resolveEffort" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -147,9 +152,9 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 opts: Option<Opts>,
             }
-            let input: In = de(input)?;
+            let input: In = $de($input)?;
             let opts = input.opts.unwrap_or(Opts { top_tier_disabled_min_size_class: None, anchors: None });
-            val(scheduling::resolve_effort(
+            $emit(scheduling::resolve_effort(
                 &input.route,
                 &input.archetype,
                 opts.top_tier_disabled_min_size_class,
@@ -164,16 +169,16 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 max_chars: Option<usize>,
             }
-            let input: In = de(input)?;
-            val(scheduling::disclosure(&input.view, input.max_chars.unwrap_or(scheduling::DISCLOSURE_MAX_CHARS)))
+            let input: In = $de($input)?;
+            $emit(scheduling::disclosure(&input.view, input.max_chars.unwrap_or(scheduling::DISCLOSURE_MAX_CHARS)))
         }
         "schedulingDisclosureProjection" => {
             #[derive(Deserialize)]
             struct In {
                 view: scheduling::SchedulingView,
             }
-            let input: In = de(input)?;
-            val(scheduling::disclosure_projection(&input.view))
+            let input: In = $de($input)?;
+            $emit(scheduling::disclosure_projection(&input.view))
         }
         "selectionForWorkload" => {
             #[derive(Deserialize)]
@@ -181,8 +186,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 view: scheduling::SchedulingView,
                 workload: String,
             }
-            let input: In = de(input)?;
-            val(scheduling::selection_for_workload(&input.view, &input.workload))
+            let input: In = $de($input)?;
+            $emit(scheduling::selection_for_workload(&input.view, &input.workload))
         }
         "validateWorkload" => {
             #[derive(Deserialize)]
@@ -191,8 +196,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 workload: Option<String>,
                 archetypes: Vec<scheduling::WorkloadArchetype>,
             }
-            let input: In = de(input)?;
-            val(scheduling::validate_workload(input.workload.as_deref(), &input.archetypes))
+            let input: In = $de($input)?;
+            $emit(scheduling::validate_workload(input.workload.as_deref(), &input.archetypes))
         }
         "exclusionMatch" => {
             #[derive(Deserialize)]
@@ -215,8 +220,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 archetype: ArchetypeLike,
                 route: RouteLike,
             }
-            let input: In = de(input)?;
-            val(scheduling::exclusion_match(
+            let input: In = $de($input)?;
+            $emit(scheduling::exclusion_match(
                 input.archetype.exclude_models.as_deref(),
                 &input.route.model,
                 &input.route.provider_id,
@@ -230,8 +235,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 configured: Option<String>,
             }
-            let input: In = de(input)?;
-            val(size::resolve_size_class(&input.identity, input.configured.as_deref()))
+            let input: In = $de($input)?;
+            $emit(size::resolve_size_class(&input.identity, input.configured.as_deref()))
         }
         "staticSpeedNorm" => {
             #[derive(Deserialize)]
@@ -241,16 +246,16 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 size_class: Option<size::SizeClass>,
                 identity: String,
             }
-            let input: In = de(input)?;
-            val(size::static_speed_norm(input.size_class, &input.identity))
+            let input: In = $de($input)?;
+            $emit(size::static_speed_norm(input.size_class, &input.identity))
         }
         "tpsToNorm" => {
             #[derive(Deserialize)]
             struct In {
                 tps: f64,
             }
-            let input: In = de(input)?;
-            val(speed::tps_to_norm(input.tps))
+            let input: In = $de($input)?;
+            $emit(speed::tps_to_norm(input.tps))
         }
         "blendedSpeedNorm" => {
             #[derive(Deserialize)]
@@ -262,8 +267,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 tier: Option<String>,
             }
-            let input: In = de(input)?;
-            val(speed::blended_speed_norm(input.evidence.as_ref(), input.static_norm, input.tier.as_deref()))
+            let input: In = $de($input)?;
+            $emit(speed::blended_speed_norm(input.evidence.as_ref(), input.static_norm, input.tier.as_deref()))
         }
         "projectCost" => {
             #[derive(Deserialize)]
@@ -278,8 +283,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 tier: Option<String>,
             }
-            let input: In = de(input)?;
-            val(pricing::project_cost(
+            let input: In = $de($input)?;
+            $emit(pricing::project_cost(
                 input.pricing.as_ref(),
                 input.disposition,
                 input.basket,
@@ -295,8 +300,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 tier: Option<String>,
             }
-            let input: In = de(input)?;
-            val(pricing::resolve_token_basket(input.workload.as_deref(), input.tier.as_deref()))
+            let input: In = $de($input)?;
+            $emit(pricing::resolve_token_basket(input.workload.as_deref(), input.tier.as_deref()))
         }
         "capabilityAnchor" => {
             #[derive(Deserialize)]
@@ -306,18 +311,18 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 anchors: Option<Vec<prior::CapabilityAnchor>>,
             }
-            let input: In = de(input)?;
+            let input: In = $de($input)?;
             let builtin = prior::builtin_anchors();
             let anchors = input.anchors.as_deref().unwrap_or(&builtin);
-            val(prior::capability_anchor(input.identity.as_deref(), anchors))
+            $emit(prior::capability_anchor(input.identity.as_deref(), anchors))
         }
         "configuredAnchors" => {
             #[derive(Deserialize)]
             struct In {
                 anchors: indexmap::IndexMap<String, prior::CapabilityAnchorInput>,
             }
-            let input: In = de(input)?;
-            val(prior::configured_anchors(&input.anchors))
+            let input: In = $de($input)?;
+            $emit(prior::configured_anchors(&input.anchors))
         }
         "reconstructScore" => {
             #[derive(Deserialize)]
@@ -328,8 +333,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 params: Option<prior::CapabilityPriorParams>,
             }
-            let input: In = de(input)?;
-            val(prior::reconstruct_score(
+            let input: In = $de($input)?;
+            $emit(prior::reconstruct_score(
                 &input.anchor,
                 input.tier.as_deref(),
                 &input.params.unwrap_or(prior::DEFAULT_CAPABILITY_PRIOR_PARAMS),
@@ -342,8 +347,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 params: Option<prior::CapabilityPriorParams>,
             }
-            let input: In = de(input)?;
-            val(prior::shared_curve(input.t, &input.params.unwrap_or(prior::DEFAULT_CAPABILITY_PRIOR_PARAMS)))
+            let input: In = $de($input)?;
+            $emit(prior::shared_curve(input.t, &input.params.unwrap_or(prior::DEFAULT_CAPABILITY_PRIOR_PARAMS)))
         }
         "rationalCapability" => {
             #[derive(Deserialize)]
@@ -352,8 +357,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 params: Option<prior::CapabilityPriorParams>,
             }
-            let input: In = de(input)?;
-            val(prior::rational_capability(input.score, &input.params.unwrap_or(prior::DEFAULT_CAPABILITY_PRIOR_PARAMS)))
+            let input: In = $de($input)?;
+            $emit(prior::rational_capability(input.score, &input.params.unwrap_or(prior::DEFAULT_CAPABILITY_PRIOR_PARAMS)))
         }
         "routingScore" => {
             #[derive(Deserialize)]
@@ -364,8 +369,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 policy: Option<routing::Policy>,
             }
-            let input: In = de(input)?;
-            val(routing::score(input.signal.as_ref(), input.activity, &input.policy.unwrap_or(routing::DEFAULT_POLICY)))
+            let input: In = $de($input)?;
+            $emit(routing::score(input.signal.as_ref(), input.activity, &input.policy.unwrap_or(routing::DEFAULT_POLICY)))
         }
         "quotaGate" => {
             #[derive(Deserialize)]
@@ -380,8 +385,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 policy: Option<scheduling::SchedulingPolicy>,
             }
-            let input: In = de(input)?;
-            val(scheduling::quota_gate(
+            let input: In = $de($input)?;
+            $emit(scheduling::quota_gate(
                 input.remaining_percent,
                 input.rl_effective,
                 input.insufficient_quota_recent,
@@ -397,8 +402,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default, rename = "override")]
                 over: Option<pricing::BillingDisposition>,
             }
-            let input: In = de(input)?;
-            val(scheduling::detect_regime(input.auth_type.as_deref(), input.over))
+            let input: In = $de($input)?;
+            $emit(scheduling::detect_regime(input.auth_type.as_deref(), input.over))
         }
         "resolveArchetypes" => {
             #[derive(Deserialize)]
@@ -406,8 +411,8 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 config: Option<scheduling::SchedulingConfigInput>,
             }
-            let input: In = de(input)?;
-            val(scheduling::resolve_archetypes(input.config.as_ref()))
+            let input: In = $de($input)?;
+            $emit(scheduling::resolve_archetypes(input.config.as_ref()))
         }
         "resolvePolicy" => {
             #[derive(Deserialize)]
@@ -415,18 +420,18 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 #[serde(default)]
                 config: Option<scheduling::SchedulingConfigInput>,
             }
-            let input: In = de(input)?;
-            val(scheduling::resolve_policy(input.config.as_ref()))
+            let input: In = $de($input)?;
+            $emit(scheduling::resolve_policy(input.config.as_ref()))
         }
-        "identityResolve" => val(identity::resolve(&de(input)?)),
+        "identityResolve" => $emit(identity::resolve(&$de($input)?)),
         "wildcardMatch" => {
             #[derive(Deserialize)]
             struct In {
                 str: String,
                 pattern: String,
             }
-            let input: In = de(input)?;
-            val(permission::wildcard_match(&input.str, &input.pattern))
+            let input: In = $de($input)?;
+            $emit(permission::wildcard_match(&input.str, &input.pattern))
         }
         "permissionEvaluate" => {
             #[derive(Deserialize)]
@@ -435,16 +440,16 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                 pattern: String,
                 rulesets: Vec<permission::Ruleset>,
             }
-            let input: In = de(input)?;
-            val(permission::evaluate(&input.permission, &input.pattern, &input.rulesets))
+            let input: In = $de($input)?;
+            $emit(permission::evaluate(&input.permission, &input.pattern, &input.rulesets))
         }
         "nonUltraVariants" => {
             #[derive(Deserialize)]
             struct In {
                 variants: Vec<String>,
             }
-            let input: In = de(input)?;
-            val(json!({
+            let input: In = $de($input)?;
+            $emit(json!({
                 "highest": prior::highest_non_ultra_variant(&input.variants),
                 "lowest": prior::lowest_non_ultra_variant(&input.variants),
             }))
@@ -463,15 +468,15 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                     }));
                 }
             }
-            val(rows)
+            $emit(rows)
         }
         "tpsToNormSweep" => {
             #[derive(Deserialize)]
             struct In {
                 values: Vec<f64>,
             }
-            let input: In = de(input)?;
-            val(input.values.iter().map(|tps| speed::tps_to_norm(*tps)).collect::<Vec<_>>())
+            let input: In = $de($input)?;
+            $emit(input.values.iter().map(|tps| speed::tps_to_norm(*tps)).collect::<Vec<_>>())
         }
         "routingScoreSweep" => {
             let mut rows = Vec::new();
@@ -485,7 +490,7 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                     }));
                 }
             }
-            val(rows)
+            $emit(rows)
         }
         "staticSpeedNormSweep" => {
             let identities = [
@@ -505,7 +510,7 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                     }));
                 }
             }
-            val(rows)
+            $emit(rows)
         }
         "sharedCurveSweep" => {
             let mut rows = Vec::new();
@@ -515,15 +520,53 @@ pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
                     "curve": prior::shared_curve(t, &prior::DEFAULT_CAPABILITY_PRIOR_PARAMS),
                 }));
             }
-            val(rows)
+            $emit(rows)
         }
         "normToTpsSweep" => {
             let mut rows = Vec::new();
             for norm in [0.0, 0.15, 0.35, 0.5, 0.6, 0.85, 1.0] {
                 rows.push(json!({ "norm": norm, "tps": scheduling::norm_to_tps(norm) }));
             }
-            val(rows)
+            $emit(rows)
         }
-        _ => Err(format!("unknown fixture kind: {kind}")),
+        _ => Err(format!("unknown fixture kind: {}", $kind)),
+        }
+    };
+}
+
+/// The PoC harness dispatch: one fixture `kind` → one pure computation.
+/// Mirrored by `fixtures/gen.ts` (golden generation) and the TS-side parity
+/// test (live recomputation). Unknown kinds and malformed inputs are errors,
+/// never panics — the future FFI surface must keep that property.
+pub fn compute(kind: &str, input: &Value) -> Result<Value, String> {
+    dispatch_compute!(kind, input, de, val)
+}
+
+/// Owned N-API fast path: consumes `input` without cloning the request DOM and
+/// serializes the computed output directly to JSON without building an
+/// intermediate `serde_json::Value` tree.
+pub fn compute_owned_to_json(kind: &str, input: Value) -> Result<String, String> {
+    dispatch_compute!(kind, input, de_owned, to_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_dispatch_matches_borrowed_compute_json() {
+        let cases = [
+            ("buildSchedulingView", json!({ "routes": [] })),
+            ("capabilityAnchor", json!({ "identity": "deepseek-v4-pro" })),
+        ];
+        for (kind, input) in cases {
+            let expected = serde_json::to_string(&compute(kind, &input).expect("borrowed ok"))
+                .expect("serialize ok");
+            let actual = compute_owned_to_json(kind, input).expect("owned ok");
+            assert_eq!(actual, expected, "kind={kind}");
+        }
+
+        let err = compute_owned_to_json("no-such-kind", json!({})).expect_err("unknown kind errs");
+        assert!(err.contains("unknown fixture kind: no-such-kind"));
     }
 }
