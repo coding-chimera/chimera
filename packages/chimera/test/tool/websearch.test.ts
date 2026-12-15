@@ -135,11 +135,14 @@ function kimiResponse(text = "Kimi content") {
   )
 }
 
-function alibailianResponse(text = "Ali Bailian answer", model = "qwen-plus") {
+function alibailianResponse(text = "Ali Bailian answer", model = "qwen-plus", webSearchCount?: number) {
   return new Response(
     JSON.stringify({
       model,
       choices: [{ message: { role: "assistant", content: text } }],
+      ...(webSearchCount === undefined
+        ? {}
+        : { usage: { x_tools: { search: { count: webSearchCount, strategy: "turbo" } } } }),
     }),
     { headers: { "Content-Type": "application/json" } },
   )
@@ -356,11 +359,14 @@ describe("tool.websearch", () => {
     expect(body).toMatchObject({
       model: "qwen-plus",
       enable_search: true,
+      enable_thinking: false,
+      include_tool_usage: true,
       search_options: { forced_search: true, search_strategy: "max" },
     })
     expect(result.output).toContain("Ali Bailian answer")
     expect(result.metadata.provider).toBe("alibailian-web-search")
     expect(result.metadata.model).toBe("qwen-plus")
+    expect(result.metadata.webSearchRequests).toBeUndefined()
   })
 
   test("falls back to DeepSeek with an explicit note when the declared Ali Bailian provider fails", async () => {
@@ -381,11 +387,14 @@ describe("tool.websearch", () => {
     })
 
     expect(urls).toEqual(["https://relay.example.com/v1/chat/completions", "https://api.deepseek.com/anthropic/v1/messages"])
-    expect(result.output).toContain("Ali Bailian web search failed; used DeepSeek web search instead.")
+    expect(result.output).toContain("Ali Bailian web search failed:")
+    expect(result.output).toContain("used DeepSeek web search instead.")
     expect(result.output).toContain("DeepSeek answer")
     expect(result.metadata.provider).toBe("deepseek-web-search")
     expect(result.metadata.fallbackFrom).toBe("alibailian-web-search")
-    expect(result.metadata.fallbackReason).toBe("Ali Bailian web search failed")
+    expect(result.metadata.fallbackReason).toBe(
+      "Ali Bailian web search failed: StatusCode: non 2xx status code (500 POST https://relay.example.com/v1/chat/completions)",
+    )
   })
 
   test("degrades gracefully when Ali Bailian fails and DeepSeek is absent from provider state", async () => {
@@ -410,7 +419,7 @@ describe("tool.websearch", () => {
     expect(result.output).toContain("DeepSeek web search is not configured")
     expect(result.output).toContain("Kimi search is not configured")
     expect(result.metadata.fallbackErrors).toEqual([
-      "Ali Bailian web search failed",
+      "Ali Bailian web search failed: StatusCode: non 2xx status code (500 POST https://relay.example.com/v1/chat/completions)",
       "DeepSeek web search is not configured",
       "Kimi search is not configured",
     ])
@@ -461,7 +470,12 @@ describe("tool.websearch", () => {
         ),
     })
 
-    expect(body).toMatchObject({ model: "qwen3.8-flash", enable_search: true })
+    expect(body).toMatchObject({
+      model: "qwen3.8-flash",
+      enable_search: true,
+      enable_thinking: false,
+      include_tool_usage: true,
+    })
     expect(result.output).toContain("default model answer")
     expect(result.metadata.provider).toBe("alibailian-web-search")
     expect(result.metadata.model).toBe("qwen3.8-flash")
@@ -489,6 +503,58 @@ describe("tool.websearch", () => {
     })
 
     expect(url).toBe("https://relay.example.com/v1/chat/completions")
+    expect(result.metadata.provider).toBe("alibailian-web-search")
+  })
+
+  test("reports the Ali Bailian intent-stage search count from usage.x_tools.search", async () => {
+    const result = await WithInstance.provide({
+      directory: projectRoot,
+      fn: () =>
+        execute(
+          baseCtx,
+          mockHttpClient(() => alibailianResponse("counted answer", "qwen-plus", 1)),
+          mockAuth(),
+          mockProvider({ "my-relay": alibailianProvider(undefined, "qwen-plus") }),
+        ),
+    })
+
+    expect(result.metadata.provider).toBe("alibailian-web-search")
+    expect(result.metadata.webSearchRequests).toBe(1)
+  })
+
+  test("forwards provider-configured headers to Ali Bailian search without letting them override auth", async () => {
+    let headers: Record<string, string | undefined> = {}
+    const result = await WithInstance.provide({
+      directory: projectRoot,
+      fn: () =>
+        execute(
+          baseCtx,
+          mockHttpClient((request) => {
+            headers = {
+              custom: request.headers["x-relay-custom-header"] ?? request.headers["X-Relay-Custom-Header"],
+              authorization: request.headers.authorization ?? request.headers.Authorization,
+              contentType: request.headers["content-type"] ?? request.headers["Content-Type"],
+            }
+            return alibailianResponse()
+          }),
+          mockAuth(),
+          mockProvider({
+            "my-relay": alibailianProvider({
+              baseURL: "https://relay.example.com/v1",
+              apiKey: "relay-test-key",
+              headers: {
+                "X-Relay-Custom-Header": "custom-value",
+                Authorization: "Bearer hijacked-key",
+                "Content-Type": "text/plain",
+              },
+            }),
+          }),
+        ),
+    })
+
+    expect(headers.custom).toBe("custom-value")
+    expect(headers.authorization).toBe("Bearer relay-test-key")
+    expect(headers.contentType).toBe("application/json")
     expect(result.metadata.provider).toBe("alibailian-web-search")
   })
 })

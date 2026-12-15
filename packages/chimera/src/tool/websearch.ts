@@ -1,4 +1,4 @@
-import { Effect, Exit, Schema } from "effect"
+import { Cause, Effect, Exit, Schema } from "effect"
 import * as Option from "effect/Option"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Auth } from "@/auth"
@@ -91,11 +91,26 @@ type AliBailianTarget = {
   baseURL: string
   apiKey: string
   model: string
+  headers: Record<string, string>
 }
 
 // Ali Bailian / Model Studio web search runs on qwen3.8-flash by default: cheap, fast,
 // and web-search capable on every Bailian endpoint; override per provider with search_model.
 const ALIBAILIAN_SEARCH_MODEL = "qwen3.8-flash"
+
+// Provider-configured custom headers must ride the search request too, so search
+// honors the same relay/header policies as chat requests.
+const ALIBAILIAN_RESERVED_HEADERS = new Set(["authorization", "content-type", "accept"])
+
+function alibailianForwardHeaders(options: Record<string, unknown>) {
+  const headers = recordValue(options.headers)
+  if (!headers) return {}
+  return Object.fromEntries(
+    Object.entries(headers).flatMap(([key, value]) =>
+      typeof value === "string" && !ALIBAILIAN_RESERVED_HEADERS.has(key.toLowerCase()) ? [[key, value]] : [],
+    ),
+  )
+}
 
 const alibailianTarget = Effect.fn("WebSearch.alibailianTarget")(function* (
   auth: Auth.Interface,
@@ -124,7 +139,10 @@ const alibailianTarget = Effect.fn("WebSearch.alibailianTarget")(function* (
         .map((item) => stringValue(item.api.url))
         .find((url) => url !== undefined)
     const model = stringValue(info.search_model) ?? ALIBAILIAN_SEARCH_MODEL
-    if (apiKey && baseURL && model) return { target: { providerID: info.id as string, baseURL, apiKey, model } }
+    if (apiKey && baseURL && model)
+      return {
+        target: { providerID: info.id as string, baseURL, apiKey, model, headers: alibailianForwardHeaders(info.options) },
+      }
   }
   return {
     failure:
@@ -262,6 +280,7 @@ const AliBailianChatResponse = Schema.Struct({
       }),
     ),
   ),
+  usage: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 })
 
 function aliBailianAnswer(json: Schema.Schema.Type<typeof AliBailianChatResponse>) {
@@ -276,6 +295,13 @@ function aliBailianAnswer(json: Schema.Schema.Type<typeof AliBailianChatResponse
     .join("\n\n")
 }
 
+// include_tool_usage reports the intent-stage search count under usage.x_tools.search.count;
+// Bailian silently skips search above its RPS limit, so this count is the only observable signal.
+function aliBailianWebSearchRequests(json: Schema.Schema.Type<typeof AliBailianChatResponse>) {
+  const search = recordValue(recordValue(json.usage?.x_tools)?.search)
+  return typeof search?.count === "number" ? search.count : undefined
+}
+
 const searchAliBailian = Effect.fn("WebSearch.searchAliBailian")(function* (
   http: HttpClient.HttpClient,
   target: AliBailianTarget,
@@ -283,6 +309,7 @@ const searchAliBailian = Effect.fn("WebSearch.searchAliBailian")(function* (
 ) {
   const response = yield* HttpClientRequest.post(`${target.baseURL.replace(/\/+$/, "")}/chat/completions`).pipe(
     HttpClientRequest.setHeaders({
+      ...target.headers,
       Authorization: `Bearer ${target.apiKey}`,
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -294,12 +321,16 @@ const searchAliBailian = Effect.fn("WebSearch.searchAliBailian")(function* (
           role: "user",
           content: [
             "Use web search to answer this query.",
-            `Return a concise answer with up to ${params.numResults || 8} source URLs.`,
+            `Return a concise answer with source URLs, but only cite URLs that actually appear in the search results; never fabricate or infer URLs, and return fewer than ${params.numResults || 8} when fewer are available.`,
             `Query: ${params.query}`,
           ].join("\n"),
         },
       ],
       enable_search: true,
+      // Search summaries need no reasoning; thinking-enabled qwen models on Bailian
+      // relays spend the whole latency budget on reasoning tokens before answering.
+      enable_thinking: false,
+      include_tool_usage: true,
       search_options: {
         forced_search: true,
         ...(params.type === "deep" ? { search_strategy: "max" } : {}),
@@ -307,7 +338,7 @@ const searchAliBailian = Effect.fn("WebSearch.searchAliBailian")(function* (
     }),
     Effect.flatMap((request) => HttpClient.filterStatusOk(http).execute(request)),
     Effect.timeoutOrElse({
-      duration: "30 seconds",
+      duration: "60 seconds",
       orElse: () => Effect.die(new Error("Ali Bailian web search request timed out")),
     }),
   )
@@ -316,8 +347,19 @@ const searchAliBailian = Effect.fn("WebSearch.searchAliBailian")(function* (
   return {
     output: answer || "Ali Bailian web search completed but returned no text answer.",
     model: json.model ?? target.model,
+    webSearchRequests: aliBailianWebSearchRequests(json),
   }
 })
+
+// Compact single-line failure summary: timeout defects and typed failures (HTTP
+// status, schema decode) both surface through Cause.prettyErrors.
+function failureDetail(cause: Cause.Cause<unknown>) {
+  const line = Cause.prettyErrors(cause)
+    .map((error) => error.message.replace(/\s+/g, " ").trim())
+    .filter((message) => message.length > 0)
+    .join("; ")
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line
+}
 
 const searchKimi = Effect.fn("WebSearch.searchKimi")(function* (
   http: HttpClient.HttpClient,
@@ -424,10 +466,12 @@ export const WebSearchTool = Tool.define(
                   authMode: "api-key",
                   numResults: params.numResults,
                   model: result.value.model,
+                  webSearchRequests: result.value.webSearchRequests,
                 },
               })
             }
-            failures.push("Ali Bailian web search failed")
+            const detail = failureDetail(result.cause)
+            failures.push(detail ? `Ali Bailian web search failed: ${detail}` : "Ali Bailian web search failed")
           } else if (alibailian?.failure) {
             preferred = "alibailian-web-search"
             failures.push(alibailian.failure)

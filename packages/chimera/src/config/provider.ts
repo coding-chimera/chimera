@@ -210,7 +210,7 @@ export const Info = Schema.Struct({
   }),
   search_model: Schema.optional(Schema.String).annotate({
     description:
-      'Model ID used for unified websearch aggregation when backend_semantics is "alibailian"; defaults to qwen3.8-flash',
+      'Model ID used for unified websearch aggregation when backend_semantics is "alibailian"; defaults to qwen3.8-flash. The model must support Chat Completions enable_search (Qwen/DeepSeek families on Bailian); Kimi/GLM support web_search only on the Responses/Anthropic protocol, so configuring them here has no effect',
   }),
   hosted_web_search: Schema.optional(Schema.Boolean).annotate({
     description:
