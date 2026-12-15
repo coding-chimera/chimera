@@ -8,6 +8,7 @@ import PROMPT_CHIMERA from "./prompt/chimera.txt"
 import PROMPT_DEFAULT from "./prompt/default.txt"
 import PROMPT_WORKFLOW from "./prompt/workflow.txt"
 import PROMPT_BROWSER from "./prompt/browser.txt"
+import PROMPT_BROWSER_QWEN from "./prompt/browser-qwen.txt"
 import PROMPT_WORKBRIEF from "./prompt/workbrief.txt"
 import PROMPT_GPT4 from "./prompt/gpt-4.txt"
 import PROMPT_GEMINI from "./prompt/gemini.txt"
@@ -167,13 +168,17 @@ export function providerSegments(model: Provider.Model): Segment[] {
 
 // Capability layers are injected conditionally based on the tools present in
 // the (permission-filtered) tool set for the turn.
-export function capabilitySegments(tools: Record<string, unknown>): Segment[] {
+
+export function capabilitySegments(tools: Record<string, unknown>, model?: Provider.Model): Segment[] {
+  const browser = model && ModelPolicy.isQwen4Max(model)
+    ? `${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`
+    : PROMPT_BROWSER
   return [
     ...(Object.keys(tools).some((name) => name.startsWith("chimera_"))
       ? [{ key: "core/chimera", content: PROMPT_CHIMERA }]
       : []),
     ...(tools["workbrief"] ? [{ key: "core/workbrief", content: PROMPT_WORKBRIEF }] : []),
-    ...(tools["browser_open"] ? [{ key: "core/browser", content: PROMPT_BROWSER }] : []),
+    ...(tools["browser_open"] ? [{ key: "core/browser", content: browser }] : []),
   ]
 }
 

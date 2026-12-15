@@ -10,6 +10,7 @@ import { SessionRevert } from "./revert"
 import * as Session from "./session"
 import { Agent } from "../agent/agent"
 import { Provider } from "@/provider/provider"
+import type { ModelPolicyRef } from "@/provider/model-policy"
 import { ModelID, ProviderID } from "../provider/schema"
 import { type Tool as AITool, tool, jsonSchema, type ToolExecutionOptions, asSchema, type ModelMessage } from "ai"
 import type { JSONObject, JSONSchema7 } from "@ai-sdk/provider"
@@ -598,12 +599,14 @@ export const layer = Layer.effect(
     const renderRevealedTools = Effect.fn("SessionPrompt.renderRevealedTools")(function* (input: {
       sessionID: SessionID
       messages: Iterable<MessageV2.WithParts>
+      model: ModelPolicyRef
     }) {
       const revealed = yield* toolSearch.revealed(input.sessionID)
       if (revealed.size === 0) return undefined
       const revealTimes = yield* toolSearch.revealTimes(input.sessionID)
       const compactionTime = latestCompactionTime(input.messages)
       const unpromoted = [...revealed]
+        .filter((id) => ToolSearch.isDeferredFor(input.model, id))
         .filter((id) => !isPromotedReveal(revealTimes.get(id), compactionTime))
         .toSorted((a, b) => a.localeCompare(b))
       if (unpromoted.length === 0) return undefined
@@ -661,6 +664,7 @@ export const layer = Layer.effect(
       tools?: Record<string, boolean>
       messages: Iterable<MessageV2.WithParts>
       session?: Session.Info
+      model: ModelPolicyRef
     }) {
       const session = input.session ?? (yield* sessions.get(input.sessionID).pipe(Effect.orDie))
       // Question side-channel sessions explain selected content instead of
@@ -690,7 +694,11 @@ export const layer = Layer.effect(
         }
       }
       const goalSuffix = yield* goal.render(input.sessionID)
-      const revealedToolsSuffix = yield* renderRevealedTools({ sessionID: input.sessionID, messages: input.messages })
+      const revealedToolsSuffix = yield* renderRevealedTools({
+        sessionID: input.sessionID,
+        messages: input.messages,
+        model: input.model,
+      })
       const agent = yield* agents.get(input.agent)
       const ruleset = Permission.merge(agent.permission, session.permission ?? [])
       const disabled = Permission.disabled([TaskTool.id, "chimera_swarm"], ruleset)
@@ -889,6 +897,7 @@ export const layer = Layer.effect(
         tools: input.tools,
         messages: input.messages,
         session: input.session,
+        model: { id: input.model.modelID },
       })
       const nextHash = runtimeContextHash(sections)
       const previous = latestRuntimeContext(input.messages, input.newestFirst)
@@ -1450,7 +1459,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         providerID: model.providerID,
         agent,
       })) {
-        const deferred = toolSearch.isDeferred(item.id)
+        const deferred = ToolSearch.isDeferredFor(model, item.id)
         // Schema is captured before the defer filter: the native gateway hands
         // the model definitions for tools that are still hidden this turn.
         const schema = ProviderTransform.schema(model, EffectZod.toJsonSchema(item.parameters))
@@ -1854,6 +1863,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ? (ToolSearch.nativeToolSearch({
               agentMode: agent.mode,
               permission: Permission.merge(agent.permission, session.permission ?? []),
+              model,
               parameters: ProviderTransform.schema(
                 model,
                 EffectZod.toJsonSchema(ToolSearch.ToolSearchParameters),

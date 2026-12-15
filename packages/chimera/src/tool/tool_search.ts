@@ -1,14 +1,32 @@
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import DESCRIPTION from "./tool_search.txt"
+import QWEN_DESCRIPTION from "./tool_search_qwen.txt"
 import { ToolSearch, ToolSearchParameters } from "@/session/tool-search"
 import { Agent } from "@/agent/agent"
 import { Session } from "@/session/session"
 import { Permission } from "@/permission"
+import type { ModelPolicyRef } from "@/provider/model-policy"
 
 type Metadata = {
   revealed?: string[]
   alreadyRevealed?: string[]
+}
+
+// Model-aware no-match guidance: browser_* are directly visible on qwen4-max,
+// so the gateway must not tell that route to reveal them. Non-qwen text is
+// byte-identical to the historical message.
+function noMatchOutput(query: string, model: ModelPolicyRef | undefined) {
+  if (!ToolSearch.isDeferredFor(model, "browser_open"))
+    return `No deferred tools matched "${query}"; try another keyword. The browser_* tools are directly available in your tool list on this route — call them directly and do not search for them. Other deferred categories: lsp (language-server intelligence), subagent_model_* (subagent model routing), chimera_obligation_* / chimera_obligations_sync (tracked follow-up), chimera_oracle_* (verification evidence recall).`
+  return `No deferred tools matched "${query}"; try another keyword. Deferred categories: browser_* (browser automation), lsp (language-server intelligence), subagent_model_* (subagent model routing), chimera_obligation_* / chimera_obligations_sync (tracked follow-up), chimera_oracle_* (verification evidence recall).`
+}
+
+// Description-only registry view: on qwen4-max the deferred catalog no longer
+// advertises browser_* (they are in the wire array from turn 1).
+export function qwenToolSearchView(modelID: string) {
+  if (ToolSearch.isDeferredFor({ id: modelID }, "browser_open")) return undefined
+  return { description: QWEN_DESCRIPTION, parameters: undefined, formatValidationError: undefined }
 }
 
 export const ToolSearchTool = Tool.define<
@@ -35,9 +53,11 @@ export const ToolSearchTool = Tool.define<
           })
           const agent = yield* agents.get(ctx.agent)
           const session = yield* sessions.get(ctx.sessionID).pipe(Effect.orDie)
+          const model = ctx.extra?.model as ModelPolicyRef | undefined
           const candidates = ToolSearch.deferredCandidates({
             agentMode: agent.mode,
             permission: Permission.merge(agent.permission, session.permission ?? []),
+            model,
           })
           const matches = toolSearch.search({
             query: params.query,
@@ -48,7 +68,7 @@ export const ToolSearchTool = Tool.define<
             return {
               title: "Tool Search",
               metadata: {},
-              output: `No deferred tools matched "${params.query}"; try another keyword. Deferred categories: browser_* (browser automation), lsp (language-server intelligence), subagent_model_* (subagent model routing), chimera_obligation_* / chimera_obligations_sync (tracked follow-up), chimera_oracle_* (verification evidence recall).`,
+              output: noMatchOutput(params.query, model),
             }
           const revealed = yield* toolSearch.revealed(ctx.sessionID)
           const already = matches.filter((match) => revealed.has(match.id))

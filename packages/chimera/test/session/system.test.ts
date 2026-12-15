@@ -4,6 +4,8 @@ import type { Agent } from "../../src/agent/agent"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Skill } from "../../src/skill"
 import { Permission } from "../../src/permission"
+import PROMPT_BROWSER from "../../src/session/prompt/browser.txt"
+import PROMPT_BROWSER_QWEN from "../../src/session/prompt/browser-qwen.txt"
 import { SystemPrompt } from "../../src/session/system"
 import { MCP } from "../../src/mcp"
 import { LLM } from "../../src/session/llm"
@@ -597,6 +599,46 @@ describe("session.system capability segments", () => {
     expect(joined).toContain("# Browser workflow")
     expect(joined).toContain("<multi_agent_mode>")
     expect(joined).toContain("`browser_open` -> `browser_snapshot`")
+  })
+
+  type CapabilityModel = NonNullable<Parameters<typeof SystemPrompt.capabilitySegments>[1]>
+  const qwenModel = (id: string) => ({ providerID: "test", api: { id } }) as unknown as CapabilityModel
+  const browserSegment = (model?: CapabilityModel) =>
+    SystemPrompt.capabilitySegments({ browser_open: {} }, model).find((segment) => segment.key === "core/browser")
+
+  test("qwen4-max appends the qwen browser discipline block", () => {
+    const segment = browserSegment(qwenModel("qwen4-max"))
+    expect(segment?.key).toBe("core/browser")
+    expect(segment?.content).toBe(`${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`)
+    expect(segment?.content).toContain("`browser_open` -> `browser_snapshot`")
+    expect(segment?.content).toContain("directly available")
+    expect(segment?.content).toContain("curl")
+  })
+
+  test("dated qwen4-max snapshots also get the qwen browser block", () => {
+    const segment = browserSegment(qwenModel("qwen4-max-2026-10-01"))
+    expect(segment?.content).toBe(`${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`)
+    expect(segment?.content).toContain("directly available")
+    expect(segment?.content).toContain("curl")
+  })
+
+  test("other qwen models keep the base browser segment", () => {
+    for (const id of ["qwen3.8-flash", "qwen3.8-27b"]) {
+      expect(browserSegment(qwenModel(id))?.content).toBe(PROMPT_BROWSER)
+    }
+  })
+
+  test("non-qwen models keep the base browser segment", () => {
+    expect(browserSegment(qwenModel("claude-sonnet-4"))?.content).toBe(PROMPT_BROWSER)
+    expect(browserSegment(qwenModel("gpt-5.5"))?.content).toBe(PROMPT_BROWSER)
+  })
+
+  test("qwen4-max without browser_open gets no browser segment", () => {
+    expect(SystemPrompt.capabilitySegments({ read: {} }, qwenModel("qwen4-max"))).toEqual([])
+  })
+
+  test("capabilitySegments without a model keeps the base browser segment", () => {
+    expect(browserSegment()?.content).toBe(PROMPT_BROWSER)
   })
 
   test("systemSegments injects capability segments in send order, gated on the tool set", () => {

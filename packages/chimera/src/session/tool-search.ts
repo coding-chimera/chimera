@@ -6,6 +6,7 @@ import { Database } from "@/storage/db"
 import { SessionID } from "@/contracts/session-ids"
 import { ToolRevealTable } from "@/storage/tables/session.sql"
 import { Permission } from "@/permission"
+import { ModelPolicy } from "@/provider/model-policy"
 import { PositiveInt } from "@/util/schema"
 import DESCRIPTION from "@/tool/tool_search.txt"
 // Full description text for the deferred catalog. These are the exact .txt
@@ -145,6 +146,13 @@ export function isDeferredTool(id: string) {
   return DEFERRED_TOOL_IDS.has(id)
 }
 
+// Model-aware deferral: qwen4-max cannot emit tool names absent from the wire
+// tool array, so browser_* tools are surfaced from turn 1 on that route
+// instead of riding phase-2 by-name disclosure.
+export function isDeferredFor(model: ModelPolicy.ModelPolicyRef | undefined, id: string) {
+  return isDeferredTool(id) && !(ModelPolicy.isQwen4Max(model) && id.startsWith("browser_"))
+}
+
 export const DEFERRED_TOOL_HINT =
   " It is registered but deferred. If it appears under `Revealed Deferred Tools`, call it directly by its exact id and do NOT call `tool_search` again for it; otherwise reveal it with `tool_search` once, then call it directly by name."
 
@@ -235,13 +243,17 @@ export const ToolSearchParameters = Schema.Struct({
 export function deferredCandidates(input: {
   agentMode: string
   permission: Permission.Ruleset
+  model?: ModelPolicy.ModelPolicyRef
 }): Candidate[] {
   const denied = Permission.disabled(
     DEFERRED_TOOLS.map((tool) => tool.id),
     input.permission,
   )
   return DEFERRED_TOOLS.filter(
-    (tool) => !denied.has(tool.id) && !(input.agentMode === "subagent" && SUBAGENT_HIDDEN.includes(tool.id)),
+    (tool) =>
+      !denied.has(tool.id) &&
+      !(input.agentMode === "subagent" && SUBAGENT_HIDDEN.includes(tool.id)) &&
+      isDeferredFor(input.model, tool.id),
   ).map((tool) => ({ id: tool.id, description: tool.summary }))
 }
 
@@ -273,6 +285,7 @@ export function isOpenaiNativeToolSearch(
 export type NativeToolSearchInput = {
   agentMode: string
   permission: Permission.Ruleset
+  model?: ModelPolicy.ModelPolicyRef
   // JSON schema the model fills for the gateway itself ({ query, limit? }).
   parameters: JSONObject
   // Deferred id -> the wire JSON schema built for that tool this turn.

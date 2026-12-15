@@ -260,7 +260,7 @@ export function systemSegments(
     ...SystemPrompt.overlaySegments(input.model),
     // capability layers (chimera/workbrief/browser) only in the non-override
     // branch: an agent.prompt override replaces the entire provider stack.
-    ...(!input.agent.prompt ? SystemPrompt.capabilitySegments(input.tools) : []),
+    ...(!input.agent.prompt ? SystemPrompt.capabilitySegments(input.tools, input.model) : []),
     ...(multiAgent ? [{ key: "policy/multi-agent", content: multiAgent }] : []),
     ...(!input.small && !input.parentSessionID ? SystemPrompt.ultraVariantSegments(input.model, variant) : []),
     // any custom prompt passed into this call

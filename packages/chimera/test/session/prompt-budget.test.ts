@@ -143,7 +143,10 @@ const TOOL_BUDGETS = {
 // 2026-12-11 re-record (proc_notify external pids): proc_notify.txt (2015 ->
 // 2634) and shell.txt (7852 -> 8002) now document that any live OS pid can be
 // watched via liveness polling, raising the total floor 120467 -> 121236.
-const TOOL_TOTAL_BUDGET = 121236
+// 2026-12-15 re-record (qwen4-max visible browser tools + websearch.txt tweak):
+// tool_search_qwen.txt (2330 B) and websearch.txt (+103 B) raise the total
+// floor 121236 -> 123669.
+const TOOL_TOTAL_BUDGET = 123669
 
 // The description bytes withheld from the default model-facing set by the
 // ToolSearch defer filter: every registered deferred tool's .txt is off the

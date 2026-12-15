@@ -1,0 +1,5 @@
+The `browser_*` tools are directly available in your tool list on this route — call them directly; do not search for them.
+
+Rendered web-page interaction must go through the `browser_*` tools. Never substitute bash for browser work: no `curl`, `wget`, httpie, headless-browser CLIs (playwright/puppeteer), or ad-hoc node/python HTTP or scraping scripts. Bash is for shell tasks only; use `webfetch` only when you need static content.
+
+If a browser call fails, recover inside the browser flow — take a fresh `browser_snapshot`, re-resolve refs from it, or reopen the page — instead of switching to bash.

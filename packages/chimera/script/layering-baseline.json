@@ -308,7 +308,7 @@
     "session->permission": 7,
     "session->plugin": 6,
     "session->project": 4,
-    "session->provider": 19,
+    "session->provider": 20,
     "session->question": 2,
     "session->skill": 1,
     "session->snapshot": 5,

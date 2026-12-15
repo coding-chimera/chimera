@@ -16,6 +16,7 @@ import type { Permission } from "@/permission"
 import { ToolRevealTable } from "@/storage/tables/session.sql"
 import { ToolSearch } from "@/session/tool-search"
 import { makePromptHarness, testProviderConfig } from "../fixture/prompt-harness"
+import type { Config as ConfigInfo } from "@/config/config"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
@@ -316,6 +317,26 @@ test("unknown-tool guidance for a tool_search miss is not self-referential", () 
 })
 
 describe("session.tool-search prompt loop (phase 2)", () => {
+  // qwen4-max sees browser_* in the wire array from turn 1; the deferred
+  // catalog must not advertise them for that route.
+  const qwenConfig = (url: string): Partial<ConfigInfo.Info> => {
+    const base = testProviderConfig(url)
+    const test = base.provider!.test!
+    return {
+      ...base,
+      provider: {
+        ...base.provider,
+        test: {
+          ...test,
+          models: {
+            ...test.models,
+            "qwen4-max": { ...test.models!["test-model"]!, id: "qwen4-max", name: "Qwen4 Max" },
+          },
+        },
+      },
+    }
+  }
+
   const startSession = Effect.fnUntraced(function* (title: string, permission?: Permission.Ruleset) {
     const sessions = yield* Session.Service
     return yield* sessions.create({
@@ -324,11 +345,16 @@ describe("session.tool-search prompt loop (phase 2)", () => {
     })
   })
 
-  const promptStart = Effect.fnUntraced(function* (sessionID: SessionID, text: string) {
+  const promptStart = Effect.fnUntraced(function* (
+    sessionID: SessionID,
+    text: string,
+    model?: { providerID: ProviderID; modelID: ModelID },
+  ) {
     const prompt = yield* SessionPrompt.Service
     yield* prompt.prompt({
       sessionID,
       agent: "build",
+      ...(model ? { model } : {}),
       noReply: true,
       parts: [{ type: "text", text }],
     })
@@ -356,6 +382,60 @@ describe("session.tool-search prompt loop (phase 2)", () => {
         expect(names).toContain("chimera_audit_recent")
       }),
       { git: true, config: testProviderConfig },
+    ),
+  )
+
+  loopIt.live("qwen4-max exposes browser_* from turn 1 and filters them out of the deferred catalog", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* startSession("Qwen visible browser")
+        yield* promptStart(session.id, "start", {
+          providerID: ProviderID.make("test"),
+          modelID: ModelID.make("qwen4-max"),
+        })
+        yield* llm.tool("tool_search", { query: "browser" })
+        yield* llm.text("no browser reveal")
+        yield* prompt.loop({ sessionID: session.id })
+
+        const inputs = yield* llm.inputs
+        const names = wireLists(inputs)[0]
+        // browser_* are in the wire array from the first request (so they are
+        // absent from resolveTools' deferredHidden view).
+        for (const id of [
+          "browser_open",
+          "browser_snapshot",
+          "browser_click",
+          "browser_type",
+          "browser_screenshot",
+          "browser_close",
+          "browser_evaluate",
+        ])
+          expect(names).toContain(id)
+        expect(names).toContain("tool_search")
+
+        // the registry description view omits browser_* from the catalog
+        const body = inputs.find((entry) => Array.isArray(entry.tools) && (entry.tools as unknown[]).length > 0)!
+        const searchTool = ((body.tools ?? []) as Array<{ function?: { name?: string; description?: string } }>).find(
+          (entry) => entry.function?.name === "tool_search",
+        )
+        expect(searchTool?.function?.description).toContain("directly available")
+        expect(searchTool?.function?.description).not.toContain("browser automation")
+
+        // tool_search cannot reveal browser tools on this route
+        const outputs = (yield* sessions.messages({ sessionID: session.id })).flatMap((m) => m.parts)
+        const search = outputs.find((part) => part.type === "tool" && part.tool === "tool_search")
+        if (search?.type !== "tool" || search.state.status !== "completed") throw new Error("missing tool_search part")
+        expect(search.state.output).toContain("directly available")
+        expect(search.state.output).not.toContain("browser_open")
+
+        const toolSearch = yield* ToolSearch.Service
+        const revealed = yield* toolSearch.revealed(session.id)
+        expect(revealed.has("browser_open")).toBe(false)
+        expect(revealed.has("browser_snapshot")).toBe(false)
+      }),
+      { git: true, config: qwenConfig },
     ),
   )
 

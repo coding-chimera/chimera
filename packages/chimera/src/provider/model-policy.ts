@@ -43,6 +43,11 @@ export function isKimiNextRead(model: ModelPolicyRef | undefined) {
   return primaryModelID(model) === "kimi-k3.1-pro-prime"
 }
 
+export function isQwen4Max(model: ModelPolicyRef | undefined) {
+  const id = primaryModelID(model)
+  return id === "qwen4-max" || (id?.startsWith("qwen4-max-") ?? false)
+}
+
 export function astraReadDedupEnabled(config: AstraReadDedupConfig | undefined) {
   return config?.gpt_6_astra !== false
 }
