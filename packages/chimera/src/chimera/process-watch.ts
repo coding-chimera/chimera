@@ -1,4 +1,5 @@
 import type { ProcessEntry } from "./process-registry"
+import { isProcessAlive } from "@/util/process-alive"
 
 /**
  * Host-local, per-project exit subscriptions for registered processes. A
@@ -167,12 +168,7 @@ export function timeoutText(subscription: ProcessWatchSubscription) {
  * transient probe failure never fabricates an exit.
  */
 export function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code !== "ESRCH"
-  }
+  return isProcessAlive(pid, { unknownErrorIsAlive: true })
 }
 
 function psField(pid: number, field: string): string | undefined {

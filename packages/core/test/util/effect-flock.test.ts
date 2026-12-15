@@ -434,5 +434,43 @@ describe("util.effect-flock", () => {
         yield* Effect.promise(() => fs.rm(tmp, { recursive: true, force: true }))
       }),
     )
+
+    timingIt.live(
+      "does not break a lock whose local owner PID in meta.json is still alive even when timestamps look old",
+      Effect.gen(function* () {
+        const flock = yield* EffectFlock.Service
+        const tmp = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "eflock-live-owner-")))
+        const dir = path.join(tmp, "locks")
+        const key = "eflock:live-owner"
+        const lockDir = lock(dir, key)
+        const metaFile = path.join(lockDir, "meta.json")
+        const hbFile = path.join(lockDir, "heartbeat")
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(lockDir, { recursive: true })
+          await fs.writeFile(
+            metaFile,
+            JSON.stringify({
+              token: "live-owner-token",
+              pid: process.pid,
+              hostname: os.hostname(),
+              createdAt: new Date(Date.now() - 120_000).toISOString(),
+            }),
+          )
+          await fs.writeFile(hbFile, "")
+          const old = new Date(Date.now() - 120_000)
+          await fs.utimes(lockDir, old, old)
+          await fs.utimes(hbFile, old, old)
+          await fs.utimes(metaFile, old, old)
+        })
+
+        const exit = yield* Effect.scoped(flock.acquire(key, dir)).pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+        expect(failure).toBeInstanceOf(EffectFlock.LockTimeoutError)
+        expect(yield* Effect.promise(() => exists(lockDir))).toBe(true)
+        yield* Effect.promise(() => fs.rm(tmp, { recursive: true, force: true }))
+      }),
+    )
   })
 })

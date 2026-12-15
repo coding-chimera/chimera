@@ -1,5 +1,6 @@
 import path from "path"
 import os from "os"
+import nodeFs from "fs"
 import { randomUUID } from "crypto"
 import { Context, Effect, Function, Layer, Option, Schedule, Schema } from "effect"
 import type { FileSystem, Scope } from "effect"
@@ -67,8 +68,29 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("EffectFlock") {}
 
-function wall() {
-  return performance.timeOrigin + performance.now()
+function isLocalPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== "EPERM") return false
+  }
+  if (process.platform !== "linux") return true
+  try {
+    const raw = nodeFs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    const closeParen = raw.lastIndexOf(")")
+    if (closeParen !== -1) {
+      const state = raw.slice(closeParen + 1).trimStart()[0]
+      if (state === "Z" || state === "X" || state === "x") return false
+    }
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ESRCH") return false
+    return true
+  }
 }
 
 const mtimeMs = (info: FileSystem.File.Info) => Option.getOrElse(info.mtime, () => new Date(0)).getTime()
@@ -126,7 +148,7 @@ export const layerWithTiming = (input: Partial<Timing> = {}): Layer.Layer<
 
       const cleanStaleBreaker = Effect.fnUntraced(function* (breakerPath: string) {
         const bs = yield* safeStat(breakerPath)
-        if (bs && wall() - mtimeMs(bs) > timing.staleMs) yield* forceRemove(breakerPath)
+        if (bs && Date.now() - mtimeMs(bs) > timing.staleMs) yield* forceRemove(breakerPath)
         return false
       })
 
@@ -136,19 +158,37 @@ export const layerWithTiming = (input: Partial<Timing> = {}): Layer.Layer<
         ensuredDirs.add(dir)
       })
 
+      const hasLiveLocalOwner = Effect.fnUntraced(function* (metaPath: string) {
+        const raw = yield* fs.readFileString(metaPath).pipe(Effect.option)
+        if (Option.isNone(raw)) return false
+        try {
+          const parsed = decodeMeta(raw.value)
+          return parsed.hostname === hostname && isLocalPidAlive(parsed.pid)
+        } catch {
+          return false
+        }
+      })
+
       const isStale = Effect.fnUntraced(function* (lockDir: string, heartbeatPath: string, metaPath: string) {
-        const now = wall()
+        const now = Date.now()
 
         const hb = yield* safeStat(heartbeatPath)
-        if (hb) return now - mtimeMs(hb) > timing.staleMs
+        if (hb) {
+          if (now - mtimeMs(hb) <= timing.staleMs) return false
+          return !(yield* hasLiveLocalOwner(metaPath))
+        }
 
         const meta = yield* safeStat(metaPath)
-        if (meta) return now - mtimeMs(meta) > timing.staleMs
+        if (meta) {
+          if (now - mtimeMs(meta) <= timing.staleMs) return false
+          return !(yield* hasLiveLocalOwner(metaPath))
+        }
 
         const dir = yield* safeStat(lockDir)
         if (!dir) return false
 
-        return now - mtimeMs(dir) > timing.staleMs
+        if (now - mtimeMs(dir) <= timing.staleMs) return false
+        return !(yield* hasLiveLocalOwner(metaPath))
       })
 
       type Handle = { token: string; metaPath: string; heartbeatPath: string; lockDir: string }

@@ -16,17 +16,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getCodeGraphDir } from '../directory';
+import { isProcessAlive as osProcessAlive } from '../../util/process-alive';
 
 /** Signal-0 liveness (EPERM ⇒ alive). Local copy to avoid a daemon↔writer cycle. */
 function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err: unknown) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === 'EPERM') return true;
-    return false;
-  }
+  return osProcessAlive(pid);
 }
 
 /** Absolute path to the writer pid lockfile for `projectRoot`. */

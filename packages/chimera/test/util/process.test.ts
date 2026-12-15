@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Process } from "@/util/process"
+import { isProcessAlive } from "@/util/process-alive"
 import { tmpdir } from "../fixture/fixture"
 
 function node(script: string) {
@@ -127,4 +128,37 @@ describe("util.process", () => {
       code: "ENOENT",
     })
   })
+
+  test("Item 6: aborting a spawned process terminates its entire process group including grandchildren", async () => {
+    if (process.platform === "win32") return
+
+    const abort = new AbortController()
+    const proc = Process.spawn(["sh", "-c", "sleep 30 & echo $!; wait"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      abort: abort.signal,
+      timeout: 500,
+    })
+
+    const grandchildPid = await new Promise<number>((resolve, reject) => {
+      let buf = ""
+      const timer = setTimeout(() => reject(new Error("timed out waiting for grandchild pid")), 5000)
+      proc.stdout!.on("data", (chunk: Buffer) => {
+        buf += chunk.toString()
+        if (!buf.includes("\n")) return
+        clearTimeout(timer)
+        resolve(Number(buf.trim().split("\n")[0]))
+      })
+    })
+    expect(Number.isInteger(grandchildPid) && grandchildPid > 1).toBe(true)
+
+    abort.abort()
+    await proc.exited
+
+    const deadline = Date.now() + 2000
+    while (isProcessAlive(grandchildPid) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    expect(isProcessAlive(grandchildPid)).toBe(false)
+  }, 10_000)
 })

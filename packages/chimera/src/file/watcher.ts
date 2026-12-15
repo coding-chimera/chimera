@@ -14,6 +14,7 @@ import { Config } from "@/config/config"
 import { FileIgnore } from "./ignore"
 import { Protected } from "./protected"
 import * as Log from "@opencode-ai/core/util/log"
+import { HostFileWatch, linuxInotifyDiagnostic } from "@/util/host-file-watch"
 
 declare const OPENCODE_LIBC: string | undefined
 
@@ -95,7 +96,11 @@ export const layer = Layer.effect(
           )
 
           const cb: ParcelWatcher.SubscribeCallback = InstanceState.bind((err, evts) => {
-            if (err) return
+            if (err) {
+              const hint = linuxInotifyDiagnostic(err)
+              if (hint) log.warn("watcher error", { error: String(err), hint })
+              return
+            }
             for (const evt of evts) {
               if (evt.type === "create") void Bus.publish(Event.Updated, { file: evt.path, event: "add" })
               if (evt.type === "update") void Bus.publish(Event.Updated, { file: evt.path, event: "change" })
@@ -103,15 +108,18 @@ export const layer = Layer.effect(
             }
           })
 
-          const subscribe = (dir: string, ignore: string[]) => {
+          const subscribe = (dir: string, ignore: string[], onSubscribed?: () => void) => {
             const pending = w.subscribe(dir, cb, { ignore, backend })
             return Effect.gen(function* () {
               const sub = yield* Effect.promise(() => pending)
               subs.push(sub)
+              onSubscribed?.()
             }).pipe(
               Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
               Effect.catchCause((cause) => {
-                log.error("failed to subscribe", { dir, cause: Cause.pretty(cause) })
+                const pretty = Cause.pretty(cause)
+                const hint = linuxInotifyDiagnostic(pretty)
+                log.error("failed to subscribe", { dir, cause: pretty, ...(hint ? { hint } : {}) })
                 pending.then((s) => s.unsubscribe()).catch(() => {})
                 return Effect.void
               }),
@@ -122,8 +130,18 @@ export const layer = Layer.effect(
           const cfgIgnores = cfg.watcher?.ignore ?? []
 
           if (yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) {
+            const unsubBus = Bus.subscribe(Event.Updated, (evt) => HostFileWatch.emit(evt.properties))
+            let unregisterRoot: (() => void) | undefined
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                unsubBus()
+                unregisterRoot?.()
+              }),
+            )
             yield* Effect.forkScoped(
-              subscribe(ctx.directory, [...FileIgnore.PATTERNS, ...cfgIgnores, ...protecteds(ctx.directory)]),
+              subscribe(ctx.directory, [...FileIgnore.PATTERNS, ...cfgIgnores, ...protecteds(ctx.directory)], () => {
+                unregisterRoot = HostFileWatch.registerRoot(ctx.directory)
+              }),
             )
           }
 

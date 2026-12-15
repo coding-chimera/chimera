@@ -32,6 +32,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isProcessAlive as osProcessAlive } from '../util/process-alive';
 
 // ============================================================
 // SECURITY UTILITIES
@@ -424,12 +425,7 @@ export class FileLock {
  * Check if a process is still running
  */
 export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err: unknown) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
+  return osProcessAlive(pid);
 }
 
 /**

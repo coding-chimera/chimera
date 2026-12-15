@@ -8,6 +8,14 @@ export function stop(proc: ChildProcess) {
     const out = spawnSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true })
     if (!out.error && out.status === 0) return
   }
+  if (process.platform !== "win32" && proc.pid) {
+    try {
+      process.kill(-proc.pid, "SIGTERM")
+      return
+    } catch {
+      // Fallback to direct PID signal if process is not a group leader.
+    }
+  }
   proc.kill()
 }
 

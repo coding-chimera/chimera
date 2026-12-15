@@ -2,6 +2,7 @@ import { and, eq, lt, or } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { SessionTurnLeaseTable } from "./turn-lease.sql"
 import type { SessionID } from "@/contracts/session-ids"
+import { isProcessAlive } from "@/util/process-alive"
 
 /**
  * Process-scoped host identity stamped onto turn-lease rows at acquire time.
@@ -50,13 +51,7 @@ export function read(sessionID: SessionID): Holder | undefined {
  */
 export function hostLooksAlive(bootID: string, pid: number): boolean {
   if (bootID === HOST_BOOT_ID) return true
-  if (pid === process.pid) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code === "EPERM"
-  }
+  return isProcessAlive(pid)
 }
 
 /**

@@ -16,6 +16,7 @@ export interface Options {
   abort?: AbortSignal
   kill?: NodeJS.Signals | number
   timeout?: number
+  detached?: boolean
 }
 
 export interface RunOptions extends Omit<Options, "stdout" | "stderr"> {
@@ -55,13 +56,31 @@ export class RunFailedError extends Error {
 
 export type Child = ChildProcess & { exited: Promise<number> }
 
+function signalChild(proc: ChildProcess, signal?: NodeJS.Signals | number, preferGroup = process.platform !== "win32") {
+  if (preferGroup && proc.pid) {
+    try {
+      process.kill(-proc.pid, signal ?? "SIGTERM")
+      return
+    } catch {
+      // Fall back to signaling the direct child PID if not a process group leader.
+    }
+  }
+  try {
+    proc.kill(signal)
+  } catch {
+    // Process already exited.
+  }
+}
+
 export function spawn(cmd: string[], opts: Options = {}): Child {
   if (cmd.length === 0) throw new Error("Command is required")
   opts.abort?.throwIfAborted()
 
+  const useProcessGroup = opts.detached ?? (process.platform !== "win32" && opts.stdin !== "inherit")
   const proc = launch(cmd[0], cmd.slice(1), {
     cwd: opts.cwd,
     shell: opts.shell,
+    detached: useProcessGroup,
     env: opts.env === null ? {} : opts.env ? { ...process.env, ...opts.env } : undefined,
     stdio: [opts.stdin ?? "ignore", opts.stdout ?? "ignore", opts.stderr ?? "ignore"],
     windowsHide: process.platform === "win32",
@@ -75,11 +94,11 @@ export function spawn(cmd: string[], opts: Options = {}): Child {
     if (proc.exitCode !== null || proc.signalCode !== null) return
     closed = true
 
-    proc.kill(opts.kill ?? "SIGTERM")
+    signalChild(proc, opts.kill ?? "SIGTERM", useProcessGroup)
 
     const ms = opts.timeout ?? 5_000
     if (ms <= 0) return
-    timer = setTimeout(() => proc.kill("SIGKILL"), ms)
+    timer = setTimeout(() => signalChild(proc, "SIGKILL", useProcessGroup), ms)
   }
 
   const exited = new Promise<number>((resolve, reject) => {
@@ -149,7 +168,7 @@ export async function stop(proc: ChildProcess) {
   if (proc.exitCode !== null || proc.signalCode !== null) return
 
   if (process.platform !== "win32" || !proc.pid) {
-    proc.kill()
+    signalChild(proc)
     return
   }
 

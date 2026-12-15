@@ -6,6 +6,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { Database } from "@/storage/db"
 import { SessionTable } from "@/storage/tables/session.sql"
 import type { SessionID } from "@/contracts/session-ids"
+import { isProcessAlive } from "@/util/process-alive"
 import { eq } from "drizzle-orm"
 import type { Tool } from "@/tool/tool"
 import {
@@ -824,14 +825,9 @@ function isHostBootAlive(hostBootID: string) {
   // While this process runs, no other process can hold its pid, so any id
   // naming it counts as alive — never cancel rows we could be racing with.
   if (pid === process.pid) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    const alive = (error as { code?: string }).code === "EPERM"
-    if (!alive) rememberDeadHost(hostBootID)
-    return alive
-  }
+  const alive = isProcessAlive(pid)
+  if (!alive) rememberDeadHost(hostBootID)
+  return alive
 }
 
 /**

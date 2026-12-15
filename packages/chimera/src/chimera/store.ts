@@ -2,7 +2,8 @@ import fs from "fs"
 import path from "path"
 import { createHash, randomUUID } from "crypto"
 import { appendFile, mkdir, stat } from "fs/promises"
-import { DatabaseConnection, diffRelations, getDatabasePath, getGraphDataRootInfo, type FrozenRelation, type FrozenSemanticObject, type StorageExtension } from "@/graph"
+import { DatabaseConnection, FileLock, diffRelations, getDatabasePath, getGraphDataRootInfo, type FrozenRelation, type FrozenSemanticObject, type StorageExtension } from "@/graph"
+import { isProcessAlive } from "@/util/process-alive"
 import { createDatabase } from "@/graph/db/sqlite-adapter"
 import type { ChangeFact } from "./change-classifier"
 import type { ToolMutationRecord } from "./provenance"
@@ -645,12 +646,27 @@ function legacyGraphDatabasePath(projectRoot: string) {
   return getDatabasePath(projectRoot)
 }
 
+const legacyOverlayProbeCache = new Map<string, { sig: string; hasLegacy: boolean }>()
+
 function hasLegacyOverlayTables(dbPath: string): boolean {
-  if (!fs.existsSync(dbPath)) return false
+  if (!fs.existsSync(dbPath)) {
+    legacyOverlayProbeCache.delete(dbPath)
+    return false
+  }
+  const stat = fs.statSync(dbPath)
+  const sig = `${stat.mtimeMs}:${stat.size}`
+  const cached = legacyOverlayProbeCache.get(dbPath)
+  if (cached && cached.sig === sig) return cached.hasLegacy
   try {
     const { db } = createDatabase(dbPath, { readOnly: true })
     try {
-      return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%' LIMIT 1").get())
+      const hasLegacy = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%' LIMIT 1").get())
+      if (legacyOverlayProbeCache.size >= 64) {
+        const oldest = legacyOverlayProbeCache.keys().next()
+        if (!oldest.done) legacyOverlayProbeCache.delete(oldest.value)
+      }
+      legacyOverlayProbeCache.set(dbPath, { sig, hasLegacy })
+      return hasLegacy
     } finally {
       try {
         db.close()
@@ -2560,13 +2576,7 @@ function processRegistryRecord(row: ProcessRegistryRow): ProcessRegistryRecord {
  * volume can misjudge each other's pids.
  */
 function isPIDAlive(pid: number) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code === "EPERM"
-  }
+  return isProcessAlive(pid)
 }
 
 // TTL enforcement for the process registry. It used to run inside the active
@@ -3301,52 +3311,58 @@ function dropLegacyOverlayTablesFromGraphDb(projectRoot: string, vacuum: boolean
   if (!fs.existsSync(auditPath) || !fs.existsSync(legacyPath) || !hasLegacyOverlayTables(legacyPath)) return 0
   releaseStoreConnection(legacyPath, true)
   releaseStoreConnection(legacyPath, false)
-  try {
-    const { db } = createDatabase(legacyPath)
+  legacyOverlayProbeCache.delete(legacyPath)
+  const lock = new FileLock(path.join(path.dirname(legacyPath), "codegraph.lock"))
+  return lock.withLock(() => {
     try {
-      const tables = (
-        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%'").all() as Array<{ name: string }>
-      ).map((row) => row.name)
-      if (tables.length === 0) return 0
-      db.exec("PRAGMA foreign_keys = OFF")
+      const { db } = createDatabase(legacyPath)
       try {
-        db.transaction(() => {
-          for (const table of tables) {
-            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) continue
-            db.exec(`DROP TABLE IF EXISTS "${table}"`)
-          }
-          const extTables = new Set(
-            (
-              db
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('codegraph_storage_extension', 'codegraph_storage_extension_migration')")
-                .all() as Array<{ name: string }>
-            ).map((row) => row.name),
-          )
-          if (extTables.has("codegraph_storage_extension_migration")) {
-            db.prepare("DELETE FROM codegraph_storage_extension_migration WHERE extension_id = 'chimera'").run()
-          }
-          if (extTables.has("codegraph_storage_extension")) {
-            db.prepare("DELETE FROM codegraph_storage_extension WHERE id = 'chimera'").run()
-          }
-        })()
+        const tables = (
+          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%'").all() as Array<{ name: string }>
+        ).map((row) => row.name)
+        if (tables.length === 0) return 0
+        db.exec("PRAGMA foreign_keys = OFF")
+        try {
+          db.transaction(() => {
+            for (const table of tables) {
+              if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) continue
+              db.exec(`DROP TABLE IF EXISTS "${table}"`)
+            }
+            const extTables = new Set(
+              (
+                db
+                  .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('codegraph_storage_extension', 'codegraph_storage_extension_migration')")
+                  .all() as Array<{ name: string }>
+              ).map((row) => row.name),
+            )
+            if (extTables.has("codegraph_storage_extension_migration")) {
+              db.prepare("DELETE FROM codegraph_storage_extension_migration WHERE extension_id = 'chimera'").run()
+            }
+            if (extTables.has("codegraph_storage_extension")) {
+              db.prepare("DELETE FROM codegraph_storage_extension WHERE id = 'chimera'").run()
+            }
+          })()
+        } finally {
+          db.exec("PRAGMA foreign_keys = ON")
+        }
+        if (vacuum) {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+          db.exec("VACUUM")
+        }
+        return tables.length
       } finally {
-        db.exec("PRAGMA foreign_keys = ON")
+        try {
+          db.close()
+        } catch {
+          // ignore close errors during legacy cleanup
+        }
       }
-      if (vacuum) {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-        db.exec("VACUUM")
-      }
-      return tables.length
+    } catch {
+      return 0
     } finally {
-      try {
-        db.close()
-      } catch {
-        // ignore close errors during legacy cleanup
-      }
+      legacyOverlayProbeCache.delete(legacyPath)
     }
-  } catch {
-    return 0
-  }
+  })
 }
 
 export async function compactCommittedChangeEvidence(projectRoot: string, options: CommittedEvidenceCompactionOptions = {}): Promise<CommittedEvidenceCompactionResult> {

@@ -42,6 +42,7 @@
 
 import * as fs from 'fs';
 import * as net from 'net';
+import { isProcessAlive as osProcessAlive } from '../../util/process-alive';
 import * as path from 'path';
 import { MCPEngine } from './engine';
 import { MCPSession } from './session';
@@ -416,14 +417,7 @@ export function clearStaleDaemonLock(
  * mistake a live daemon for a dead one and clear its lock.
  */
 export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err: unknown) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === 'EPERM') return true; // exists, just not ours to signal
-    return false;
-  }
+  return osProcessAlive(pid);
 }
 
 function resolveIdleTimeoutMs(): number {

@@ -25,6 +25,7 @@ import type { SyncResult } from '../extraction';
 import type { CodeGraphSnapshot } from '../types';
 import { logDebug, logWarn } from '../errors';
 import { normalizePath } from '../utils';
+import { linuxInotifyDiagnostic } from '../../util/host-file-watch';
 import { watchDisabledReason } from './watch-policy';
 
 export type WatchEventKind = 'add' | 'change' | 'unlink';
@@ -147,6 +148,16 @@ export interface WatchOptions {
    * event so a sync can reconcile it.
    */
   isFileStateCurrent?: (relativePath: string) => boolean;
+  /**
+   * Optional shared host file event feed (returns an unsubscribe callback when a
+   * host watcher already covers `projectRoot`, avoiding duplicate inotify
+   * instances on Linux). Returns `null` when callers should fall back to
+   * chokidar directly.
+   */
+  externalFeed?: (
+    emit: (event: WatchEventKind, filePath: string) => void,
+    onFeedClosed: () => void,
+  ) => (() => void) | null;
 }
 
 /**
@@ -289,6 +300,8 @@ export class FileWatcher {
   private readonly onSyncError?: WatchOptions['onSyncError'];
   private readonly onDegraded?: WatchOptions['onDegraded'];
   private readonly isFileStateCurrent?: WatchOptions['isFileStateCurrent'];
+  private readonly externalFeed?: WatchOptions['externalFeed'];
+  private externalUnsub: (() => void) | null = null;
   private degradedReason: string | null = null;
   private syncFailureCount = 0;
   private retryBackoffMs = 0;
@@ -320,6 +333,7 @@ export class FileWatcher {
     this.onSyncError = options.onSyncError;
     this.onDegraded = options.onDegraded;
     this.isFileStateCurrent = options.isFileStateCurrent;
+    this.externalFeed = options.externalFeed;
     this.batchApi = batchApi;
   }
 
@@ -328,49 +342,50 @@ export class FileWatcher {
    * Returns true if watching started successfully, false otherwise.
    */
   start(): boolean {
-    if (this.watcher) return true; // Already watching
+    if (this.watcher || this.externalUnsub) return true; // Already watching
     this.stopped = false;
 
-    // Some environments make filesystem watching unusable — most notably
-    // WSL2 /mnt/ drives, where the underlying fs.watch calls block long
-    // enough to break MCP startup handshakes (issue #199). Skip watching
-    // there; callers fall back to manual `chimera sync` or git sync hooks.
     const disabledReason = watchDisabledReason(this.projectRoot);
     if (disabledReason) {
       logDebug('File watcher disabled', { reason: disabledReason, projectRoot: this.projectRoot });
       return false;
     }
 
-    // Reuse the indexer's ignore set so the watcher and indexer agree on scope.
-    // chokidar only registers an inotify watch on directories that pass this
-    // filter — that's the #276 fix.
     this.ignoreMatcher = buildDefaultIgnore(this.projectRoot);
     const rootReal = this.safeRealpath(this.projectRoot);
     this.visitedRealDirs = new Map(rootReal ? [[rootReal, this.projectRoot]] : []);
     const gitWatchPaths = this.watchGitHead ? this.resolveGitWatchPaths() : [];
     this.watchedGitRelPaths = new Set(gitWatchPaths.map((file) => normalizePath(path.relative(this.projectRoot, file))));
 
+    if (this.externalFeed) {
+      const unsub = this.externalFeed(
+        (kind, filePath) => {
+          this.handleWatchEvent(kind, filePath);
+        },
+        () => {
+          if (this.stopped) return;
+          this.externalUnsub = null;
+          this.startChokidar(gitWatchPaths);
+        },
+      );
+      if (unsub) {
+        this.externalUnsub = unsub;
+        this.chokidarReady = true;
+        for (const cb of this.readyWaiters.splice(0, this.readyWaiters.length)) cb();
+        logDebug('File watcher attached to shared host feed', { projectRoot: this.projectRoot, debounceMs: this.debounceMs });
+        return true;
+      }
+    }
+
+    return this.startChokidar(gitWatchPaths);
+  }
+
+  private startChokidar(gitWatchPaths: string[]): boolean {
     try {
       this.watcher = chokidar.watch([this.projectRoot, ...gitWatchPaths], {
-        // chokidar calls this for every path it encounters and only watches
-        // those that pass — so excluded trees (node_modules/, dist/, .git/, …)
-        // never get an inotify watch in the first place.
         ignored: (testPath: string, stats?: Stats) => this.shouldIgnore(testPath, stats),
       });
 
-      // Chokidar emits `add` for every pre-existing source file during its
-      // initial scan. Those events should still trigger the post-startup
-      // reconciling sync (preserving prior behavior), but they must NOT land
-      // in pendingFiles — otherwise every file in the project shows up as
-      // "edited but not indexed" on startup, which is the opposite of the
-      // signal #403 is supposed to provide. Flip the flag on chokidar's
-      // `ready` event; from then on, real edits populate pendingFiles.
-      //
-      // We also clear `pendingFiles` here as defense-in-depth: chokidar can
-      // emit late initial-scan `add` events via setImmediate AFTER the
-      // `ready` callback runs (observed under test-parallelism load).
-      // Clearing once at ready guarantees a clean baseline; real subsequent
-      // edits repopulate the set normally.
       this.watcher.on('ready', () => {
         this.chokidarReady = true;
         this.pendingEvents.clear();
@@ -378,91 +393,89 @@ export class FileWatcher {
         this.readyWaiters.length = 0;
       });
 
-      // chokidar emits 'all' for every event type; we only sync source files.
       this.watcher.on('all', (event: string, filePath: string) => {
-        if (this.stopped) return;
-
-        // Directory topology events carry no syncable file of their own. A
-        // removal owes a full reconcile — its files' nodes must disappear
-        // even when chokidar delivered no per-file unlink (upstream #1964).
-        if (event === 'unlinkDir' || event === 'addDir') {
-          const relDir = normalizePath(path.relative(this.projectRoot, filePath));
-          if (relDir && relDir !== '.' && !this.isAlwaysIgnored(relDir) &&
-              (!this.ignoreMatcher || !this.ignoreMatcher.ignores(relDir + '/'))) {
-            if (event === 'unlinkDir') this.needsFullScan = true;
-            this.scheduleSync();
-          }
-          return;
-        }
-
-        const kind = normalizeWatchEvent(event);
-        if (!kind) return;
-
-        const normalized = normalizePath(path.relative(this.projectRoot, filePath));
-        const source: WatchEventSource = this.watchedGitRelPaths.has(normalized) ? 'git' : 'filesystem';
-
-        // Defense in depth: `ignored` should already keep these out, but events
-        // can still arrive during setup or via symlink traversal.
-        if (source !== 'git' && this.isAlwaysIgnored(normalized)) return;
-        if (source !== 'git' && !this.includeNonSource && !isSourceFile(normalized)) return;
-
-        // Windows access-only notifications (#1451, upstream #2050): a read
-        // updates NTFS atime and libuv reports it as an ordinary change. If
-        // the indexed size/mtime still match the file on disk, the event is
-        // noise. Only applied to 'change' — unlink/add must always reach
-        // sync. Fail-open: a throwing guard keeps the event.
-        if (kind === 'change' && this.isFileStateCurrent) {
-          try {
-            if (this.isFileStateCurrent(normalized)) {
-              logDebug('Ignoring file event with unchanged indexed metadata', { file: normalized });
-              return;
-            }
-          } catch (error) {
-            logDebug('Could not verify file event metadata; treating it as a change', {
-              file: normalized,
-              error: String(error),
-            });
-          }
-        }
-
-        logDebug('File change detected', { file: normalized });
-        // Only track events from after chokidar's initial scan as pending
-        // edits — pre-existing files on disk are already represented by
-        // (or about to be reconciled by) the index, not a user edit.
-        if (this.chokidarReady) {
-          const now = Date.now();
-          const existing = this.pendingEvents.get(normalized);
-          this.pendingEvents.set(normalized, {
-            event: kind,
-            source,
-            firstSeenMs: existing?.firstSeenMs ?? now,
-            lastSeenMs: now,
-          });
-        }
-        this.scheduleSync();
+        this.handleWatchEvent(event, filePath);
       });
 
-      // Handle watcher errors gracefully — don't crash, the user can restart.
       this.watcher.on('error', (err: unknown) => {
         const code = (err as { code?: string })?.code ?? '';
+        const hint = linuxInotifyDiagnostic(err);
         if (code === 'EMFILE' || code === 'ENFILE' || /too many open files/i.test(String(err))) {
-          this.degrade(`watcher resource exhaustion (${code}) — automatic sync disabled`);
+          const reason = `watcher resource exhaustion (${code}) — automatic sync disabled${hint ? ` (${hint})` : ''}`;
+          this.degrade(reason);
           return;
         }
         if (code === 'ENOSPC') {
-          logWarn('File watcher: inotify watch limit reached — some directories are not watched', { error: String(err) });
+          logWarn('File watcher: inotify watch limit reached — some directories are not watched', {
+            error: String(err),
+            ...(hint ? { hint } : {}),
+          });
           return;
         }
-        logWarn('File watcher error', { error: String(err) });
+        logWarn('File watcher error', { error: String(err), ...(hint ? { hint } : {}) });
       });
 
       logDebug('File watcher started', { projectRoot: this.projectRoot, debounceMs: this.debounceMs });
       return true;
     } catch (err) {
-      // Watcher setup failed (e.g., permission denied, missing directory).
-      logWarn('Could not start file watcher', { error: String(err) });
+      const hint = linuxInotifyDiagnostic(err);
+      logWarn('Could not start file watcher', { error: String(err), ...(hint ? { hint } : {}) });
       return false;
     }
+  }
+
+  private handleWatchEvent(event: string, filePath: string): void {
+    if (this.stopped) return;
+
+    if (event === 'unlinkDir' || event === 'addDir') {
+      const relDir = normalizePath(path.relative(this.projectRoot, filePath));
+      if (
+        relDir &&
+        relDir !== '.' &&
+        !this.isAlwaysIgnored(relDir) &&
+        (!this.ignoreMatcher || !this.ignoreMatcher.ignores(relDir + '/'))
+      ) {
+        if (event === 'unlinkDir') this.needsFullScan = true;
+        this.scheduleSync();
+      }
+      return;
+    }
+
+    const kind = normalizeWatchEvent(event);
+    if (!kind) return;
+
+    const normalized = normalizePath(path.relative(this.projectRoot, filePath));
+    const source: WatchEventSource = this.watchedGitRelPaths.has(normalized) ? 'git' : 'filesystem';
+
+    if (source !== 'git' && this.isAlwaysIgnored(normalized)) return;
+    if (source !== 'git' && !this.includeNonSource && !isSourceFile(normalized)) return;
+
+    if (kind === 'change' && this.isFileStateCurrent) {
+      try {
+        if (this.isFileStateCurrent(normalized)) {
+          logDebug('Ignoring file event with unchanged indexed metadata', { file: normalized });
+          return;
+        }
+      } catch (error) {
+        logDebug('Could not verify file event metadata; treating it as a change', {
+          file: normalized,
+          error: String(error),
+        });
+      }
+    }
+
+    logDebug('File change detected', { file: normalized });
+    if (this.chokidarReady) {
+      const now = Date.now();
+      const existing = this.pendingEvents.get(normalized);
+      this.pendingEvents.set(normalized, {
+        event: kind,
+        source,
+        firstSeenMs: existing?.firstSeenMs ?? now,
+        lastSeenMs: now,
+      });
+    }
+    this.scheduleSync();
   }
 
   /** Our own dirs are always ignored, regardless of .gitignore. */
@@ -531,6 +544,10 @@ export class FileWatcher {
     const waiters = this.readyWaiters.splice(0, this.readyWaiters.length);
     for (const cb of waiters) cb();
 
+    const unsub = this.externalUnsub;
+    this.externalUnsub = null;
+    if (unsub) unsub();
+
     const watcher = this.watcher;
     this.watcher = null;
 
@@ -548,7 +565,7 @@ export class FileWatcher {
    * Whether the watcher is currently active.
    */
   isActive(): boolean {
-    return this.watcher !== null && !this.stopped;
+    return (this.watcher !== null || this.externalUnsub !== null) && !this.stopped;
   }
 
   private resolveGitWatchPaths(): string[] {

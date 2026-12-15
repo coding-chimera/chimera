@@ -23,6 +23,7 @@ import { TOOL_MUTATION_PREDESIGN_REQUIRED } from "./guidance"
 import { EditIntentClaims } from "./edit-intent"
 import { ReadOnlyPool, type ReadOnlyLease } from "./read-only-pool"
 import { busyGraphWriter, closeGraphWriter, drainGraphWriter } from "@/graph/worker"
+import { HostFileWatch } from "@/util/host-file-watch"
 
 type ShadowOracleRecorder = (input: {
   projectID: string
@@ -864,6 +865,10 @@ function startFilesystemWatcher(state: ProjectGraphState) {
     autoSync: false,
     includeNonSource: true,
     watchGitHead: true,
+    externalFeed: (emit, onFeedClosed) =>
+      HostFileWatch.subscribe(state.projectRoot, (evt) => emit(evt.event, evt.file), {
+        onRootClosed: onFeedClosed,
+      }),
     onBatch: async (batch, api) => {
       if (batch.files.length === 0) return api.sync()
 

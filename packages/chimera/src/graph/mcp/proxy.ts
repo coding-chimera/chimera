@@ -20,6 +20,7 @@
 
 import * as fs from 'fs';
 import * as net from 'net';
+import { isProcessAlive } from '../../util/process-alive';
 import { HOST_PPID_ENV } from '../extraction/wasm-runtime-flags';
 import { DaemonHello, MAX_HELLO_LINE_BYTES } from './daemon';
 import { CodeGraphPackageVersion } from './version';
@@ -431,12 +432,5 @@ function parseHostPpid(raw: string | undefined): number | null {
 }
 
 function isProcessAliveLocal(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err: unknown) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === 'EPERM') return true;
-    return false;
-  }
+  return isProcessAlive(pid);
 }
