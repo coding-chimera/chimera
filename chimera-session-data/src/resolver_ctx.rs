@@ -159,7 +159,7 @@ use napi_derive::napi;
 use regex::Regex;
 use rusqlite::Connection;
 
-use crate::buffers::NONE;
+use crate::graph_kinds::NONE;
 use crate::store::{StoreHandle, STORE_NODE_ROW_SIZE};
 
 /// Ctx wire ABI — independent numbering from KERNEL_ABI_VERSION and
@@ -1472,7 +1472,7 @@ impl CtxHandle {
     }
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_contract_info() -> CtxContractInfo {
     CtxContractInfo {
         ctx_abi: CTX_ABI_VERSION as u32,
@@ -1519,7 +1519,7 @@ pub fn ctx_contract_info() -> CtxContractInfo {
 /// and commit-generation counter, then opens its OWN read connection (WAL —
 /// readers never block the store writer). Fails when the store handle is
 /// closed.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_open(store: &StoreHandle, project_root: String) -> Result<CtxHandle> {
     let conn = CtxConn::open(store, project_root)?;
     Ok(CtxHandle { inner: Mutex::new(conn), poisoned: AtomicBool::new(false) })
@@ -1528,7 +1528,7 @@ pub fn ctx_open(store: &StoreHandle, project_root: String) -> Result<CtxHandle> 
 /// warmCaches parity: rebuild knownFiles/knownNames NOW (before a resolveAll
 /// run) instead of lazily on first membership query. No-op when the
 /// generation is unchanged and the indexes are already built.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_warm(handle: &CtxHandle) -> Result<()> {
     handle.with(|c| c.warm())
 }
@@ -1538,7 +1538,7 @@ pub fn ctx_warm(handle: &CtxHandle) -> Result<()> {
 /// the local epoch so the next entry point drops every cache and rebuilds
 /// the indexes. ALSO use this after `store` writes performed on a DIFFERENT
 /// StoreHandle over the same db file.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_invalidate(handle: &CtxHandle) -> Result<()> {
     handle.with(|c| {
         c.clear_caches();
@@ -1554,7 +1554,7 @@ pub fn ctx_invalidate(handle: &CtxHandle) -> Result<()> {
 /// Deterministic release (R1 no-unpaired-resources): drops the read
 /// connection and every cache IN PLACE. Later calls fail with "ctx handle is
 /// closed"; a double close is an error the TS side treats as benign.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_close(handle: &CtxHandle) -> Result<()> {
     handle.with(|c| {
         let conn = c.conn.take().ok_or_else(closed_err)?;
@@ -1565,7 +1565,7 @@ pub fn ctx_close(handle: &CtxHandle) -> Result<()> {
 }
 
 /// getProjectRoot (resolution/index.ts:341).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_project_root(handle: &CtxHandle) -> Result<String> {
     handle.with(|c| Ok(c.project_root.clone()))
 }
@@ -1716,41 +1716,41 @@ fn re_exports_core(c: &mut CtxConn, paths: &[String], languages: &[String]) -> R
 /// Batch getNodesByName — ONE group per requested name, REQUEST ORDER, each
 /// group `ORDER BY file_path, start_line, id` (CG-33 load-bearing; `id` tail
 /// per upstream #2033). Backed by the nameCache LRU.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_nodes_by_names(handle: &CtxHandle, names: Vec<String>) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(nodes_batch_core(c, &names, NodeQuery::ByName)?))
 }
 
 /// Batch getNodesByQualifiedName (qualifiedNameCache LRU; canonical order —
 /// queries.ts parity, upstream #2033).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_nodes_by_qualified_names(handle: &CtxHandle, qualified_names: Vec<String>) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(nodes_batch_core(c, &qualified_names, NodeQuery::ByQualifiedName)?))
 }
 
 /// Batch getNodesByLowerName (lowerNameCache LRU; SQLite ASCII lower() on
 /// both sides — queries.ts:1172-1180).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_nodes_by_lower_names(handle: &CtxHandle, names: Vec<String>) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(nodes_batch_core(c, &names, NodeQuery::ByLowerName)?))
 }
 
 /// Batch getNodesInFile (nodeCache LRU; `ORDER BY start_line, id`).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_nodes_in_files(handle: &CtxHandle, file_paths: Vec<String>) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(nodes_batch_core(c, &file_paths, NodeQuery::InFile)?))
 }
 
 /// Single getNodesByKind — deliberately UNCACHED (TS parity :302-304: a full
 /// kind scan can be huge; a cache entry would pin it). Single group.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_nodes_by_kind(handle: &CtxHandle, kind: String) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(nodes_by_kind_core(c, &kind)?))
 }
 
 /// Single getNodeById — QueryBuilder nodeCache parity (LRU 1000, misses not
 /// cached). One group of 0..1 nodes: an EMPTY group is the `undefined` miss.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_node_by_id(handle: &CtxHandle, id: String) -> Result<CtxNodesOut> {
     handle.with(|c| split_nodes(node_by_id_core(c, &id)?))
 }
@@ -1759,19 +1759,19 @@ pub fn ctx_get_node_by_id(handle: &CtxHandle, id: String) -> Result<CtxNodesOut>
 /// pre-filter stays TS (R3c moves it in); this replaces the JS full-DB string
 /// Set. Builds the index on demand, generation-invalidated. One bool per
 /// input name, INPUT ORDER.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_has_names(handle: &CtxHandle, names: Vec<String>) -> Result<Vec<bool>> {
     handle.with(|c| has_names_core(c, &names))
 }
 
 /// getAllFilePaths (single group, `ORDER BY path`).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_all_files(handle: &CtxHandle) -> Result<CtxStringsOut> {
     handle.with(|c| split_strings(all_files_core(c)?))
 }
 
 /// getAllNodeNames (`SELECT DISTINCT name FROM nodes`, single group).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_all_node_names(handle: &CtxHandle) -> Result<CtxStringsOut> {
     handle.with(|c| split_strings(all_node_names_core(c)?))
 }
@@ -1779,21 +1779,21 @@ pub fn ctx_get_all_node_names(handle: &CtxHandle) -> Result<CtxStringsOut> {
 /// Batch readFile — Rust reads the fs directly (project_root + Node
 /// path.join/normalize port). One group per path; a group holding ONE ABSENT
 /// str row is the `null` outcome (failures are fileCache-cached like TS).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_read_files(handle: &CtxHandle, file_paths: Vec<String>) -> Result<CtxStringsOut> {
     handle.with(|c| split_strings(read_files_core(c, &file_paths)?))
 }
 
 /// Batch getFileLines — one group per path, `content.split('\n')` parity.
 /// An EMPTY group is the unreadable-file `[]` (not lines-cached, TS parity).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_file_lines(handle: &CtxHandle, file_paths: Vec<String>) -> Result<CtxStringsOut> {
     handle.with(|c| split_strings(file_lines_core(c, &file_paths)?))
 }
 
 /// Batch fileExists — knownFiles membership (raw + `\`→`/` normalized) then
 /// the fs.existsSync port. One bool per path, INPUT ORDER.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_file_exists(handle: &CtxHandle, file_paths: Vec<String>) -> Result<Vec<bool>> {
     handle.with(|c| file_exists_core(c, &file_paths))
 }
@@ -1801,7 +1801,7 @@ pub fn ctx_file_exists(handle: &CtxHandle, file_paths: Vec<String>) -> Result<Ve
 /// Batch listDirectories — one group per relative path ('.'/'' = project
 /// root). Errors → EMPTY group (TS [] parity). Order: lexical (declared in
 /// the contract semantics; JS readdir order is platform-dependent).
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_list_directories(handle: &CtxHandle, relative_paths: Vec<String>) -> Result<CtxStringsOut> {
     handle.with(|c| split_strings(list_directories_core(c, &relative_paths)?))
 }
@@ -1810,13 +1810,13 @@ pub fn ctx_list_directories(handle: &CtxHandle, relative_paths: Vec<String>) -> 
 /// with languages[i]; languages shorter than paths reuses its LAST element).
 /// Cache key is the PATH ONLY (TS quirk). The extraction itself is the
 /// import-resolver.ts regex-walker port.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_import_mappings(handle: &CtxHandle, paths: Vec<String>, languages: Vec<String>) -> Result<CtxImportMappingsOut> {
     handle.with(|c| split_mappings(import_mappings_core(c, &paths, &languages)?))
 }
 
 /// Batch getReExports — same pair semantics as ctx_get_import_mappings.
-#[napi]
+#[napi(catch_unwind)]
 pub fn ctx_get_re_exports(handle: &CtxHandle, paths: Vec<String>, languages: Vec<String>) -> Result<CtxReExportsOut> {
     handle.with(|c| split_reexports(re_exports_core(c, &paths, &languages)?))
 }

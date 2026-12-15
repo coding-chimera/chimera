@@ -48,20 +48,9 @@ mod nix;
 mod objc;
 mod rlang;
 mod ruby;
-mod resolver_ctx;
-// R3c: internal resolution strategy tree (name-matcher + resolveOne). Since
-// R3c-2 the module is LIVE code: it exports `#[napi] pub fn resolve_batch`
-// (one boundary crossing per ref batch, ResolveBuffers in /
-// ResolveBuffersOut persist-plan wire face). The allow stays because parts
-// of the ported strategy tree are still compiler-dead outside tests —
-// wire-layout row-size constants (RESOLVE_*_ROW_SIZE, doc/test anchors) and
-// a few ported matcher fields — verified via cargo check 2026-10-20.
-#[allow(dead_code)]
-mod resolver;
 mod rustlang;
 mod scala;
 mod stack;
-mod store;
 mod swift;
 mod textutil;
 mod python;

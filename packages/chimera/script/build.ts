@@ -174,6 +174,14 @@ async function copySessionDataPrebuild(targetBinDir: string, target: NpmPlatform
     "chimera-session-data.node",
   )
   if (!fs.existsSync(source)) {
+    const requireNative =
+      (Script.release || process.env.CI === "true" || process.env.CHIMERA_REQUIRE_SESSION_DATA_PREBUILD === "1") &&
+      process.env.CHIMERA_ALLOW_MISSING_SESSION_DATA_PREBUILD !== "1"
+    if (requireNative) {
+      throw new Error(
+        `session-data: required native SQLite engine prebuild missing for ${platformDir} (${path.relative(dir, source)})`,
+      )
+    }
     console.warn(
       `session-data: no prebuild for ${platformDir} (${path.relative(dir, source)}) — shipping without native session data; legacy TS session store fallback applies`,
     )

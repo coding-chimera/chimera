@@ -1,5 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import { drizzle } from "drizzle-orm/node-sqlite"
+import { classifyCoreSqliteFilesystem, coreSqliteEngineMode, openCoreBridgeNode } from "./engine-addon"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
@@ -148,15 +149,22 @@ const nativeLayer = (config: Config) =>
   Layer.effect(
     Sqlite.Native,
     Effect.gen(function* () {
-      const native = new DatabaseSync(config.filename, {
-        readOnly: config.readonly,
-        timeout: config.timeout,
-        allowExtension: config.allowExtension,
-        enableForeignKeyConstraints: true,
-        open: true,
-      })
+      const native =
+        coreSqliteEngineMode() === "native"
+          ? (openCoreBridgeNode(config) as unknown as DatabaseSync)
+          : new DatabaseSync(config.filename, {
+              readOnly: config.readonly,
+              timeout: config.timeout,
+              allowExtension: config.allowExtension,
+              enableForeignKeyConstraints: true,
+              open: true,
+            })
       yield* Effect.addFinalizer(() => Effect.sync(() => native.close()))
-      if (config.disableWAL !== true && config.readonly !== true) native.exec("PRAGMA journal_mode = WAL;")
+      const policy = classifyCoreSqliteFilesystem(config.filename)
+      if (!policy.allowMmap) native.exec("PRAGMA mmap_size = 0;")
+      if (config.disableWAL !== true && config.readonly !== true) {
+        native.exec(`PRAGMA journal_mode = ${policy.journalMode};`)
+      }
       return native
     }),
   )

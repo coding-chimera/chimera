@@ -1019,9 +1019,11 @@ program
       console.log(`  DB Size:   ${(stats.dbSizeBytes / 1024 / 1024).toFixed(2)} MB`);
       // Surface the active SQLite backend (runtime built-in real SQLite, full
       // WAL + FTS5, no native build).
-      const backendLabel = backend === 'bun-sqlite'
-        ? chalk.green(`bun:sqlite ${getGlyphs().dash} Bun built-in (full WAL)`)
-        : chalk.green(`node:sqlite ${getGlyphs().dash} Node built-in (full WAL)`);
+      const backendLabel = backend === 'rust-sqlite'
+        ? chalk.green(`rust:sqlite ${getGlyphs().dash} chimera-session-data bundled (full WAL)`)
+        : backend === 'bun-sqlite'
+          ? chalk.green(`bun:sqlite ${getGlyphs().dash} Bun built-in (full WAL)`)
+          : chalk.green(`node:sqlite ${getGlyphs().dash} Node built-in (full WAL)`);
       console.log(`  Backend:   ${backendLabel}`);
       // Effective journal mode: 'wal' means concurrent reads never block on a
       // writer; anything else means they can ("database is locked"). The active

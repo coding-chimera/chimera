@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import CodeGraph from '../../src/graph';
+import { sqliteEngineMode } from '../../src/sqlite-engine/addon';
 
 let nodeSqliteAvailable = false;
 try {
@@ -52,8 +53,8 @@ describe.skipIf(!nodeSqliteAvailable)('node:sqlite backend — real index + quer
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it.skipIf(isBunRuntime)('uses the node:sqlite backend', () => {
-    expect(cg.getBackend()).toBe('node-sqlite');
+  it.skipIf(isBunRuntime && sqliteEngineMode() !== 'native')('uses the active SQLite backend', () => {
+    expect(cg.getBackend()).toBe(sqliteEngineMode() === 'native' ? 'rust-sqlite' : 'node-sqlite');
   });
 
   it('runs in WAL mode — the whole reason it beats the wasm fallback', () => {

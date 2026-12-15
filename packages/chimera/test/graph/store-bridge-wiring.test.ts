@@ -35,10 +35,10 @@ import type { StoreModule } from '../../src/graph/store/loader';
 const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..');
 const prebuildPath = path.join(
   repoRoot,
-  'codegraph-kernel',
+  'chimera-session-data',
   'prebuilds',
   `${process.platform}-${process.arch}`,
-  'codegraph-kernel.node'
+  'chimera-session-data.node'
 );
 const storePrebuildAvailable = (() => {
   if (!fs.existsSync(prebuildPath)) return false;

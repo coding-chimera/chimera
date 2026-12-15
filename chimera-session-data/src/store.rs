@@ -208,7 +208,7 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rusqlite::{CachedStatement, Connection, OptionalExtension};
 
-use crate::buffers::{EDGE_KINDS, NODE_KINDS, NONE};
+use crate::graph_kinds::{EDGE_KINDS, NODE_KINDS, NONE};
 
 /// Store wire ABI — independent of KERNEL_ABI_VERSION (new handshake per the
 /// R3a contract; TS loader verifies equality, not ordering).
@@ -1178,9 +1178,10 @@ impl StoreConn {
         // Core of db/index.ts configureConnection — the correctness-relevant
         // pragmas. cache_size/mmap/temp_store tuning stays TS-owned (they are
         // performance knobs with no semantic effect on stored rows).
+        let policy = crate::fs_policy::classify_db_filesystem(db_path);
         conn.pragma_update(None, "busy_timeout", 5000).map_err(err)?;
         conn.pragma_update(None, "foreign_keys", "ON").map_err(err)?;
-        conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
+        conn.pragma_update(None, "journal_mode", policy.journal_mode).map_err(err)?;
         conn.pragma_update(None, "synchronous", "NORMAL").map_err(err)?;
         // Fail fast on an uninitialized DB: the store never creates schema
         // (TS owns schema.sql + migrations), and writing into a bare file
@@ -1377,7 +1378,7 @@ impl StoreHandle {
     }
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_contract_info() -> StoreContractInfo {
     StoreContractInfo {
         abi_version: STORE_ABI_VERSION as u32,
@@ -1392,7 +1393,7 @@ pub fn store_contract_info() -> StoreContractInfo {
 /// (db/index.ts open path). Pragmas mirror configureConnection's
 /// correctness core: busy_timeout=5000, foreign_keys=ON, journal_mode=WAL,
 /// synchronous=NORMAL.
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_open(db_path: String) -> Result<StoreHandle> {
     let conn = StoreConn::open(&db_path)?;
     Ok(StoreHandle { inner: Mutex::new(conn), poisoned: AtomicBool::new(false) })
@@ -1475,30 +1476,30 @@ pub(crate) fn commit_batch_core(c: &mut StoreConn, b: RawBufs) -> Result<(Stats,
     Ok((stats, c.wal_pages()))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_insert_nodes(handle: &StoreHandle, batch: StoreBuffers) -> Result<u32> {
     let b = RawBufs { meta: batch.meta.as_ref(), nodes: batch.nodes.as_ref(), edges: batch.edges.as_ref(), refs: batch.refs.as_ref(), arena: batch.arena.as_ref() };
     handle.with_conn(|c| insert_nodes_core(c, b))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_insert_edges(handle: &StoreHandle, batch: StoreBuffers) -> Result<u32> {
     let b = RawBufs { meta: batch.meta.as_ref(), nodes: batch.nodes.as_ref(), edges: batch.edges.as_ref(), refs: batch.refs.as_ref(), arena: batch.arena.as_ref() };
     handle.with_conn(|c| insert_edges_core(c, b))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_insert_refs(handle: &StoreHandle, batch: StoreBuffers) -> Result<u32> {
     let b = RawBufs { meta: batch.meta.as_ref(), nodes: batch.nodes.as_ref(), edges: batch.edges.as_ref(), refs: batch.refs.as_ref(), arena: batch.arena.as_ref() };
     handle.with_conn(|c| insert_refs_core(c, b))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_delete_file(handle: &StoreHandle, path: String) -> Result<()> {
     handle.with_conn(|c| delete_file_core(c, &path))
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_commit_batch(handle: &StoreHandle, ops: StoreBuffers) -> Result<StoreWriteStats> {
     let started = Instant::now();
     let b = RawBufs { meta: ops.meta.as_ref(), nodes: ops.nodes.as_ref(), edges: ops.edges.as_ref(), refs: ops.refs.as_ref(), arena: ops.arena.as_ref() };
@@ -1516,7 +1517,7 @@ pub fn store_commit_batch(handle: &StoreHandle, ops: StoreBuffers) -> Result<Sto
 /// (live() false → callers stay on the TS arm); the JS GC finalizer remains
 /// only the crash fallback. Idempotence: a second close is an error the TS
 /// side treats as benign.
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_close(handle: &StoreHandle) -> Result<()> {
     handle.with_conn(|c| {
         let conn = c.conn.take().ok_or_else(closed_err)?;
@@ -1532,7 +1533,7 @@ pub fn store_close(handle: &StoreHandle) -> Result<()> {
 /// connection's default (1000 pages) keeps folding the WAL underneath the
 /// valve and the deferred-checkpoint shape is silently lost when the store
 /// bridge is attached. Performance knob only — no effect on stored rows.
-#[napi]
+#[napi(catch_unwind)]
 pub fn store_set_wal_autocheckpoint(handle: &StoreHandle, pages: u32) -> Result<()> {
     handle.with_conn(|c| c.conn()?.pragma_update(None, "wal_autocheckpoint", pages).map_err(err))
 }

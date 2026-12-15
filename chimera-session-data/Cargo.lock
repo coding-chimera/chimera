@@ -67,9 +67,11 @@ name = "chimera-session-data"
 version = "0.1.0"
 dependencies = [
  "chimera-schedule-core",
+ "libc",
  "napi",
  "napi-build",
  "napi-derive",
+ "regex",
  "rusqlite",
  "serde_json",
  "sha2",

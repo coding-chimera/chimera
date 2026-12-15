@@ -3430,9 +3430,11 @@ export class ToolHandler {
     // WAL + FTS5, no native build).
     const backend = cg.getBackend();
     lines.push(
-      backend === 'bun-sqlite'
-        ? `**Backend:** bun:sqlite (Bun built-in) — full WAL + FTS5`
-        : `**Backend:** node:sqlite (Node built-in) — full WAL + FTS5`
+      backend === 'rust-sqlite'
+        ? `**Backend:** rust:sqlite (chimera-session-data bundled) — full WAL + FTS5`
+        : backend === 'bun-sqlite'
+          ? `**Backend:** bun:sqlite (Bun built-in) — full WAL + FTS5`
+          : `**Backend:** node:sqlite (Node built-in) — full WAL + FTS5`
     );
 
     // Effective journal mode. 'wal' ⇒ concurrent reads never block on a writer;

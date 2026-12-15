@@ -271,9 +271,7 @@ jobs:
   session-data-prebuild:
     name: session-data-prebuild ${{ matrix.settings.platform }}
     runs-on: ${{ matrix.settings.host }}
-    # Optional release cargo: affected packages ship without the addon and
-    # retain the legacy TypeScript session store when a leg is unavailable.
-    continue-on-error: true
+    # Mandatory native SQLite engine addon across release legs.
     if: github.repository == 'coding-chimera/chimera'
     timeout-minutes: 45
     strategy:

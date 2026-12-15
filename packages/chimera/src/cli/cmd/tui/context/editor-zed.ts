@@ -1,4 +1,5 @@
-import { Database } from "bun:sqlite"
+import { openRaw } from "#db"
+import type { BridgeClient } from "@/sqlite-engine/bridge"
 import os from "node:os"
 import path from "node:path"
 import z from "zod"
@@ -85,9 +86,9 @@ export async function resolveZedSelection(dbPath: string, cwd = process.cwd()): 
 }
 
 function queryZedActiveEditor(dbPath: string, cwd: string) {
-  let db: Database | undefined
+  let db: BridgeClient | undefined
   try {
-    db = new Database(dbPath, { readonly: true })
+    db = openRaw(dbPath, { readonly: true })
     const raw = db
       .query(
         `select
@@ -129,9 +130,9 @@ function queryZedActiveEditor(dbPath: string, cwd: string) {
 }
 
 function queryZedEditorSelections(dbPath: string, row: ZedActiveEditorRow) {
-  let db: Database | undefined
+  let db: BridgeClient | undefined
   try {
-    db = new Database(dbPath, { readonly: true })
+    db = openRaw(dbPath, { readonly: true })
     const raw = db
       .query(
         `select
@@ -157,9 +158,9 @@ function queryZedEditorSelections(dbPath: string, row: ZedActiveEditorRow) {
 }
 
 function queryZedEditorContents(dbPath: string, row: ZedActiveEditorRow) {
-  let db: Database | undefined
+  let db: BridgeClient | undefined
   try {
-    db = new Database(dbPath, { readonly: true })
+    db = openRaw(dbPath, { readonly: true })
     const parsed = ZedEditorContentsSchema.safeParse(
       db
         .query(

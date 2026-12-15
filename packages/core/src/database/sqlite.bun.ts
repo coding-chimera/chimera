@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
+import { classifyCoreSqliteFilesystem, coreSqliteEngineMode, openCoreBridgeBun } from "./engine-addon"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
@@ -155,13 +156,20 @@ const nativeLayer = (config: Config) =>
   Layer.effect(
     Sqlite.Native,
     Effect.gen(function* () {
-      const native = new Database(config.filename, {
-        readonly: config.readonly,
-        readwrite: config.readwrite ?? true,
-        create: config.create ?? true,
-      })
+      const native =
+        coreSqliteEngineMode() === "native"
+          ? (openCoreBridgeBun(config) as unknown as Database)
+          : new Database(config.filename, {
+              readonly: config.readonly,
+              readwrite: config.readwrite ?? true,
+              create: config.create ?? true,
+            })
       yield* Effect.addFinalizer(() => Effect.sync(() => native.close()))
-      if (config.disableWAL !== true) native.run("PRAGMA journal_mode = WAL;")
+      const policy = classifyCoreSqliteFilesystem(config.filename)
+      if (!policy.allowMmap) native.run("PRAGMA mmap_size = 0;")
+      if (config.disableWAL !== true && config.readonly !== true) {
+        native.run(`PRAGMA journal_mode = ${policy.journalMode};`)
+      }
       return native
     }),
   )

@@ -143,7 +143,7 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use regex::Regex;
 
-use crate::buffers::NONE;
+use crate::graph_kinds::NONE;
 use crate::resolver_ctx::{
     js_trim, put_opt_str, put_str, push_str_ref, push_u32, CtxConn, CtxHandle, CtxNode,
     ImportMapping, Lru, ReExport, S,
@@ -6848,7 +6848,7 @@ pub struct ResolveContractInfo {
     pub edge_row_size: u32,
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn resolve_contract_info() -> ResolveContractInfo {
     let rank = [
         ResolvedBy::Import,
@@ -6916,7 +6916,7 @@ impl ResolveHandle {
 
 /// Open a batch session against a live ctx handle (Resolver::new snapshots
 /// the ctx invalidation key; memos auto-drop when it moves).
-#[napi]
+#[napi(catch_unwind)]
 pub fn resolve_open(ctx: &CtxHandle) -> Result<ResolveHandle> {
     ctx.with(|c| {
         Ok(ResolveHandle {
@@ -6930,7 +6930,7 @@ pub fn resolve_open(ctx: &CtxHandle) -> Result<ResolveHandle> {
 /// Deterministic release — the TS ResolveBridge closes this BEFORE
 /// CtxBridge.close() (the R1 pairing discipline). Idempotent; the handle
 /// rejects every call afterwards.
-#[napi]
+#[napi(catch_unwind)]
 pub fn resolve_close(handle: &ResolveHandle) -> Result<()> {
     handle.closed.store(true, Ordering::Relaxed);
     Ok(())
@@ -6962,7 +6962,7 @@ pub struct ResolveBuffersOut {
 /// vocabulary unchanged). Thread discipline v1: synchronous on the caller's
 /// thread (the recorded R3 §2 amendment — same posture as the store/ctx
 /// bridges); worker-thread migration is the shared follow-up.
-#[napi]
+#[napi(catch_unwind)]
 pub fn resolve_batch(
     ctx: &CtxHandle,
     handle: &ResolveHandle,

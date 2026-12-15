@@ -73,7 +73,7 @@ use std::sync::Mutex;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use rusqlite::types::{ToSqlOutput, ValueRef};
-use rusqlite::{Connection, ToSql};
+use rusqlite::{Connection, OpenFlags, ToSql};
 
 /// Bridge wire ABI — verified for EQUALITY by the TS loader (independent
 /// numbering, the STORE_ABI_VERSION posture).
@@ -94,6 +94,10 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "transaction",
     "pragma",
     "close",
+    "open-flags",
+    "safe-integers",
+    "prepare-check",
+    "epoch-lock",
     // Optional packed read wire (sqliteBridgeAllPacked/ValuesPacked). NOT in
     // the TS BRIDGE_REQUIRED_CAPABILITIES: an older binary without it is
     // still contract-valid and the TS side falls back to the object path.
@@ -284,6 +288,28 @@ impl BridgeConn {
         Ok(BridgeConn { conn: Some(conn), txn_depth: 0 })
     }
 
+    pub(crate) fn open_with_flags(path: &str, read_only: bool, create: bool) -> Result<Self> {
+        let flags = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else if create {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        };
+        let conn = Connection::open_with_flags(path, flags).map_err(err)?;
+        conn.set_prepared_statement_cache_capacity(BRIDGE_PREPARE_CACHE_LIMIT);
+        Ok(BridgeConn { conn: Some(conn), txn_depth: 0 })
+    }
+
+    pub(crate) fn prepare_check(&self, sql: &str) -> Result<()> {
+        let conn = self.conn()?;
+        let _stmt = prepare_first(conn, sql).map_err(err)?;
+        Ok(())
+    }
+
     pub(crate) fn exec(&self, sql: &str) -> Result<()> {
         self.conn()?.execute_batch(sql).map_err(err)
     }
@@ -291,6 +317,9 @@ impl BridgeConn {
     /// Bind decoded params onto a prepared statement (raw-bind discipline:
     /// ALL parameters bound via raw_bind_parameter + raw_query/raw_execute).
     fn bind_all(stmt: &mut rusqlite::CachedStatement<'_>, params: &[ParamValue]) -> rusqlite::Result<()> {
+        // Cached statements keep previous bindings unless cleared first; clearing
+        // prevents optional omitted @named bindings from leaking across invocations.
+        stmt.clear_bindings();
         // bun convention: one plain-object argument = named-parameter map.
         if let [ParamValue::Named(entries)] = params {
             for (name, value) in entries {
@@ -428,18 +457,23 @@ impl BridgeConn {
 
     pub(crate) fn txn_rollback(&mut self) -> Result<()> {
         if self.txn_depth == 0 {
-            return Err(Error::from_reason("sqlite bridge: rollback outside a transaction"));
+            let conn = self.conn()?;
+            if conn.is_autocommit() {
+                return Err(Error::from_reason("sqlite bridge: rollback outside a transaction"));
+            }
+            return conn.execute_batch("ROLLBACK").map_err(err);
         }
         self.txn_depth = 0;
-        self.conn()?.execute_batch("ROLLBACK").map_err(err)
+        let conn = self.conn()?;
+        if conn.is_autocommit() {
+            return Ok(());
+        }
+        conn.execute_batch("ROLLBACK").map_err(err)
     }
 
     pub(crate) fn in_transaction(&self) -> Result<bool> {
-        self.conn()?;
-        // The bridge owns every BEGIN on this connection, so its own depth
-        // counter is the authoritative in-transaction state (a savepoint
-        // opened through run() does not count — bun's getter agrees).
-        Ok(self.txn_depth > 0)
+        let conn = self.conn()?;
+        Ok(self.txn_depth > 0 || !conn.is_autocommit())
     }
 
     /// Pragma read/write split (sqlite-adapter.ts pragma() parity): a string
@@ -602,6 +636,21 @@ pub fn sqlite_bridge_open(path: String) -> Result<SqliteBridgeHandle> {
     Ok(SqliteBridgeHandle { inner: Mutex::new(conn), poisoned: AtomicBool::new(false) })
 }
 
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_open_with_flags(
+    path: String,
+    read_only: bool,
+    create: bool,
+) -> Result<SqliteBridgeHandle> {
+    let conn = BridgeConn::open_with_flags(&path, read_only, create)?;
+    Ok(SqliteBridgeHandle { inner: Mutex::new(conn), poisoned: AtomicBool::new(false) })
+}
+
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_prepare_check(handle: &SqliteBridgeHandle, sql: String) -> Result<()> {
+    handle.with_conn(|c| c.prepare_check(&sql))
+}
+
 /// Multi-statement batch (migration SQL path, db.ts applyMigrations).
 #[napi(catch_unwind)]
 pub fn sqlite_bridge_exec(handle: &SqliteBridgeHandle, sql: String) -> Result<()> {
@@ -704,12 +753,11 @@ fn cell_js(c: CellValue) -> Cell {
     }
 }
 
-/// Streaming read mapping: one rusqlite cell straight into its JS value —
-/// the exact bun:sqlite default mapping of cell_js/cell_of, but the cell is
-/// never materialized as CellValue first. TEXT goes straight through
-/// env.create_string (ONE copy from the SQLite buffer into the JS string);
-/// a lossy re-encode happens only for invalid UTF-8 (cell_of parity).
-fn cell_js_ref<'env>(env: &Env, v: rusqlite::Result<ValueRef<'_>>) -> Result<Unknown<'env>> {
+fn cell_js_ref_mode<'env>(
+    env: &Env,
+    v: rusqlite::Result<ValueRef<'_>>,
+    safe_integers: bool,
+) -> Result<Unknown<'env>> {
     // SAFETY: env.raw() is the live napi env of this synchronous call; every
     // produced napi_value is valid for the enclosing handle scope and is
     // wrapped into an Unknown of the same env immediately.
@@ -719,7 +767,13 @@ fn cell_js_ref<'env>(env: &Env, v: rusqlite::Result<ValueRef<'_>>) -> Result<Unk
             std::borrow::Cow::Owned(s) => env.create_string_from_std(s)?.raw(),
         },
         ValueRef::Null => unsafe { Cell::to_napi_value(env.raw(), Cell::A(Null)) }?,
-        ValueRef::Integer(i) => unsafe { Cell::to_napi_value(env.raw(), Cell::B(i as f64)) }?,
+        ValueRef::Integer(i) => {
+            if safe_integers {
+                unsafe { BigInt::to_napi_value(env.raw(), BigInt::from(i)) }?
+            } else {
+                unsafe { Cell::to_napi_value(env.raw(), Cell::B(i as f64)) }?
+            }
+        }
         ValueRef::Real(f) => unsafe { Cell::to_napi_value(env.raw(), Cell::B(f)) }?,
         ValueRef::Blob(b) => unsafe { Cell::to_napi_value(env.raw(), Cell::D(Uint8Array::from(b.to_vec()))) }?,
     };
@@ -755,11 +809,16 @@ fn row_object_from_row<'env>(
     columns: &[String],
     row: &rusqlite::Row<'_>,
     props: &mut Vec<Property>,
+    safe_integers: bool,
 ) -> Result<Object<'env>> {
     let mut obj = Object::new(env)?;
     props.clear();
     for i in 0..columns.len() {
-        props.push(Property::new().with_name(env, keys[i])?.with_value(&cell_js_ref(env, row.get_ref(i))?));
+        props.push(
+            Property::new()
+                .with_name(env, keys[i])?
+                .with_value(&cell_js_ref_mode(env, row.get_ref(i), safe_integers)?),
+        );
     }
     obj.define_properties(props)?;
     Ok(obj)
@@ -797,6 +856,68 @@ pub fn sqlite_bridge_run<'env>(
 
 /// Row object or null — bun:sqlite Statement.get shape (drizzle's session
 /// maps null to undefined itself).
+fn bridge_get_mode<'env>(
+    env: &Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+    safe_integers: bool,
+) -> Result<Either<Object<'env>, Null>> {
+    let decoded = decode_params(env, &params)?;
+    let first = handle.with_conn(|c| {
+        c.query_first(&sql, &decoded, |columns, row| {
+            row_object_from_row(env, &column_keys(env, columns)?, columns, row, &mut Vec::new(), safe_integers)
+        })
+    })?;
+    match first {
+        Some(obj) => Ok(Either::A(obj)),
+        None => Ok(Either::B(Null)),
+    }
+}
+
+fn bridge_all_mode<'env>(
+    env: &Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+    safe_integers: bool,
+) -> Result<Vec<Object<'env>>> {
+    let decoded = decode_params(env, &params)?;
+    let mut keys: Vec<Unknown<'env>> = Vec::new();
+    let mut props: Vec<Property> = Vec::new();
+    let mut armed = false;
+    handle.with_conn(|c| {
+        c.query_map(&sql, &decoded, |columns, row| {
+            if !armed {
+                keys = column_keys(env, columns)?;
+                props.reserve(columns.len());
+                armed = true;
+            }
+            row_object_from_row(env, &keys, columns, row, &mut props, safe_integers)
+        })
+    })
+}
+
+fn bridge_values_mode<'env>(
+    env: &Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+    safe_integers: bool,
+) -> Result<Vec<Vec<Unknown<'env>>>> {
+    let decoded = decode_params(env, &params)?;
+    handle.with_conn(|c| {
+        c.query_map(&sql, &decoded, |_columns, row| {
+            let count = row.as_ref().column_count();
+            let mut cells = Vec::with_capacity(count);
+            for i in 0..count {
+                cells.push(cell_js_ref_mode(env, row.get_ref(i), safe_integers)?);
+            }
+            Ok(cells)
+        })
+    })
+}
+
 #[napi(catch_unwind)]
 pub fn sqlite_bridge_get<'env>(
     env: Env,
@@ -804,18 +925,17 @@ pub fn sqlite_bridge_get<'env>(
     sql: String,
     params: Vec<Unknown<'env>>,
 ) -> Result<Either<Object<'env>, Null>> {
-    let decoded = decode_params(&env, &params)?;
-    // Streaming first-row projection: later rows are never stepped and no
-    // Rust-side result set is materialized (query() fetched them all before).
-    let first = handle.with_conn(|c| {
-        c.query_first(&sql, &decoded, |columns, row| {
-            row_object_from_row(&env, &column_keys(&env, columns)?, columns, row, &mut Vec::new())
-        })
-    })?;
-    match first {
-        Some(obj) => Ok(Either::A(obj)),
-        None => Ok(Either::B(Null)),
-    }
+    bridge_get_mode(&env, handle, sql, params, false)
+}
+
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_get_bigint<'env>(
+    env: Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+) -> Result<Either<Object<'env>, Null>> {
+    bridge_get_mode(&env, handle, sql, params, true)
 }
 
 /// Array of column-name-keyed row objects — bun:sqlite Statement.all shape.
@@ -826,22 +946,17 @@ pub fn sqlite_bridge_all<'env>(
     sql: String,
     params: Vec<Unknown<'env>>,
 ) -> Result<Vec<Object<'env>>> {
-    let decoded = decode_params(&env, &params)?;
-    // Column keys are interned once per query and reused across every row;
-    // the property scratch buffer is reused the same way.
-    let mut keys: Vec<Unknown<'env>> = Vec::new();
-    let mut props: Vec<Property> = Vec::new();
-    let mut armed = false;
-    handle.with_conn(|c| {
-        c.query_map(&sql, &decoded, |columns, row| {
-            if !armed {
-                keys = column_keys(&env, columns)?;
-                props.reserve(columns.len());
-                armed = true;
-            }
-            row_object_from_row(&env, &keys, columns, row, &mut props)
-        })
-    })
+    bridge_all_mode(&env, handle, sql, params, false)
+}
+
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_all_bigint<'env>(
+    env: Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+) -> Result<Vec<Object<'env>>> {
+    bridge_all_mode(&env, handle, sql, params, true)
 }
 
 /// Array of positional row arrays — bun:sqlite Statement.values shape
@@ -855,17 +970,17 @@ pub fn sqlite_bridge_values<'env>(
     sql: String,
     params: Vec<Unknown<'env>>,
 ) -> Result<Vec<Vec<Unknown<'env>>>> {
-    let decoded = decode_params(&env, &params)?;
-    handle.with_conn(|c| {
-        c.query_map(&sql, &decoded, |_columns, row| {
-            let count = row.as_ref().column_count();
-            let mut cells = Vec::with_capacity(count);
-            for i in 0..count {
-                cells.push(cell_js_ref(&env, row.get_ref(i))?);
-            }
-            Ok(cells)
-        })
-    })
+    bridge_values_mode(&env, handle, sql, params, false)
+}
+
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_values_bigint<'env>(
+    env: Env,
+    handle: &SqliteBridgeHandle,
+    sql: String,
+    params: Vec<Unknown<'env>>,
+) -> Result<Vec<Vec<Unknown<'env>>>> {
+    bridge_values_mode(&env, handle, sql, params, true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1049,6 +1164,11 @@ pub fn sqlite_bridge_pragma<'env>(
 #[napi(catch_unwind)]
 pub fn sqlite_bridge_close(handle: &SqliteBridgeHandle) -> Result<()> {
     handle.with_conn(|c| c.close())
+}
+
+#[napi(catch_unwind)]
+pub fn sqlite_bridge_acquire_epoch_lock(db_path: String) -> Result<()> {
+    crate::epoch_lock::acquire_epoch_lock(&db_path).map_err(Error::from_reason)
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,5 +1664,55 @@ mod tests {
         assert_eq!(buf[PACKED_HEADER_SIZE], PACKED_TAG_F64);
         // The same lossy f64 the object path hands JS (2^53+1 → 2^53).
         assert_eq!(le64f(&buf[PACKED_HEADER_SIZE + 4..PACKED_HEADER_SIZE + 12]), 9007199254740992.0f64);
+    }
+
+    #[test]
+    fn bind_all_clears_stale_named_bindings() {
+        let c = mem();
+        c.exec("CREATE TABLE t (a INTEGER, b TEXT)").unwrap();
+        c.execute(
+            "INSERT INTO t VALUES (@a, @b)",
+            &[ParamValue::Named(vec![
+                ("@a".into(), ParamValue::Int(1)),
+                ("@b".into(), ParamValue::Text("first".into())),
+            ])],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO t VALUES (@a, @b)",
+            &[ParamValue::Named(vec![("@a".into(), ParamValue::Int(2))])],
+        )
+        .unwrap();
+        let out = c.query("SELECT a, b FROM t ORDER BY a", &[]).unwrap();
+        assert_eq!(
+            rows(&out),
+            &vec![
+                vec![CellValue::Int(1), CellValue::Text("first".into())],
+                vec![CellValue::Int(2), CellValue::Null],
+            ]
+        );
+    }
+
+    #[test]
+    fn open_with_flags_and_prepare_check_semantics() {
+        let path = temp_path("flags");
+        assert!(BridgeConn::open_with_flags(&path, false, false).is_err());
+
+        let rw = BridgeConn::open_with_flags(&path, false, true).unwrap();
+        rw.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)").unwrap();
+        rw.execute("INSERT INTO items VALUES (1, 'ok')", &[]).unwrap();
+        rw.prepare_check("SELECT id, label FROM items").unwrap();
+        assert!(rw.prepare_check("SELECT * FROM missing_table").is_err());
+        drop(rw);
+
+        let ro = BridgeConn::open_with_flags(&path, true, false).unwrap();
+        let out = ro.query("SELECT label FROM items", &[]).unwrap();
+        assert_eq!(rows(&out), &vec![vec![CellValue::Text("ok".into())]]);
+        assert!(ro.execute("INSERT INTO items VALUES (2, 'nope')", &[]).is_err());
+        drop(ro);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
     }
 }

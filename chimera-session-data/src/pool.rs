@@ -51,6 +51,7 @@ pub(crate) fn acquire_write_connection(db_path: &str) -> Result<Arc<Mutex<Connec
         return Ok(Arc::new(Mutex::new(connection)));
     }
 
+    let policy = crate::fs_policy::classify_db_filesystem(db_path);
     let mut map = write_conns()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -64,9 +65,10 @@ pub(crate) fn acquire_write_connection(db_path: &str) -> Result<Arc<Mutex<Connec
     let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|error| format!("failed to open writer database: {error}"))?;
     connection
-        .execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-8000;",
-        )
+        .execute_batch(&format!(
+            "PRAGMA journal_mode={}; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-8000;",
+            policy.journal_mode
+        ))
         .map_err(|error| format!("failed to configure writer database: {error}"))?;
     let shared = Arc::new(Mutex::new(connection));
     map.insert(db_path.to_string(), Arc::downgrade(&shared));
@@ -148,9 +150,9 @@ impl ReadPool {
                     Ok(conn) => {
                         let _ = conn.pragma_update(None, "busy_timeout", 5000);
                         let _ = conn.pragma_update(None, "cache_size", -4000);
-                        // Keep controlled mmap only on the first pooled reader slot so
-                        // secondary pool slots never multiply virtual mappings.
-                        let mmap_bytes = if slot_index == 0 {
+                        // Keep controlled mmap only on the first pooled reader slot and on coherent filesystems.
+                        let policy = crate::fs_policy::classify_db_filesystem(&self.db_path);
+                        let mmap_bytes = if slot_index == 0 && policy.allow_mmap {
                             resolve_ro_mmap_bytes()
                         } else {
                             0

@@ -19,6 +19,7 @@ import { createRequire } from 'module';
 import { DatabaseConnection } from '../../src/graph/db';
 import { QueryBuilder } from '../../src/graph/db/queries';
 import type { Edge, FileRecord, Node, UnresolvedReference } from '../../src/graph/types';
+import { resetSqliteEngineForTests } from '../../src/sqlite-engine/addon';
 import {
   getStoreModule,
   resetStoreForTests,
@@ -35,10 +36,10 @@ import { buildSearchText } from '../../src/graph/search/query-utils';
 const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..');
 const prebuildPath = path.join(
   repoRoot,
-  'codegraph-kernel',
+  'chimera-session-data',
   'prebuilds',
   `${process.platform}-${process.arch}`,
-  'codegraph-kernel.node'
+  'chimera-session-data.node'
 );
 
 /** True when the locally staged prebuild exists AND carries the R3a store exports. */
@@ -284,22 +285,20 @@ describe('verifyStoreContract', () => {
 });
 
 describe('store loader degradation', () => {
-  it('returns null for a garbage CODEGRAPH_STORE_PATH and never throws', () => {
+  it('returns null for a garbage CHIMERA_SESSION_DATA_PLANE_PATH and never throws', () => {
     const garbage = path.join(os.tmpdir(), `cg-store-garbage-${process.pid}.node`);
     fs.writeFileSync(garbage, 'not an addon');
-    const prev = process.env.CODEGRAPH_STORE_PATH;
-    process.env.CODEGRAPH_STORE_PATH = garbage;
+    const prev = process.env.CHIMERA_SESSION_DATA_PLANE_PATH;
+    process.env.CHIMERA_SESSION_DATA_PLANE_PATH = garbage;
+    resetSqliteEngineForTests();
     resetStoreForTests();
     try {
-      // The garbage candidate fails dlopen; search falls through to the other
-      // candidates — with the prebuild staged the module still resolves, so
-      // assert only the no-throw + shape contract here.
-      const mod = getStoreModule();
-      expect(mod === null || typeof mod.storeContractInfo === 'function').toBe(true);
+      expect(getStoreModule()).toBeNull();
     } finally {
-      if (prev === undefined) delete process.env.CODEGRAPH_STORE_PATH;
-      else process.env.CODEGRAPH_STORE_PATH = prev;
+      if (prev === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE_PATH;
+      else process.env.CHIMERA_SESSION_DATA_PLANE_PATH = prev;
       fs.rmSync(garbage, { force: true });
+      resetSqliteEngineForTests();
       resetStoreForTests();
     }
   });

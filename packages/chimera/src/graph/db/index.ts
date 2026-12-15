@@ -5,6 +5,7 @@
  */
 
 import { createDatabase, type SqliteDatabase, type SqliteBackend } from './sqlite-adapter';
+import { classifySqliteFilesystem } from '../../sqlite-engine/fs-policy';
 import * as fs from 'fs';
 import * as path from 'path';
 import { SchemaVersion } from '../types';
@@ -106,16 +107,18 @@ export function resolveWalHealBytes(envVal: string | undefined): number {
   return 64 * 1024 * 1024;
 }
 
-function configureConnection(db: SqliteDatabase, options: DatabaseOpenOptions = {}): void {
+function configureConnection(db: SqliteDatabase, options: DatabaseOpenOptions = {}, dbPath?: string): void {
+  const policy = dbPath ? classifySqliteFilesystem(dbPath) : undefined;
+  const mmapBytes = policy && !policy.allowMmap ? 0 : sqliteMmapBytes();
   db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   db.pragma(`cache_size = -${sqliteCacheKiBFor(options)}`);
-  db.pragma(`mmap_size = ${sqliteMmapBytes()}`);
+  db.pragma(`mmap_size = ${mmapBytes}`);
   if (options.readOnly) {
     db.pragma('query_only = ON');
     return;
   }
-  db.pragma('journal_mode = WAL');
+  db.pragma(`journal_mode = ${policy?.journalMode ?? 'WAL'}`);
   db.pragma('synchronous = NORMAL');
   db.pragma(`temp_store = ${sqliteTempStore()}`);
   // Without a journal_size_limit the -wal file never shrinks below its
@@ -171,7 +174,7 @@ export class DatabaseConnection {
     const conn = new DatabaseConnection(db, dbPath, backend);
 
     try {
-      configureConnection(db);
+      configureConnection(db, {}, dbPath);
 
       // Run schema initialization
       db.exec(loadInitialSchema());
@@ -220,7 +223,7 @@ export class DatabaseConnection {
     const conn = new DatabaseConnection(db, dbPath, backend);
 
     try {
-      configureConnection(db);
+      configureConnection(db, {}, dbPath);
       // DDL mirrors schema.sql's schema_versions so a later graph migration
       // pass sees the identical table (CREATE IF NOT EXISTS is a no-op).
       db.exec(
@@ -252,7 +255,7 @@ export class DatabaseConnection {
     const conn = new DatabaseConnection(db, dbPath, backend, options.readOnly ?? false);
 
     try {
-      configureConnection(db, options);
+      configureConnection(db, options, dbPath);
 
       // Check and run migrations if needed
       const currentVersion = getCurrentVersion(db);
@@ -584,6 +587,9 @@ export class DatabaseConnection {
     if (this.checkpointConn) return this.checkpointConn;
     const { db } = createDatabase(this.dbPath);
     db.pragma('busy_timeout = 5000');
+    if (!classifySqliteFilesystem(this.dbPath).allowMmap) {
+      db.pragma('mmap_size = 0');
+    }
     this.checkpointConn = db;
     return db;
   }

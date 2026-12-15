@@ -16,7 +16,10 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
 import { iife } from "@/util/iife"
-import { init } from "#db"
+import { init, openRaw } from "#db"
+import { getBridgeModule } from "@/sqlite-engine/bridge"
+import { classifySqliteFilesystem } from "@/sqlite-engine/fs-policy"
+import { SessionAddon } from "./session-addon"
 
 declare const OPENCODE_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -167,15 +170,18 @@ export function mainMmapSizeBytes() {
 }
 
 /** Main-connection PRAGMA sequence (exported for the pragma tests). */
-export function applyConnectionPragmas(db: SQLiteBunDatabase) {
-  db.run("PRAGMA journal_mode = WAL")
+export function applyConnectionPragmas(db: SQLiteBunDatabase, dbPath = Path) {
+  const policy = classifySqliteFilesystem(dbPath)
+  db.run(`PRAGMA journal_mode = ${policy.journalMode}`)
   db.run("PRAGMA synchronous = NORMAL")
   db.run("PRAGMA busy_timeout = 5000")
   db.run(`PRAGMA cache_size = -${mainCacheSizeKiB()}`)
-  db.run(`PRAGMA mmap_size = ${mainMmapSizeBytes()}`)
+  db.run(`PRAGMA mmap_size = ${policy.allowMmap ? mainMmapSizeBytes() : 0}`)
   db.run("PRAGMA foreign_keys = ON")
   db.run(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`)
-  db.run("PRAGMA wal_checkpoint(PASSIVE)")
+  if (policy.journalMode === "WAL") {
+    db.run("PRAGMA wal_checkpoint(PASSIVE)")
+  }
 }
 
 /** Reclaim SQLite page-cache memory back to the OS allocator if the client is loaded. */
@@ -193,9 +199,13 @@ export function shrinkMemory() {
 export const Client = lazy(() => {
   log.info("opening database", { path: Path })
 
+  if (SessionAddon.engineMode() === "native") {
+    getBridgeModule()?.sqliteBridgeAcquireEpochLock?.(Path)
+  }
+
   const db = init(Path)
 
-  applyConnectionPragmas(db)
+  applyConnectionPragmas(db, Path)
   startWalCheckpointTimer()
 
   // Apply schema migrations
@@ -218,6 +228,8 @@ export const Client = lazy(() => {
 
   return db
 })
+
+export { openRaw }
 
 export function close() {
   if (walCheckpointTimer) {

@@ -605,11 +605,27 @@ function nonEmptyDirectory(dir: string) {
   return fs.existsSync(dir) && fs.readdirSync(dir).length > 0;
 }
 
+function isSqliteSidecarFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith('-wal') || lower.endsWith('-shm') || lower.endsWith('-journal');
+}
+
+function isRuntimeLockArtifact(name: string): boolean {
+  return (
+    name === 'codegraph.lock' ||
+    name === 'writer.pid' ||
+    name === 'daemon.pid' ||
+    name === 'daemon.sock' ||
+    name.endsWith('.stale') ||
+    name.endsWith('.tmp')
+  );
+}
+
 function copyGraphDataDirectory(source: string, target: string, prefix = ''): string[] {
   const copied: string[] = [];
   fs.mkdirSync(target, { recursive: true });
   for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-    if (entry.name === 'codegraph.lock') continue;
+    if (isRuntimeLockArtifact(entry.name) || isSqliteSidecarFile(entry.name)) continue;
     const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
     const sourcePath = path.join(source, entry.name);
     const targetPath = path.join(target, entry.name);
@@ -620,7 +636,17 @@ function copyGraphDataDirectory(source: string, target: string, prefix = ''): st
     }
     if (!entry.isFile()) continue;
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
+    if (entry.name.toLowerCase().endsWith('.db')) {
+      fs.rmSync(targetPath, { force: true });
+      const { db } = createDatabase(sourcePath, { readOnly: true });
+      try {
+        db.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}'`);
+      } finally {
+        db.close();
+      }
+    } else {
+      fs.copyFileSync(sourcePath, targetPath);
+    }
     copied.push(relativePath);
   }
   return copied;

@@ -1,8 +1,7 @@
 import type { Argv } from "yargs"
 import { spawn } from "child_process"
 import { Database } from "@/storage/db"
-import { drizzle } from "drizzle-orm/bun-sqlite"
-import { Database as BunDatabase } from "bun:sqlite"
+import type { BridgeClient } from "@/storage/db-bridge"
 import { UI } from "../ui"
 import { cmd } from "./cmd"
 import { JsonMigration } from "@/storage/json-migration"
@@ -32,7 +31,7 @@ const QueryCommand = cmd({
   handler: async (args: { query?: string; format: string }) => {
     const query = args.query as string | undefined
     if (query) {
-      const db = new BunDatabase(Database.Path, { readonly: true })
+      const db = Database.openRaw(Database.Path, { readonly: true })
       try {
         const result = db.query(query).all() as Record<string, unknown>[]
         if (args.format === "json") {
@@ -82,14 +81,14 @@ const STALE_SUMMARY_DIFFS_WHERE = `
     AND json_array_length(data, '$.summary.diffs') > 0
 `
 
-export function countStaleSummaryDiffs(db: BunDatabase, cutoff: number) {
+export function countStaleSummaryDiffs(db: SqliteRawDb, cutoff: number) {
   const row = db
     .query(`SELECT count(*) AS count FROM message WHERE ${STALE_SUMMARY_DIFFS_WHERE}`)
     .get(cutoff) as { count: number }
   return Number(row.count)
 }
 
-export function clearStaleSummaryDiffs(db: BunDatabase, cutoff: number) {
+export function clearStaleSummaryDiffs(db: SqliteRawDb, cutoff: number) {
   return db
     .run(`UPDATE message SET data = json_set(data, '$.summary.diffs', json('[]')) WHERE ${STALE_SUMMARY_DIFFS_WHERE}`, [cutoff])
     .changes
@@ -114,21 +113,21 @@ const COMPACTED_TOOL_OUTPUT_NEEDS_CLEAR = `
     )
 `
 
-export function countCompactedToolOutputs(db: BunDatabase) {
+export function countCompactedToolOutputs(db: SqliteRawDb) {
   const row = db
     .query(`SELECT count(*) AS count FROM part WHERE ${COMPACTED_TOOL_OUTPUT_NEEDS_CLEAR}`)
     .get(CLEARED_TOOL_OUTPUT) as { count: number }
   return Number(row.count)
 }
 
-export function estimateCompactedToolOutputBytes(db: BunDatabase) {
+export function estimateCompactedToolOutputBytes(db: SqliteRawDb) {
   const row = db
     .query(`SELECT coalesce(sum(length(data)), 0) AS bytes FROM part WHERE ${COMPACTED_TOOL_OUTPUT_NEEDS_CLEAR}`)
     .get(CLEARED_TOOL_OUTPUT) as { bytes: number }
   return Number(row.bytes)
 }
 
-export function clearCompactedToolOutputs(db: BunDatabase) {
+export function clearCompactedToolOutputs(db: SqliteRawDb) {
   return db
     .run(
       `UPDATE part
@@ -138,12 +137,12 @@ export function clearCompactedToolOutputs(db: BunDatabase) {
     ).changes
 }
 
-function pragmaNumber(db: BunDatabase, name: string) {
+function pragmaNumber(db: SqliteRawDb, name: string) {
   const row = db.query(`PRAGMA ${name}`).get() as Record<string, number> | null
   return row ? Number(Object.values(row)[0] ?? 0) : 0
 }
 
-export function vacuumEstimate(db: BunDatabase) {
+export function vacuumEstimate(db: SqliteRawDb) {
   const pageCount = pragmaNumber(db, "page_count")
   const freePages = pragmaNumber(db, "freelist_count")
   const pageSize = pragmaNumber(db, "page_size")
@@ -168,8 +167,9 @@ const VacuumCommand = cmd({
     }),
   handler: (args: { yes: boolean }) => {
     const cutoff = summaryDiffsCutoff()
-    // Bun rejects an explicit `readonly: false`, so only pass the option for dry runs.
-    const db = args.yes ? new BunDatabase(Database.Path) : new BunDatabase(Database.Path, { readonly: true })
+    const db = args.yes
+      ? Database.openRaw(Database.Path)
+      : Database.openRaw(Database.Path, { readonly: true })
     try {
       const stale = countStaleSummaryDiffs(db, cutoff)
       const compactedToolOutputs = countCompactedToolOutputs(db)
@@ -252,7 +252,6 @@ const MigrateCommand = cmd({
   command: "migrate",
   describe: "migrate JSON data to SQLite (merges with existing data)",
   handler: async () => {
-    const sqlite = new BunDatabase(Database.Path)
     const tty = process.stderr.isTTY
     const width = 36
     const orange = "\x1b[38;5;214m"
@@ -261,7 +260,7 @@ const MigrateCommand = cmd({
     let last = -1
     if (tty) process.stderr.write("\x1b[?25l")
     try {
-      const stats = await JsonMigration.run(drizzle({ client: sqlite }), {
+      const stats = await JsonMigration.run(Database.Client(), {
         progress: (event) => {
           const percent = Math.floor((event.current / event.total) * 100)
           if (percent === last) return
@@ -291,10 +290,12 @@ const MigrateCommand = cmd({
       UI.error(`Migration failed: ${errorMessage(err)}`)
       process.exit(1)
     } finally {
-      sqlite.close()
+      Database.close()
     }
   },
 })
+
+type SqliteRawDb = Pick<BridgeClient, "query" | "run" | "exec" | "transaction" | "close">
 
 export const DbCommand = cmd({
   command: "db",

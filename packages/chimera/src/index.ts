@@ -246,12 +246,11 @@ const cli = yargs(args)
       let last = -1
       if (tty) process.stderr.write("\x1b[?25l")
       try {
-        const [{ JsonMigration }, { Database }, { drizzle }] = await Promise.all([
+        const [{ JsonMigration }, { Database }] = await Promise.all([
           import("@/storage/json-migration"),
           import("@/storage/db"),
-          import("drizzle-orm/bun-sqlite"),
         ])
-        await JsonMigration.run(drizzle({ client: Database.Client().$client }), {
+        await JsonMigration.run(Database.Client(), {
           progress: (event) => {
             const percent = Math.floor((event.current / event.total) * 100)
             if (percent === last && event.current !== event.total) return

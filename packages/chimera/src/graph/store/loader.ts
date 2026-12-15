@@ -1,38 +1,14 @@
 /**
  * Native store-bridge loader — finds, loads, and contract-verifies the
- * graph-store module of the codegraph-kernel .node addon (R3a).
+ * graph-store module of the shared chimera-session-data .node addon.
  *
- * The store module is OPTIONAL everywhere. Every failure mode here (no
- * binary for this platform, dlopen error, ABI mismatch, a kind table that
- * is not a subset of the fork's, store_open refusing an uninitialized
- * schema) resolves to `null` and the write path silently keeps using the
- * TS QueryBuilder — a missing or stale kernel must never break indexing,
- * only skip the speedup (loader discipline copied from
- * extraction/kernel/loader.ts). Set CODEGRAPH_STORE_DEBUG=1 to see why the
- * store bridge didn't load.
- *
- * Kill switch: CODEGRAPH_STORE=0 disables the bridge entirely (checked per
- * call via storeEnabled() so tests and embedders can flip it at runtime).
- *
- * Search order (same convention as the extraction kernel — the store module
- * ships inside the SAME codegraph-kernel.node):
- *   1. CODEGRAPH_STORE_PATH — explicit .node path (dev/testing override;
- *      falls back to CODEGRAPH_KERNEL_PATH when unset)
- *   2. <dir of process.execPath>/kernel/codegraph-kernel.node — release bundle
- *   3. <repo root>/codegraph-kernel/prebuilds/<platform>-<arch>/codegraph-kernel.node
- *      — from-source runs and tests (staged by packages/chimera/script/build-kernel.sh)
- *
- * Thread discipline (R3a v1): napi store calls are synchronous and the
- * R3_PROPOSAL §2 hard constraint wants them on a worker thread. v1 allows
- * MAIN-THREAD calls — the same synchronous posture as today's bun:sqlite /
- * node:sqlite write path (not a regression); migrating the store bridge into
- * a worker is the recorded follow-up (parent's formal amendment to
- * R3_PROPOSAL §2 acceptance #4 for R3a).
+ * The store module shares the single bundled rusqlite engine inside
+ * chimera-session-data.node (resolved once per process via sqlite-engine/addon).
+ * When sqliteEngineMode() is 'ts', or CODEGRAPH_STORE=0 / CODEGRAPH_CTX=0 /
+ * CODEGRAPH_RESOLVE=0 disables a surface, that face stays off cleanly.
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-import { createRequire } from 'module';
+import { loadSqliteEngineAddon, sqliteEngineEpoch, sqliteEngineMode } from '../../sqlite-engine/addon';
 import { NODE_KINDS } from '../types';
 import { EDGE_KINDS } from '../extraction/kernel/layout';
 import { STORE_ABI_VERSION, STORE_NODE_ROW_SIZE, type StoreBuffers } from './layout';
@@ -99,27 +75,8 @@ export function storeDebug(msg: string): void {
 
 /** undefined = not attempted yet; null = attempted and unavailable. */
 let cached: StoreModule | null | undefined;
-
-/** Repo root from src/graph/store/ (dev/test runs only — inside a compiled
- *  binary this path doesn't exist and the candidate is skipped). */
-const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..', '..');
-
-function candidatePaths(): string[] {
-  const candidates: string[] = [];
-  const explicit = process.env.CODEGRAPH_STORE_PATH ?? process.env.CODEGRAPH_KERNEL_PATH;
-  if (explicit) candidates.push(explicit);
-  candidates.push(path.join(path.dirname(process.execPath), 'kernel', 'codegraph-kernel.node'));
-  candidates.push(
-    path.join(
-      repoRoot,
-      'codegraph-kernel',
-      'prebuilds',
-      `${process.platform}-${process.arch}`,
-      'codegraph-kernel.node'
-    )
-  );
-  return candidates;
-}
+let cachedEpoch = -1;
+let testStoreOverride: StoreModule | null | undefined;
 
 /**
  * Verify the binary speaks our store wire contract: same STORE_ABI_VERSION
@@ -154,33 +111,38 @@ export function verifyStoreContract(info: StoreContractInfo): boolean {
  * `storeEnabled()` which checks it per call.
  */
 export function getStoreModule(): StoreModule | null {
+  if (testStoreOverride !== undefined) return testStoreOverride;
+  if (sqliteEngineMode() !== 'native') return null;
+  const epoch = sqliteEngineEpoch();
+  if (cachedEpoch !== epoch) {
+    cached = undefined;
+    ctxCached = undefined;
+    resolveCached = undefined;
+    cachedEpoch = epoch;
+  }
   if (cached !== undefined) return cached;
   cached = null;
-  for (const candidate of candidatePaths()) {
-    try {
-      if (!fs.existsSync(candidate)) continue;
-      // createRequire: works identically from CJS output and future ESM.
-      const req = createRequire(import.meta.url);
-      const mod = req(candidate) as Partial<StoreModule>;
-      if (
-        typeof mod.storeContractInfo !== 'function' ||
-        typeof mod.storeOpen !== 'function' ||
-        typeof mod.storeCommitBatch !== 'function'
-      ) {
-        storeDebug(`${candidate}: missing store exports (pre-R3a kernel binary?) — ignoring`);
-        continue;
-      }
-      const info = mod.storeContractInfo();
-      if (!verifyStoreContract(info)) {
-        storeDebug(`${info.storeVersion ? `store ${info.storeVersion} @ ` : ''}${candidate}: contract mismatch`);
-        continue;
-      }
-      storeDebug(`loaded store module from ${candidate} (store ${info.storeVersion}, abi ${info.abiVersion})`);
-      cached = mod as StoreModule;
-      break;
-    } catch (err) {
-      storeDebug(`${candidate}: failed to load — ${err instanceof Error ? err.message : String(err)}`);
+  const loaded = loadSqliteEngineAddon();
+  if (!loaded) return null;
+  const mod = loaded as Partial<StoreModule>;
+  if (
+    typeof mod.storeContractInfo !== 'function' ||
+    typeof mod.storeOpen !== 'function' ||
+    typeof mod.storeCommitBatch !== 'function'
+  ) {
+    storeDebug('session-data addon missing store exports — ignoring store module');
+    return null;
+  }
+  try {
+    const info = mod.storeContractInfo();
+    if (!verifyStoreContract(info)) {
+      storeDebug(`${info.storeVersion ? `store ${info.storeVersion}: ` : ''}contract mismatch`);
+      return null;
     }
+    storeDebug(`loaded store module from shared session-data addon (store ${info.storeVersion}, abi ${info.abiVersion})`);
+    cached = mod as StoreModule;
+  } catch (err) {
+    storeDebug(`store module verification failed — ${err instanceof Error ? err.message : String(err)}`);
   }
   return cached;
 }
@@ -198,8 +160,12 @@ export function storeEnabled(): boolean {
 /** Test hook: forget the loaded module so a changed env is re-evaluated. */
 export function resetStoreForTests(): void {
   cached = undefined;
+  cachedEpoch = -1;
+  testStoreOverride = undefined;
   ctxCached = undefined;
+  ctxTestOverride = undefined;
   resolveCached = undefined;
+  resolveTestOverride = undefined;
 }
 
 /**
@@ -208,9 +174,12 @@ export function resetStoreForTests(): void {
  * to clear.
  */
 export function setStoreModuleForTests(mod: StoreModule | null): void {
-  cached = mod;
+  testStoreOverride = mod;
+  cached = undefined;
   ctxCached = undefined;
+  ctxTestOverride = undefined;
   resolveCached = undefined;
+  resolveTestOverride = undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -339,20 +308,20 @@ export function verifyCtxContract(info: CtxContractInfo): boolean {
 }
 
 let ctxCached: CtxModule | null | undefined;
+let ctxTestOverride: CtxModule | null | undefined;
 
 /**
- * The verified ctx projection of the loaded addon (same require cache as
- * getStoreModule). Null when the binary predates R3b, the contract
- * mismatches, or the store module itself is unavailable — every case keeps
- * the TS createContext arm silently.
+ * The verified ctx projection of the shared chimera-session-data addon.
  */
 export function getCtxModule(): CtxModule | null {
+  if (ctxTestOverride !== undefined) return ctxTestOverride;
+  if (sqliteEngineMode() !== 'native') return null;
   if (ctxCached !== undefined) return ctxCached;
   ctxCached = null;
   const base = getStoreModule() as unknown as Partial<CtxModule> | null;
   if (!base) return null;
   if (typeof base.ctxContractInfo !== 'function' || typeof base.ctxOpen !== 'function') {
-    ctxDebug('kernel binary has no ctx exports (pre-R3b) — ctx arm stays TS');
+    ctxDebug('session-data addon has no ctx exports — ctx arm stays TS');
     return null;
   }
   try {
@@ -380,7 +349,7 @@ export function ctxEnabled(): boolean {
 
 /** Test hook: install a fake CtxModule projection (null clears). */
 export function setCtxModuleForTests(mod: CtxModule | null): void {
-  ctxCached = mod;
+  ctxTestOverride = mod;
 }
 
 // ---------------------------------------------------------------------------
@@ -514,14 +483,14 @@ export function verifyResolveContract(info: ResolveContractInfo): boolean {
 }
 
 let resolveCached: ResolveModule | null | undefined;
+let resolveTestOverride: ResolveModule | null | undefined;
 
 /**
- * The verified resolve projection of the loaded addon (same require cache as
- * getStoreModule). Null when the binary predates R3c, the contract
- * mismatches, or the store module itself is unavailable — every case keeps
- * the TS resolveAndPersistBatched arm silently.
+ * The verified resolve projection of the shared chimera-session-data addon.
  */
 export function getResolveModule(): ResolveModule | null {
+  if (resolveTestOverride !== undefined) return resolveTestOverride;
+  if (sqliteEngineMode() !== 'native') return null;
   if (resolveCached !== undefined) return resolveCached;
   resolveCached = null;
   const base = getStoreModule() as unknown as Partial<ResolveModule> | null;
@@ -531,7 +500,7 @@ export function getResolveModule(): ResolveModule | null {
     typeof base.resolveOpen !== 'function' ||
     typeof base.resolveBatch !== 'function'
   ) {
-    resolveDebug('kernel binary has no resolve exports (pre-R3c) — resolve arm stays TS');
+    resolveDebug('session-data addon has no resolve exports — resolve arm stays TS');
     return null;
   }
   try {
@@ -561,5 +530,5 @@ export function resolveEnabled(): boolean {
 
 /** Test hook: install a fake ResolveModule projection (null clears). */
 export function setResolveModuleForTests(mod: ResolveModule | null): void {
-  resolveCached = mod;
+  resolveTestOverride = mod;
 }

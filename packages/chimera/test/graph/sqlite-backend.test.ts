@@ -12,10 +12,12 @@ import * as path from 'path';
 import * as os from 'os';
 import { DatabaseConnection } from '../../src/graph/db';
 import { CodeGraph } from '../../src/graph';
+import { resetSqliteEngineForTests, sqliteEngineMode } from '../../src/sqlite-engine/addon';
 
-const expectedBackend = typeof (process.versions as Record<string, string | undefined>).bun === 'string'
+const runtimeTsBackend = typeof (process.versions as Record<string, string | undefined>).bun === 'string'
   ? 'bun-sqlite'
   : 'node-sqlite';
+const expectedBackend = sqliteEngineMode() === 'native' ? 'rust-sqlite' : runtimeTsBackend;
 
 describe('DatabaseConnection — backend reporting', () => {
   let dir: string;
@@ -44,6 +46,22 @@ describe('DatabaseConnection — backend reporting', () => {
       expect(cg.getBackend()).toBe(expectedBackend);
     } finally {
       cg.destroy();
+    }
+  });
+
+  it('CHIMERA_SESSION_DATA_PLANE=0 falls back to the host runtime TS SQLite backend', () => {
+    const previous = process.env.CHIMERA_SESSION_DATA_PLANE;
+    process.env.CHIMERA_SESSION_DATA_PLANE = '0';
+    resetSqliteEngineForTests();
+    try {
+      const conn = DatabaseConnection.initialize(path.join(dir, 'ts-fallback.db'));
+      expect(conn.getBackend()).toBe(runtimeTsBackend);
+      expect(conn.getJournalMode()).toBe('wal');
+      conn.close();
+    } finally {
+      if (previous === undefined) delete process.env.CHIMERA_SESSION_DATA_PLANE;
+      else process.env.CHIMERA_SESSION_DATA_PLANE = previous;
+      resetSqliteEngineForTests();
     }
   });
 });

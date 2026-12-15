@@ -1,6 +1,13 @@
 pub mod history;
+mod epoch_lock;
+mod fs_policy;
+mod graph_kinds;
 mod pool;
+#[allow(dead_code)]
+mod resolver;
+mod resolver_ctx;
 mod spool;
+mod store;
 mod writer;
 mod sqlite_bridge;
 
@@ -253,6 +260,9 @@ pub fn contract_info() -> ContractInfo {
             "writer.probe.v1".to_string(),
             "writer.tool-result.v1".to_string(),
             "writer.session.v1".to_string(),
+            "graph.store.v1".to_string(),
+            "graph.ctx.v1".to_string(),
+            "graph.resolve.v1".to_string(),
         ],
     }
 }

@@ -28,8 +28,14 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { sql } from "drizzle-orm"
-import { getHistoryDriver, getReaderDriver, getWriterDriver, SessionDataPlane } from "@/session/data-plane"
+import { DatabaseConnection } from "@/graph/db"
+import { getCtxModule, getResolveModule, getStoreModule, resetStoreForTests } from "@/graph/store/loader"
+import { getHistoryDriver, getReaderDriver, getSpoolDriver, getWriterDriver, SessionDataPlane } from "@/session/data-plane"
 import { SessionAddon, engineMode, resetSessionAddonForTests } from "@/storage/session-addon"
+import {
+  loadCoreSqliteEngineAddon,
+  resetCoreSqliteEngineForTests,
+} from "../../../core/src/database/engine-addon"
 import {
   BRIDGE_REQUIRED_CAPABILITIES,
   SQLITE_BRIDGE_ABI_VERSION,
@@ -57,9 +63,11 @@ function setEnv(name: string, value: string | undefined) {
 let tempDir: string | undefined
 const bridgeNodePath: string | undefined = (() => {
   const library = process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so"
-  const built = ["release", "debug"]
-    .map((profile) => path.join(repoRoot, "chimera-session-data", "target", profile, `libchimera_session_data.${library}`))
-    .find((candidate) => fs.existsSync(candidate))
+  const built = [
+    path.join(repoRoot, "chimera-session-data", "target", "release", `libchimera_session_data.${library}`),
+    path.join(repoRoot, "chimera-session-data", "target", "debug", `libchimera_session_data.${library}`),
+    path.join(repoRoot, "chimera-session-data", "prebuilds", `${process.platform}-${process.arch}`, "chimera-session-data.node"),
+  ].find((candidate) => fs.existsSync(candidate))
   if (!built) return undefined
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "chimera-engine-drift-"))
   const staged = path.join(tempDir, "chimera-session-data.node")
@@ -76,8 +84,11 @@ const hasBinary = bridgeNodePath !== undefined
 function resetEngine() {
   resetBridgeForTests()
   resetSessionAddonForTests()
+  resetCoreSqliteEngineForTests()
+  resetStoreForTests()
   // data-plane caches each driver separately; a driver resolved before staging
   // (or before an env flip) would otherwise mask the arbitration under test.
+  SessionDataPlane.setSpoolDriverForTests(undefined)
   SessionDataPlane.setReaderDriverForTests(undefined)
   SessionDataPlane.setHistoryDriverForTests(undefined)
   SessionDataPlane.setWriterDriverForTests(undefined)
@@ -152,11 +163,25 @@ describe("single-engine singleton", () => {
       expect(getWriterDriver()).toBe(addon as never)
       expect(getHistoryDriver()).toBe(addon as never)
       expect(getReaderDriver()).toBe(addon as never)
+      expect(getSpoolDriver()).toBe(addon as never)
+      expect(getStoreModule()).toBe(addon as never)
+      expect(getCtxModule()).toBe(addon as never)
+      expect(getResolveModule()).toBe(addon as never)
+      expect(loadCoreSqliteEngineAddon()).toBe(addon as never)
 
       // Re-resolution stays cached on the same object (no per-call re-dlopen).
       expect(getBridgeModule()).toBe(bridge)
       expect(SessionAddon.loadSessionAddon()).toBe(addon)
       expect(sqliteBridgeEnabled()).toBe(true)
+
+      const graphDbPath = tmpDbPath("graph")
+      try {
+        const conn = DatabaseConnection.initialize(graphDbPath)
+        expect(conn.getBackend()).toBe("rust-sqlite")
+        conn.close()
+      } finally {
+        fs.rmSync(path.dirname(graphDbPath), { recursive: true, force: true })
+      }
     })
   })
 })
@@ -187,6 +212,9 @@ describe("engineMode arbitration", () => {
       expect(engineMode()).toBe("ts")
       expect(sqliteBridgeEnabled()).toBe(false)
       expect(SessionAddon.loadSessionAddon()).toBeNull()
+      expect(getStoreModule()).toBeNull()
+      expect(getCtxModule()).toBeNull()
+      expect(getResolveModule()).toBeNull()
     })
   })
 
@@ -381,5 +409,47 @@ describe("fail-closed native engine", () => {
     } finally {
       fs.rmSync(path.dirname(dbPath), { recursive: true, force: true })
     }
+  })
+})
+
+function collectTsFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...collectTsFiles(full))
+    else if (entry.isFile() && /\.(ts|tsx|mts|cts)$/.test(entry.name)) out.push(full)
+  }
+  return out
+}
+
+describe("static single-engine drift guards", () => {
+  test("codegraph-kernel/Cargo.toml carries zero rusqlite/libsqlite3-sys dependencies", () => {
+    const cargoToml = fs.readFileSync(path.join(repoRoot, "codegraph-kernel", "Cargo.toml"), "utf8")
+    expect(cargoToml).not.toMatch(/rusqlite|libsqlite3-sys/)
+  })
+
+  test("bun:sqlite and node:sqlite imports are confined to the 5 TS-fallback adapters", () => {
+    const allowlist = new Set([
+      "packages/chimera/src/storage/db.bun.ts",
+      "packages/chimera/src/storage/db.node.ts",
+      "packages/chimera/src/graph/db/sqlite-adapter.ts",
+      "packages/core/src/database/sqlite.bun.ts",
+      "packages/core/src/database/sqlite.node.ts",
+    ])
+    const scanRoots = [
+      path.join(repoRoot, "packages", "chimera", "src"),
+      path.join(repoRoot, "packages", "core", "src"),
+    ]
+    const matches: string[] = []
+    const importRe = /(?:from\s+["'](?:bun|node):sqlite["']|require\(["'](?:bun|node):sqlite["']\))/
+    for (const root of scanRoots) {
+      for (const file of collectTsFiles(root)) {
+        const content = fs.readFileSync(file, "utf8")
+        if (importRe.test(content)) {
+          matches.push(path.relative(repoRoot, file).replace(/\\/g, "/"))
+        }
+      }
+    }
+    expect(matches.sort()).toEqual([...allowlist].sort())
   })
 })

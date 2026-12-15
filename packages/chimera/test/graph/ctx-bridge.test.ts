@@ -35,10 +35,10 @@ import { createResolver, type ReferenceResolver, type ResolutionContext } from '
 const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..');
 const prebuildPath = path.join(
   repoRoot,
-  'codegraph-kernel',
+  'chimera-session-data',
   'prebuilds',
   `${process.platform}-${process.arch}`,
-  'codegraph-kernel.node'
+  'chimera-session-data.node'
 );
 const ctxPrebuildAvailable = (() => {
   if (!fs.existsSync(prebuildPath)) return false;

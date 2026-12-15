@@ -1,4 +1,5 @@
-import { Database as BunDatabase } from "bun:sqlite"
+import { openRaw } from "#db"
+import type { BridgeClient } from "@/sqlite-engine/bridge"
 import { SessionToolMetadata } from "@/chimera/session-tool-metadata"
 import { isRecord } from "@/util/record"
 
@@ -57,7 +58,7 @@ function record(input: string) {
   }
 }
 
-function tableExists(db: BunDatabase, table: string) {
+function tableExists(db: Pick<BridgeClient, "query">, table: string) {
   return Boolean(db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
 }
 
@@ -67,7 +68,9 @@ function bytes(input: string) {
 
 export async function run(input: Input): Promise<Result> {
   const apply = input.apply === true
-  const db = apply ? new BunDatabase(input.dbPath) : new BunDatabase(input.dbPath, { readonly: true })
+  const db = apply
+    ? openRaw(input.dbPath)
+    : openRaw(input.dbPath, { readonly: true })
   const changes: Change[] = []
   const rejections: Rejection[] = []
   let scannedParts = 0

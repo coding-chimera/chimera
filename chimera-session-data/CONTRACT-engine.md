@@ -15,20 +15,11 @@ Status: **IMPLEMENTED（2026-12-07，Phase 2 拓扑 A 第一级 / Rust 侧）**�
 
 **范围内**
 
-1. 桥（`sqlite_bridge_*`，同步）与 writer/history（`writer_*` / `history_*`，同步 + async）
-   同属**一个** `chimera-session-data` addon，共享**一份** bundled SQLite 库实例。
+1. 桥（`sqlite_bridge_*`，同步）、writer/history（`writer_*` / `history_*`，同步 + async）与 CodeGraph SQLite 面（`store_*` / `ctx_*` / `resolve_*`，同步）同属**一个** `chimera-session-data` addon，共享**唯一** bundled SQLite 库实例。
 2. 引擎 ABI 的版本/能力协商面（`abi_major=1` / `abi_minor=0` + capability 表，fail-closed）。
-3. 单引擎不变量：桥主连接、per-session writers、history readers 全在同一个
-   `libsqlite3-sys` 静态注册表内，SQLite 自行协调连接与 WAL。
-4. panic 边界：同步导出必须显式 `#[napi(catch_unwind)]`；async 由 tokio runtime 保护；
-   两个 crate profile 显式 `panic = "unwind"`。
-5. 双 dlopen 防范：桥与 writer 必须解析到**同一** `.node` 路径。
-
-**范围外（后续级别）**
-
-- TS loader 的 boot 互斥仲裁、`db.bun.ts` 静默回退废弃、aux/maintenance handle。
-- `engine.sql.v1` 在 TS 侧 `contract_info()` 的能力消费（本级别只广告桥契约面）。
-- kernel 侧图库（`store.rs` / `resolver*.rs`）继续使用自己的 rusqlite；kernel **永不开主库**。
+3. 单引擎不变量：主库、per-session writers、history readers、CodeGraph store/ctx/resolver、audit/v2 DB 与 CLI 维护全在同一个 `libsqlite3-sys` 静态注册表内。
+4. panic 边界：同步导出必须显式 `#[napi(catch_unwind)]`；async 由 tokio runtime 保护；profile 显式 `panic = "unwind"`。
+5. 双 dlopen 防范：所有面解析并校验同一规范化 `.node` 路径。
 
 ## 1. 引擎 ABI
 
@@ -60,25 +51,21 @@ Status: **IMPLEMENTED（2026-12-07，Phase 2 拓扑 A 第一级 / Rust 侧）**�
 | `pragma` | pragma 读/写分流 |
 | `close` | 幂等关闭（drop 连接与 prepare cache） |
 | `packed-read` | 可选 packed 读 wire（`sqliteBridgeAllPacked` / `ValuesPacked`） |
-| `engine.sql.v1` | **单引擎标记**：桥与 writer 同属一个 cdylib / 一个 SQLite 实例 |
+| `open-flags` | 支持 read-only / create 标志打开（`sqliteBridgeOpenWithFlags`） |
+| `safe-integers` | 支持 64-bit `BigInt` 整数返回模式（`sqliteBridge*Bigint`） |
+| `prepare-check` | 支持提前编译检查语句合法性并预热缓存（`sqliteBridgePrepareCheck`） |
+| `engine.sql.v1` | **单引擎标记**：全运行时 SQL 连接同属一个 cdylib / 一个 SQLite 实例 |
 
-crate 契约面（`contract_info()`）现有能力保持不变（`tool-output.spool.v1`、`reader.*`、
-`writer.*`）。`engine.sql.v1` 本级别只由桥契约面广告；TS 侧消费是后续级别。
+crate 契约面（`contract_info()`）包含 `tool-output.spool.v1`、`reader.*`、`writer.*`、`graph.store.v1`、`graph.ctx.v1`、`graph.resolve.v1`。
 
 ## 2. 单引擎不变量（TCB）
 
-**不变量**：本 addon 内所有 SQL 连接（桥主连接、per-session writer、history reader）
-共享**同一个** `rusqlite` → `libsqlite3-sys` bundled 实例（SQLite 3.53.2，
-`libsqlite3-sys 0.38.2`）。因此 per-file 连接计数、WAL 写锁、checkpoint/最后连接清理
-都由**同一份** SQLite 静态状态协调（DESIGN A2/A4/A6）。
+**不变量**：本 addon 内所有 SQL 连接（`sqlite_bridge`、per-session writer、history reader、CodeGraph `store`/`ctx`/`resolver`）共享**同一个** `rusqlite` → `libsqlite3-sys` bundled 实例。因此 per-file 连接计数、WAL 写锁、checkpoint/最后连接清理都由**同一份** SQLite 静态状态协调（DESIGN A2/A4/A6）。
 
 强制手段：
 
-- 桥代码物理位于本 crate（`src/sqlite_bridge.rs`），不再由 `codegraph-kernel` 编译。
-- 两 crate 的 `rusqlite` 依赖**精确钉**为 `=0.40.2`（`features = ["bundled"]` 不变），
-  防 resolver 漂移到不同 patch、进而带来不同的 `libsqlite3-sys`。
-- `codegraph-kernel` 保留 rusqlite（图库 `store.rs` / `resolver*.rs`），但**不得**打开
-  主 session 库；kernel 与 session-data 是两个独立 addon，各自一份 SQLite 实例。
+- 桥与图库模块物理位于本 crate（`src/sqlite_bridge.rs`、`src/store.rs`、`src/resolver_ctx.rs`、`src/resolver.rs`），`codegraph-kernel` 零 `rusqlite` 依赖，成为纯 CPU/tree-sitter/buffer 内核。
+- 本 crate `rusqlite` 依赖**精确钉**为 `=0.40.2`（`features = ["bundled"]`）。
 - 单引擎 ≠ 单连接：引擎内多连接同属一个库实例，由 SQLite 自行协调。
 
 **违反后果**：若桥与 writer 落到两份 addon / 两份 bundled SQLite，则同进程两套库实例

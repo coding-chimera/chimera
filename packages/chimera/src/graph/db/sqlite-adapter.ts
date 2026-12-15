@@ -11,6 +11,8 @@
  * runtime, where `node:sqlite` is not available but `bun:sqlite` is.
  */
 
+import { sqliteEngineMode } from '../../sqlite-engine/addon';
+import { bridgeClient, getBridgeModule, openBridgeHandle, type BridgeClient } from '../../sqlite-engine/bridge';
 import { toWslSharedIndexError } from './wsl-shared-index';
 
 export interface SqliteStatement {
@@ -42,7 +44,7 @@ export interface SqliteDatabase {
  * The active SQLite backend. Kept as a named type so `chimera status` and the
  * per-instance reporting have a stable shape across embedded runtimes.
  */
-export type SqliteBackend = 'node-sqlite' | 'bun-sqlite';
+export type SqliteBackend = 'rust-sqlite' | 'node-sqlite' | 'bun-sqlite';
 
 export interface CreateDatabaseOptions {
   readOnly?: boolean;
@@ -378,6 +380,103 @@ private _db: any;
   }
 }
 
+class RustSqliteAdapter implements SqliteDatabase {
+  private readonly _client: BridgeClient;
+  private readonly _dbPath: string;
+
+  constructor(dbPath: string, options: CreateDatabaseOptions = {}) {
+    this._dbPath = dbPath;
+    const mod = getBridgeModule();
+    if (!mod) {
+      throw new Error('native SQLite engine selected but chimera-session-data bridge is unavailable');
+    }
+    this._client = bridgeClient(
+      mod,
+      openBridgeHandle(mod, dbPath, { readonly: options.readOnly, create: !options.readOnly })
+    );
+  }
+
+  get open(): boolean {
+    return this._client.open;
+  }
+
+  get inTransaction(): boolean | undefined {
+    try {
+      return this._client.inTransaction;
+    } catch (err) {
+      throw this.failure(err);
+    }
+  }
+
+  private failure(err: unknown): unknown {
+    return adapterFailure(this._dbPath, err);
+  }
+
+  prepare(sql: string): SqliteStatement {
+    let stmt: ReturnType<BridgeClient['prepare']>;
+    try {
+      stmt = this._client.prepare(sql);
+    } catch (err) {
+      throw this.failure(err);
+    }
+    const failure = (err: unknown): unknown => this.failure(err);
+    return {
+      run(...params: any[]) {
+        try {
+          return stmt.run(...params);
+        } catch (err) {
+          throw failure(err);
+        }
+      },
+      get(...params: any[]) {
+        try {
+          return stmt.get(...params) ?? undefined;
+        } catch (err) {
+          throw failure(err);
+        }
+      },
+      all(...params: any[]) {
+        try {
+          return stmt.all(...params);
+        } catch (err) {
+          throw failure(err);
+        }
+      },
+      iterate(...params: any[]) {
+        return stmt.iterate(...params);
+      },
+    };
+  }
+
+  exec(sql: string): void {
+    try {
+      this._client.exec(sql);
+    } catch (err) {
+      throw this.failure(err);
+    }
+  }
+
+  pragma(str: string, options?: { simple?: boolean }): any {
+    try {
+      return this._client.pragma(str, options);
+    } catch (err) {
+      throw this.failure(err);
+    }
+  }
+
+  transaction<T>(fn: (...args: any[]) => T): (...args: any[]) => T {
+    return this._client.transaction(fn);
+  }
+
+  close(): void {
+    try {
+      this._client.close();
+    } catch (err) {
+      throw this.failure(err);
+    }
+  }
+}
+
 function isBunRuntime(): boolean {
   return typeof (process.versions as Record<string, string | undefined>).bun === 'string';
 }
@@ -393,6 +492,16 @@ export function createDatabase(
   dbPath: string,
   options: CreateDatabaseOptions = {}
 ): { db: SqliteDatabase; backend: SqliteBackend } {
+  if (sqliteEngineMode() === 'native') {
+    try {
+      return { db: new RustSqliteAdapter(dbPath, options), backend: 'rust-sqlite' };
+    } catch (error) {
+      const shared = toWslSharedIndexError(error, dbPath);
+      if (shared) throw shared;
+      throw error;
+    }
+  }
+
   const attempts: Array<{
     backend: SqliteBackend;
     open: () => SqliteDatabase;

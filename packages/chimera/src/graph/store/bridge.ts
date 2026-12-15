@@ -1,6 +1,7 @@
 /**
  * Store bridge — routes QueryBuilder write units through the native
- * codegraph-kernel store module (R3a) with silent TS fallback.
+ * chimera-session-data store module (single bundled rusqlite engine)
+ * with TS SQL fallback inside the same SQLite engine in native mode.
  *
  * Shape of the seam (queries.ts owns the call sites):
  *   - Standalone covered writes (insertNodes / insertEdges /
@@ -51,14 +52,15 @@
  * to R3_PROPOSAL §2 acceptance #4 for R3a; migrating the bridge into a worker
  * thread is a recorded follow-up.
  *
- * # Dual-connection coexistence
+ * # Shared SQLite engine coexistence
  *
- * The Rust handle owns its own rusqlite connection to the SAME database file
- * the TS adapter connection has open (WAL, busy_timeout=5000 mirrored on both
- * sides — store.rs StoreConn::open). Writers serialize on the WAL write lock;
- * TS readers see committed bridge writes (WAL). Never hold an OPEN TS
- * transaction while flushing a batch — the recording design guarantees that
- * (native mode defers every write; the flush happens with no TS txn active).
+ * The Rust store handle and TS sqlite-adapter connection both run on the
+ * SAME bundled rusqlite library inside chimera-session-data.node in native
+ * mode (single SQLite static registry per file; busy_timeout=5000 mirrored on
+ * both). Writers serialize on SQLite WAL write locks; TS readers see
+ * committed writes immediately. Never hold an OPEN TS transaction while
+ * flushing a batch — the recording design guarantees that (native mode defers
+ * every write; the flush happens with no TS txn active).
  */
 
 import type { Edge, FileRecord, Node, UnresolvedReference } from '../types';

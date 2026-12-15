@@ -1,6 +1,6 @@
 import { Database, type Statement } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
-import { createBridgeClient } from "./db-bridge"
+import { createBridgeClient, type BridgeClient, type BridgeOpenOptions } from "./db-bridge"
 import { SessionAddon } from "./session-addon"
 
 // (R2) drizzle-orm's bun-sqlite session re-prepares every query
@@ -75,4 +75,19 @@ export function init(path: string) {
   }
   const db = drizzle({ client: sqlite as Database })
   return db
+}
+
+export function openRaw(path: string, options: BridgeOpenOptions = {}): BridgeClient {
+  if (SessionAddon.engineMode() === "native") {
+    const client = createBridgeClient(path, options)
+    if (!client) {
+      throw new Error("native engine selected but SQLite bridge failed to open — refusing dual-engine fallback")
+    }
+    return client
+  }
+  const db = new Database(
+    path,
+    options.readonly ? { readonly: true } : options.create === false ? { readwrite: true } : { create: true },
+  )
+  return withPrepareCache(db) as unknown as BridgeClient
 }
