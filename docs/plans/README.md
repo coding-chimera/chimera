@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | [database-separation-and-pruning-plan.md](./database-separation-and-pruning-plan.md) | 实施中（Phase 1–2） | 2026-12-14 | 数据库多库分离（4+2 拓扑）、工具输出脱库（`ToolSpool` + `LiveToolParts`）与 L0–L3 分级裁剪计划 |
 | [memory-optimization-plan.md](./memory-optimization-plan.md) | 待评审 / 待开工 | 2026-12-10 | 面向数百 Agent 并行架构的分阶段内存优化计划（Phase 0 止血堵漏 → Phase 1 连接池化与等待态脱脂 → Phase 2 基线与多 Worktree 轻量化） |
+| [ptc-bench-plan.md](./ptc-bench-plan.md) | 待评审 / PTC 未实现 | 2026-12-15 | PTC（Programmatic Tool Calling）bench 执行计划：24 任务矩阵、direct vs nonexclusive-ptc 对照、fixture/grader/runner 扩展与分阶段交付（可直接交接 Gemini） |
 | [RUST_FULL_MIGRATION_PLAN.md](./RUST_FULL_MIGRATION_PLAN.md) | 部分推进 / 待裁定 | 2026-11-30 | 全量 Rust 化主线规划（含 Rust 调度内核、`chimera-session-data`、`chimera-transport`、oracle 门禁等） |
 | [GPUI_DESKTOP_PLAN.md](./GPUI_DESKTOP_PLAN.md) | 技术选型已定，实施暂缓 | 2026-10-29 | 原生桌面端（GPUI）调研与接入方案 |
 | [WEBUI_FOCUS_REDESIGN_PLAN.md](./WEBUI_FOCUS_REDESIGN_PLAN.md) | 设计定稿，等待开工 | 2026-10-14 | WebUI 聚焦化与服务端状态同步详细设计 |
