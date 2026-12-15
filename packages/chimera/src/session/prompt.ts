@@ -605,8 +605,9 @@ export const layer = Layer.effect(
       if (revealed.size === 0) return undefined
       const revealTimes = yield* toolSearch.revealTimes(input.sessionID)
       const compactionTime = latestCompactionTime(input.messages)
+      const toolSearchConfig = (yield* config.get()).tool_search
       const unpromoted = [...revealed]
-        .filter((id) => ToolSearch.isDeferredFor(input.model, id))
+        .filter((id) => ToolSearch.isDeferredFor(input.model, id, toolSearchConfig))
         .filter((id) => !isPromotedReveal(revealTimes.get(id), compactionTime))
         .toSorted((a, b) => a.localeCompare(b))
       if (unpromoted.length === 0) return undefined
@@ -1449,6 +1450,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // across that boundary anyway, so the schema bytes are free).
       const revealedDeferred = yield* toolSearch.revealed(session.id)
       const revealTimes = yield* toolSearch.revealTimes(session.id)
+      const toolSearchConfig = (yield* config.get()).tool_search
       const deferredHidden: string[] = []
       const revealedCallable: Record<string, AITool> = {}
       // Wire JSON schema per deferred tool, so the OpenAI-native tool_search
@@ -1459,7 +1461,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         providerID: model.providerID,
         agent,
       })) {
-        const deferred = ToolSearch.isDeferredFor(model, item.id)
+        const deferred = ToolSearch.isDeferredFor(model, item.id, toolSearchConfig)
         // Schema is captured before the defer filter: the native gateway hands
         // the model definitions for tools that are still hidden this turn.
         const schema = ProviderTransform.schema(model, EffectZod.toJsonSchema(item.parameters))
@@ -1864,6 +1866,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               agentMode: agent.mode,
               permission: Permission.merge(agent.permission, session.permission ?? []),
               model,
+              config: toolSearchConfig,
               parameters: ProviderTransform.schema(
                 model,
                 EffectZod.toJsonSchema(ToolSearch.ToolSearchParameters),

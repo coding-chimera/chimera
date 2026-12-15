@@ -5,10 +5,11 @@ import { NamedError } from "@opencode-ai/core/util/error"
 import { Skill } from "../../src/skill"
 import { Permission } from "../../src/permission"
 import PROMPT_BROWSER from "../../src/session/prompt/browser.txt"
-import PROMPT_BROWSER_QWEN from "../../src/session/prompt/browser-qwen.txt"
+import PROMPT_BROWSER_VISIBLE from "../../src/session/prompt/browser-visible.txt"
 import { SystemPrompt } from "../../src/session/system"
 import { MCP } from "../../src/mcp"
 import { LLM } from "../../src/session/llm"
+import type { ModelPolicy } from "../../src/provider/model-policy"
 import { testEffect } from "../lib/effect"
 
 const skills: Skill.Info[] = [
@@ -603,23 +604,24 @@ describe("session.system capability segments", () => {
 
   type CapabilityModel = NonNullable<Parameters<typeof SystemPrompt.capabilitySegments>[1]>
   const qwenModel = (id: string) => ({ providerID: "test", api: { id } }) as unknown as CapabilityModel
-  const browserSegment = (model?: CapabilityModel) =>
-    SystemPrompt.capabilitySegments({ browser_open: {} }, model).find((segment) => segment.key === "core/browser")
+  const browserSegment = (model?: CapabilityModel, toolSearch?: ModelPolicy.ToolSearchDisclosureConfig) =>
+    SystemPrompt.capabilitySegments({ browser_open: {} }, model, toolSearch).find(
+      (segment) => segment.key === "core/browser",
+    )
+  const visibleBlock = `${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_VISIBLE.trimEnd()}`
 
-  test("qwen4-max appends the qwen browser discipline block", () => {
+  test("qwen4-max (disclosure off by default) appends the visible-state browser block", () => {
     const segment = browserSegment(qwenModel("qwen4-max"))
     expect(segment?.key).toBe("core/browser")
-    expect(segment?.content).toBe(`${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`)
+    expect(segment?.content).toBe(visibleBlock)
     expect(segment?.content).toContain("`browser_open` -> `browser_snapshot`")
     expect(segment?.content).toContain("directly available")
-    expect(segment?.content).toContain("curl")
   })
 
-  test("dated qwen4-max snapshots also get the qwen browser block", () => {
+  test("dated qwen4-max snapshots also get the visible-state browser block", () => {
     const segment = browserSegment(qwenModel("qwen4-max-2026-10-01"))
-    expect(segment?.content).toBe(`${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`)
+    expect(segment?.content).toBe(visibleBlock)
     expect(segment?.content).toContain("directly available")
-    expect(segment?.content).toContain("curl")
   })
 
   test("other qwen models keep the base browser segment", () => {
@@ -631,6 +633,17 @@ describe("session.system capability segments", () => {
   test("non-qwen models keep the base browser segment", () => {
     expect(browserSegment(qwenModel("claude-sonnet-4"))?.content).toBe(PROMPT_BROWSER)
     expect(browserSegment(qwenModel("gpt-5.5"))?.content).toBe(PROMPT_BROWSER)
+  })
+
+  test("config can re-enable disclosure on qwen4-max and disable it elsewhere", () => {
+    expect(browserSegment(qwenModel("qwen4-max"), { enabled: true })?.content).toBe(PROMPT_BROWSER)
+    expect(browserSegment(qwenModel("gpt-5.5"), { enabled: false })?.content).toBe(visibleBlock)
+    expect(
+      browserSegment(qwenModel("qwen4-max"), { models: { "qwen4-max": true } })?.content,
+    ).toBe(PROMPT_BROWSER)
+    expect(
+      browserSegment(qwenModel("claude-sonnet-4"), { models: { "claude-sonnet-4": false } })?.content,
+    ).toBe(visibleBlock)
   })
 
   test("qwen4-max without browser_open gets no browser segment", () => {

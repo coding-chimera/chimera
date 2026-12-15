@@ -251,6 +251,7 @@ export function systemSegments(
   },
   multiAgent: string | undefined,
   variant: string | undefined,
+  toolSearch?: ModelPolicy.ToolSearchDisclosureConfig,
 ): SystemPrompt.Segment[] {
   return [
     // use agent prompt otherwise provider prompt
@@ -260,7 +261,7 @@ export function systemSegments(
     ...SystemPrompt.overlaySegments(input.model),
     // capability layers (chimera/workbrief/browser) only in the non-override
     // branch: an agent.prompt override replaces the entire provider stack.
-    ...(!input.agent.prompt ? SystemPrompt.capabilitySegments(input.tools, input.model) : []),
+    ...(!input.agent.prompt ? SystemPrompt.capabilitySegments(input.tools, input.model, toolSearch) : []),
     ...(multiAgent ? [{ key: "policy/multi-agent", content: multiAgent }] : []),
     ...(!input.small && !input.parentSessionID ? SystemPrompt.ultraVariantSegments(input.model, variant) : []),
     // any custom prompt passed into this call
@@ -310,6 +311,10 @@ const live: Layer.Layer<
         [config.get(), provider.getProvider(input.model.providerID), auth.get(input.model.providerID)],
         { concurrency: "unbounded" },
       )
+      // Progressive disclosure state for this model: false means every deferred
+      // tool is in the wire array, so unknown-tool guidance must not tell the
+      // model to reveal anything.
+      const disclosureOn = ModelPolicy.disclosureEnabled(input.model, cfg.tool_search)
 
       // TODO: move this to a proper hook
       const isOpenaiOauth = item.id === "openai" && info?.type === "oauth"
@@ -351,6 +356,7 @@ const live: Layer.Layer<
         { ...input, tools: capabilityTools(tools, input, revealedCallable) },
         multiAgent,
         profile.key,
+        cfg.tool_search,
       )
       // experimental.system_context: the first turn stores the assembled
       // baseline, later turns reuse it and inject source changes as an extra
@@ -488,6 +494,7 @@ const live: Layer.Layer<
             messages: input.messages,
             tools,
             revealedCallable,
+            toolSearchConfig: cfg.tool_search,
             // The Codex OAuth branch is the official openai provider, which is
             // never alibailian, so the named-tool form cannot reach it.
             toolChoice: typeof toolChoice === "string" ? toolChoice : undefined,
@@ -597,7 +604,7 @@ const live: Layer.Layer<
           if (!t || !t.execute) {
             return {
               result: "",
-              error: ToolSearch.unknownToolGuidance(toolName),
+              error: ToolSearch.unknownToolGuidance(toolName, disclosureOn),
             }
           }
           try {
@@ -782,7 +789,7 @@ const live: Layer.Layer<
               ...failed.toolCall,
               input: JSON.stringify({
                 tool: toolName,
-                error: ToolSearch.unknownToolGuidance(toolName),
+                error: ToolSearch.unknownToolGuidance(toolName, disclosureOn),
               }),
               toolName: "invalid",
             }

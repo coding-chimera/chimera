@@ -385,57 +385,89 @@ describe("session.tool-search prompt loop (phase 2)", () => {
     ),
   )
 
-  loopIt.live("qwen4-max exposes browser_* from turn 1 and filters them out of the deferred catalog", () =>
+  loopIt.live("qwen4-max (disclosure off by default) exposes every deferred id and advertises nothing to reveal", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
-        const session = yield* startSession("Qwen visible browser")
+        const session = yield* startSession("Qwen visible tools")
         yield* promptStart(session.id, "start", {
           providerID: ProviderID.make("test"),
           modelID: ModelID.make("qwen4-max"),
         })
         yield* llm.tool("tool_search", { query: "browser" })
-        yield* llm.text("no browser reveal")
+        yield* llm.text("no reveal needed")
         yield* prompt.loop({ sessionID: session.id })
 
         const inputs = yield* llm.inputs
         const names = wireLists(inputs)[0]
-        // browser_* are in the wire array from the first request (so they are
-        // absent from resolveTools' deferredHidden view).
-        for (const id of [
-          "browser_open",
-          "browser_snapshot",
-          "browser_click",
-          "browser_type",
-          "browser_screenshot",
-          "browser_close",
-          "browser_evaluate",
-        ])
-          expect(names).toContain(id)
+        // Disclosure is off for qwen4-max by default, so every deferred id is
+        // in the wire array from the first request.
+        for (const id of ToolSearch.DEFERRED_TOOL_IDS) expect(names).toContain(id)
         expect(names).toContain("tool_search")
 
-        // the registry description view omits browser_* from the catalog
+        // the registry description view says nothing is deferred
         const body = inputs.find((entry) => Array.isArray(entry.tools) && (entry.tools as unknown[]).length > 0)!
         const searchTool = ((body.tools ?? []) as Array<{ function?: { name?: string; description?: string } }>).find(
           (entry) => entry.function?.name === "tool_search",
         )
-        expect(searchTool?.function?.description).toContain("directly available")
+        expect(searchTool?.function?.description).toContain("Progressive tool disclosure is disabled")
         expect(searchTool?.function?.description).not.toContain("browser automation")
 
-        // tool_search cannot reveal browser tools on this route
+        // tool_search has nothing to reveal on this route
         const outputs = (yield* sessions.messages({ sessionID: session.id })).flatMap((m) => m.parts)
         const search = outputs.find((part) => part.type === "tool" && part.tool === "tool_search")
         if (search?.type !== "tool" || search.state.status !== "completed") throw new Error("missing tool_search part")
-        expect(search.state.output).toContain("directly available")
+        expect(search.state.output).toContain("progressive tool disclosure is disabled")
         expect(search.state.output).not.toContain("browser_open")
 
         const toolSearch = yield* ToolSearch.Service
         const revealed = yield* toolSearch.revealed(session.id)
-        expect(revealed.has("browser_open")).toBe(false)
-        expect(revealed.has("browser_snapshot")).toBe(false)
+        expect(revealed.size).toBe(0)
       }),
       { git: true, config: qwenConfig },
+    ),
+  )
+
+  loopIt.live("tool_search config re-enables disclosure on qwen4-max and can disable it elsewhere", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+
+        // qwen4-max + models override: disclosure back on -> deferred ids hidden.
+        const sessions = yield* Session.Service
+
+        // qwen4-max + models override: disclosure back on -> deferred ids hidden.
+        const qwen = yield* startSession("Qwen disclosure re-enabled")
+        yield* promptStart(qwen.id, "start", {
+          providerID: ProviderID.make("test"),
+          modelID: ModelID.make("qwen4-max"),
+        })
+        yield* llm.text("one")
+        yield* prompt.loop({ sessionID: qwen.id })
+        const qwenNames = wireLists(yield* llm.inputs)[0]
+        for (const id of ToolSearch.DEFERRED_TOOL_IDS) expect(qwenNames).not.toContain(id)
+        expect(qwenNames).toContain("tool_search")
+
+        // default test-model + enabled:false -> every deferred id visible.
+        const plain = yield* startSession("Default model disclosure off")
+        yield* promptStart(plain.id, "start")
+        yield* llm.text("two")
+        yield* prompt.loop({ sessionID: plain.id })
+        const plainNames = wireLists(yield* llm.inputs).at(-1)!
+        for (const id of ToolSearch.DEFERRED_TOOL_IDS) expect(plainNames).toContain(id)
+
+        const toolSearch = yield* ToolSearch.Service
+        expect((yield* toolSearch.revealed(plain.id)).size).toBe(0)
+        expect(sessions).toBeDefined()
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...qwenConfig(url),
+          tool_search: { enabled: false, models: { "qwen4-max": true } },
+        }),
+      },
     ),
   )
 

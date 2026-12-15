@@ -6,6 +6,7 @@ import z from "zod"
 import { type Auth } from "@/auth"
 import { codexAuthHeaders, codexEndpointUrl } from "@/plugin/codex"
 import type { Provider } from "@/provider/provider"
+import { ModelPolicy } from "@/provider/model-policy"
 import type { Event as LLMEvent } from "./llm"
 import { decodeRemoteCompactionInput, type RemoteCompactionOutputItem } from "./remote-compaction-codec"
 import { ToolSearch } from "./tool-search"
@@ -212,6 +213,10 @@ export type CodexResponsesInput = {
   // view so revealed tools execute on the Codex Responses wire without ever
   // appearing in the request's tool array (buildRequestBody ignores this field).
   revealedCallable?: Record<string, Tool>
+  // Progressive-disclosure config for this turn. When disclosure is off the
+  // model already has every tool, so unknown-tool guidance must not tell it to
+  // reveal anything.
+  toolSearchConfig?: ModelPolicy.ToolSearchDisclosureConfig
   toolChoice?: "auto" | "required" | "none"
   params: {
     temperature?: number
@@ -1187,7 +1192,9 @@ async function executeTool(input: CodexResponsesInput, toolName: string, args: u
       type: "tool-error",
       toolCallId,
       toolName,
-      error: new Error(ToolSearch.unknownToolGuidance(toolName)),
+      error: new Error(
+        ToolSearch.unknownToolGuidance(toolName, ModelPolicy.disclosureEnabled(input.model, input.toolSearchConfig)),
+      ),
     })
   }
   try {

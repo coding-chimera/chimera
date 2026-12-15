@@ -10,6 +10,14 @@ export interface AstraReadDedupConfig {
   gpt_6_astra?: boolean
 }
 
+// Progressive-disclosure override surface (config `tool_search`). `models`
+// keys match the normalized model id exactly or as a versioned prefix
+// (`entry-...`); the longest matching key wins.
+export interface ToolSearchDisclosureConfig {
+  enabled?: boolean
+  models?: Record<string, boolean>
+}
+
 const ASTRA_ID = /^gpt-6(?:\.\d+)?-astra(?:$|[-.])/
 
 function normalizeModelID(value: string | undefined) {
@@ -46,6 +54,30 @@ export function isKimiNextRead(model: ModelPolicyRef | undefined) {
 export function isQwen4Max(model: ModelPolicyRef | undefined) {
   const id = primaryModelID(model)
   return id === "qwen4-max" || (id?.startsWith("qwen4-max-") ?? false)
+}
+
+// Built-in default: qwen4-max cannot emit tool names absent from the wire tool
+// array, so progressive disclosure is off for it (every deferred tool is
+// visible). Every other model keeps disclosure on. Config precedence:
+// per-model `models` override (longest match) ?? global `enabled` ?? default.
+export function disclosureEnabled(
+  model: ModelPolicyRef | undefined,
+  config?: ToolSearchDisclosureConfig | undefined,
+) {
+  const id = primaryModelID(model)
+  if (id && config?.models) {
+    let best: { length: number; value: boolean } | undefined
+    for (const [rawKey, value] of Object.entries(config.models)) {
+      if (typeof value !== "boolean") continue
+      const key = normalizeModelID(rawKey)
+      if (!key) continue
+      if (id !== key && !id.startsWith(`${key}-`)) continue
+      if (!best || key.length > best.length) best = { length: key.length, value }
+    }
+    if (best) return best.value
+  }
+  if (typeof config?.enabled === "boolean") return config.enabled
+  return !isQwen4Max(model)
 }
 
 export function astraReadDedupEnabled(config: AstraReadDedupConfig | undefined) {

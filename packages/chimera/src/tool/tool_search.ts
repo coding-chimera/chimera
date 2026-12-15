@@ -1,44 +1,49 @@
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import DESCRIPTION from "./tool_search.txt"
-import QWEN_DESCRIPTION from "./tool_search_qwen.txt"
+import VISIBLE_DESCRIPTION from "./tool_search_visible.txt"
 import { ToolSearch, ToolSearchParameters } from "@/session/tool-search"
 import { Agent } from "@/agent/agent"
 import { Session } from "@/session/session"
 import { Permission } from "@/permission"
-import type { ModelPolicyRef } from "@/provider/model-policy"
+import { Config } from "@/config/config"
+import { ModelPolicy, type ModelPolicyRef } from "@/provider/model-policy"
 
 type Metadata = {
   revealed?: string[]
   alreadyRevealed?: string[]
 }
 
-// Model-aware no-match guidance: browser_* are directly visible on qwen4-max,
-// so the gateway must not tell that route to reveal them. Non-qwen text is
-// byte-identical to the historical message.
-function noMatchOutput(query: string, model: ModelPolicyRef | undefined) {
-  if (!ToolSearch.isDeferredFor(model, "browser_open"))
-    return `No deferred tools matched "${query}"; try another keyword. The browser_* tools are directly available in your tool list on this route — call them directly and do not search for them. Other deferred categories: lsp (language-server intelligence), subagent_model_* (subagent model routing), chimera_obligation_* / chimera_obligations_sync (tracked follow-up), chimera_oracle_* (verification evidence recall).`
+// No-match guidance. With disclosure on, the historical message is kept
+// byte-identical. With disclosure off every deferred tool is already in the
+// tool list, so the gateway must not tell the model to reveal anything.
+function noMatchOutput(
+  query: string,
+  model: ModelPolicyRef | undefined,
+  config?: ModelPolicy.ToolSearchDisclosureConfig,
+) {
+  if (!ModelPolicy.disclosureEnabled(model, config))
+    return `No deferred tools matched "${query}"; progressive tool disclosure is disabled for this model, so every tool is directly available in your tool list. There are no deferred tools to reveal on this route.`
   return `No deferred tools matched "${query}"; try another keyword. Deferred categories: browser_* (browser automation), lsp (language-server intelligence), subagent_model_* (subagent model routing), chimera_obligation_* / chimera_obligations_sync (tracked follow-up), chimera_oracle_* (verification evidence recall).`
 }
 
-// Description-only registry view: on qwen4-max the deferred catalog no longer
-// advertises browser_* (they are in the wire array from turn 1).
-export function qwenToolSearchView(modelID: string) {
-  if (ToolSearch.isDeferredFor({ id: modelID }, "browser_open")) return undefined
-  return { description: QWEN_DESCRIPTION, parameters: undefined, formatValidationError: undefined }
+// Description-only registry view: when progressive disclosure is off for this
+// model, the gateway advertises that nothing is deferred.
+export function disclosureOffToolSearchView(modelID: string, config?: ModelPolicy.ToolSearchDisclosureConfig) {
+  if (ModelPolicy.disclosureEnabled({ id: modelID }, config)) return undefined
+  return { description: VISIBLE_DESCRIPTION, parameters: undefined, formatValidationError: undefined }
 }
-
 export const ToolSearchTool = Tool.define<
   typeof ToolSearchParameters,
   Metadata,
-  ToolSearch.Service | Agent.Service | Session.Service
+  ToolSearch.Service | Agent.Service | Session.Service | Config.Service
 >(
   "tool_search",
   Effect.gen(function* () {
     const toolSearch = yield* ToolSearch.Service
     const agents = yield* Agent.Service
     const sessions = yield* Session.Service
+    const config = yield* Config.Service
 
     return {
       description: DESCRIPTION,
@@ -54,10 +59,12 @@ export const ToolSearchTool = Tool.define<
           const agent = yield* agents.get(ctx.agent)
           const session = yield* sessions.get(ctx.sessionID).pipe(Effect.orDie)
           const model = ctx.extra?.model as ModelPolicyRef | undefined
+          const toolSearchConfig = (yield* config.get()).tool_search
           const candidates = ToolSearch.deferredCandidates({
             agentMode: agent.mode,
             permission: Permission.merge(agent.permission, session.permission ?? []),
             model,
+            config: toolSearchConfig,
           })
           const matches = toolSearch.search({
             query: params.query,
@@ -68,7 +75,7 @@ export const ToolSearchTool = Tool.define<
             return {
               title: "Tool Search",
               metadata: {},
-              output: noMatchOutput(params.query, model),
+              output: noMatchOutput(params.query, model, toolSearchConfig),
             }
           const revealed = yield* toolSearch.revealed(ctx.sessionID)
           const already = matches.filter((match) => revealed.has(match.id))

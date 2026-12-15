@@ -8,7 +8,7 @@ import PROMPT_CHIMERA from "./prompt/chimera.txt"
 import PROMPT_DEFAULT from "./prompt/default.txt"
 import PROMPT_WORKFLOW from "./prompt/workflow.txt"
 import PROMPT_BROWSER from "./prompt/browser.txt"
-import PROMPT_BROWSER_QWEN from "./prompt/browser-qwen.txt"
+import PROMPT_BROWSER_VISIBLE from "./prompt/browser-visible.txt"
 import PROMPT_WORKBRIEF from "./prompt/workbrief.txt"
 import PROMPT_GPT4 from "./prompt/gpt-4.txt"
 import PROMPT_GEMINI from "./prompt/gemini.txt"
@@ -169,10 +169,18 @@ export function providerSegments(model: Provider.Model): Segment[] {
 // Capability layers are injected conditionally based on the tools present in
 // the (permission-filtered) tool set for the turn.
 
-export function capabilitySegments(tools: Record<string, unknown>, model?: Provider.Model): Segment[] {
-  const browser = model && ModelPolicy.isQwen4Max(model)
-    ? `${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_QWEN.trimEnd()}`
-    : PROMPT_BROWSER
+export function capabilitySegments(
+  tools: Record<string, unknown>,
+  model?: Provider.Model,
+  toolSearch?: ModelPolicy.ToolSearchDisclosureConfig,
+): Segment[] {
+  // When progressive disclosure is off for this model, every deferred tool is
+  // directly available, so the browser layer must teach direct use instead of
+  // the reveal-then-call flow.
+  const browser =
+    model && !ModelPolicy.disclosureEnabled(model, toolSearch)
+      ? `${PROMPT_BROWSER.trimEnd()}\n\n${PROMPT_BROWSER_VISIBLE.trimEnd()}`
+      : PROMPT_BROWSER
   return [
     ...(Object.keys(tools).some((name) => name.startsWith("chimera_"))
       ? [{ key: "core/chimera", content: PROMPT_CHIMERA }]

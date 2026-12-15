@@ -28,7 +28,7 @@ import { WriteTool } from "./write"
 import { AstEditTool } from "./ast_edit"
 import { WorkBriefTool } from "./workbrief"
 import { GoalCreateTool, GoalGetTool, GoalUpdateTool } from "./goal"
-import { ToolSearchTool, qwenToolSearchView } from "./tool_search"
+import { ToolSearchTool, disclosureOffToolSearchView } from "./tool_search"
 import {
   MemoryForgetTool,
   MemoryListTool,
@@ -611,7 +611,7 @@ export const layer = Layer.effect(
             tool.id === ChimeraSwarmTool.id
               ? autoBackgroundView(input.modelID)
               : tool.id === ToolSearchTool.id
-                ? qwenToolSearchView(input.modelID)
+                ? disclosureOffToolSearchView(input.modelID, cfg.tool_search)
                 : undefined
           return {
             id: tool.id,

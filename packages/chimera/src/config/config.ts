@@ -44,6 +44,7 @@ import { ConfigPlugin } from "./plugin"
 import { ConfigProvider } from "./provider"
 import { ConfigServer } from "./server"
 import { ConfigSkills } from "./skills"
+import { ConfigToolSearch } from "./tool-search"
 import { ConfigV2Compat } from "./v2-compat"
 import { ConfigVariable } from "./variable"
 import { Npm } from "@opencode-ai/core/npm"
@@ -296,6 +297,10 @@ export const Info = Schema.Struct({
   }),
   browser: Schema.optional(ConfigBrowser.Info).annotate({
     description: "Browser tool launch settings (headless/headed)",
+  }),
+  tool_search: Schema.optional(ConfigToolSearch.Info).annotate({
+    description:
+      "Progressive tool disclosure: global on/off plus per-model overrides (models.<id> = true|false). qwen4-max defaults to off, exposing every deferred tool directly.",
   }),
   enterprise: Schema.optional(
     Schema.Struct({

@@ -1,0 +1,3 @@
+Progressive tool disclosure is disabled for this model: every tool is directly available in your tool list, and there are NO deferred tools to reveal on this route. Do not call `tool_search` — it has nothing to search for and will only tell you the same thing.
+
+Use the tools you need directly by name. If a tool is missing, it is not part of this session's toolset (it may be permission-restricted), and searching for it will not add it.

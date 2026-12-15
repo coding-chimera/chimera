@@ -146,11 +146,15 @@ export function isDeferredTool(id: string) {
   return DEFERRED_TOOL_IDS.has(id)
 }
 
-// Model-aware deferral: qwen4-max cannot emit tool names absent from the wire
-// tool array, so browser_* tools are surfaced from turn 1 on that route
-// instead of riding phase-2 by-name disclosure.
-export function isDeferredFor(model: ModelPolicy.ModelPolicyRef | undefined, id: string) {
-  return isDeferredTool(id) && !(ModelPolicy.isQwen4Max(model) && id.startsWith("browser_"))
+// Model-aware deferral: when progressive disclosure is enabled for the model
+// (the default everywhere except qwen4-max), deferred ids stay hidden until
+// revealed. When disclosure is off, every deferred tool is exposed directly.
+export function isDeferredFor(
+  model: ModelPolicy.ModelPolicyRef | undefined,
+  id: string,
+  config?: ModelPolicy.ToolSearchDisclosureConfig | undefined,
+) {
+  return isDeferredTool(id) && ModelPolicy.disclosureEnabled(model, config)
 }
 
 export const DEFERRED_TOOL_HINT =
@@ -175,10 +179,10 @@ export function isToolSearchAlias(id: string) {
 // executor, workflow executor): deferred ids keep the reveal guidance, a
 // misnamed tool_search call gets the exact invocation contract instead of a
 // pointer back at itself.
-export function unknownToolGuidance(id: string) {
+export function unknownToolGuidance(id: string, deferred = true) {
   if (isToolSearchAlias(id))
     return `Unknown tool: ${id}. The tool-discovery gateway is named exactly \`${TOOL_SEARCH_ID}\` — call it as \`${TOOL_SEARCH_ID}\` with { "query": "<keywords>" } to search and reveal deferred tools. It is always in your tool list; it is never deferred and cannot be revealed.`
-  return `Unknown tool: ${id}${isDeferredTool(id) ? DEFERRED_TOOL_HINT : ""}`
+  return `Unknown tool: ${id}${deferred && isDeferredTool(id) ? DEFERRED_TOOL_HINT : ""}`
 }
 
 export function deferredSummary(id: string) {
@@ -244,6 +248,7 @@ export function deferredCandidates(input: {
   agentMode: string
   permission: Permission.Ruleset
   model?: ModelPolicy.ModelPolicyRef
+  config?: ModelPolicy.ToolSearchDisclosureConfig
 }): Candidate[] {
   const denied = Permission.disabled(
     DEFERRED_TOOLS.map((tool) => tool.id),
@@ -253,7 +258,7 @@ export function deferredCandidates(input: {
     (tool) =>
       !denied.has(tool.id) &&
       !(input.agentMode === "subagent" && SUBAGENT_HIDDEN.includes(tool.id)) &&
-      isDeferredFor(input.model, tool.id),
+      isDeferredFor(input.model, tool.id, input.config),
   ).map((tool) => ({ id: tool.id, description: tool.summary }))
 }
 
@@ -286,6 +291,9 @@ export type NativeToolSearchInput = {
   agentMode: string
   permission: Permission.Ruleset
   model?: ModelPolicy.ModelPolicyRef
+  // Progressive-disclosure config; when disclosure is off the candidate set
+  // is empty and the gateway has nothing to reveal.
+  config?: ModelPolicy.ToolSearchDisclosureConfig
   // JSON schema the model fills for the gateway itself ({ query, limit? }).
   parameters: JSONObject
   // Deferred id -> the wire JSON schema built for that tool this turn.
