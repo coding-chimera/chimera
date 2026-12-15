@@ -710,6 +710,7 @@ export const ShellTool = Tool.define(
         output,
       }
       const finishedAt = new Date().toISOString()
+      const oracleOutput = tail(output, 25, 1024).text
       yield* Chimera.recordToolOracle({
         kind: "shell",
         toolID: ShellID.ToolID,
@@ -723,7 +724,8 @@ export const ShellTool = Tool.define(
             cwd: input.cwd,
             description: input.description,
             exit: code,
-            output,
+            output: oracleOutput,
+            outputBytes: Buffer.byteLength(output, "utf-8"),
             truncated: cut,
             timeout: input.timeout,
             expired,

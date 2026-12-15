@@ -23,6 +23,8 @@ import type { SystemError } from "bun"
 import type { Provider } from "@/provider/provider"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { Effect, Schema, Types } from "effect"
+import { ToolSpool } from "@/util/tool-spool"
+import { LiveToolParts } from "./live-tool-parts"
 import { zod, ZodOverride } from "@/util/effect-zod"
 import { NonNegativeInt, withStatics } from "@/util/schema"
 import {
@@ -802,13 +804,76 @@ const info = (row: typeof MessageTable.$inferSelect) =>
     sessionID: row.session_id,
   }) as Info
 
+export function hydratePart<T extends Part>(rawPart: T, options?: { pruneCompacted?: boolean }): T {
+  const overlaid = LiveToolParts.overlayPart(rawPart)
+  if (overlaid.type !== "tool" || overlaid.state.status !== "completed") return overlaid
+  if (overlaid.state.time.compacted) {
+    if (!options?.pruneCompacted) return overlaid
+    return {
+      ...overlaid,
+      state: {
+        ...overlaid.state,
+        output: CLEARED_TOOL_OUTPUT,
+        attachments: undefined,
+      },
+    } as T
+  }
+  const rawOutput = overlaid.state.output
+  const output = ToolSpool.hydrateOutput(overlaid.sessionID, overlaid.id, rawOutput)
+  const rawAttachments = overlaid.state.attachments
+  const attachments = rawAttachments
+    ? rawAttachments
+        .map((att, idx) => {
+          const url = ToolSpool.hydrateAttachmentUrlFromSpool(overlaid.sessionID, overlaid.id, idx, att.url)
+          return url === undefined ? undefined : url === att.url ? att : { ...att, url }
+        })
+        .filter((att): att is NonNullable<typeof att> => att !== undefined)
+    : undefined
+  const attachmentsChanged =
+    rawAttachments !== undefined &&
+    attachments !== undefined &&
+    (attachments.length !== rawAttachments.length || attachments.some((att, idx) => att !== rawAttachments[idx]))
+  const shouldRestoreBashMeta =
+    overlaid.tool === "bash" &&
+    ToolSpool.isPersistedOutput(rawOutput) &&
+    overlaid.state.metadata !== undefined &&
+    overlaid.state.metadata.output === undefined &&
+    output !== rawOutput
+  if (output === rawOutput && !attachmentsChanged && !shouldRestoreBashMeta) return overlaid
+  return {
+    ...overlaid,
+    state: {
+      ...overlaid.state,
+      output,
+      ...(shouldRestoreBashMeta
+        ? {
+            metadata: {
+              ...overlaid.state.metadata,
+              output: output.length <= 30_000 ? output : "...\n\n" + output.slice(-30_000),
+            },
+          }
+        : {}),
+      ...(rawAttachments !== undefined
+        ? { attachments: attachments && attachments.length > 0 ? attachments : undefined }
+        : {}),
+    },
+  } as T
+}
+
+export function hydrateItems(items: WithParts[], options?: { pruneCompacted?: boolean }): WithParts[] {
+  return items.map((item) => ({
+    ...item,
+    parts: item.parts.map((entry) => hydratePart(entry, options)),
+  }))
+}
+
 const part = (row: typeof PartTable.$inferSelect) =>
-  ({
+  hydratePart({
     ...row.data,
     id: row.id,
     sessionID: row.session_id,
     messageID: row.message_id,
-  }) as Part
+  } as Part)
 
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
@@ -1300,7 +1365,7 @@ function nativePageResult(sessionID: SessionID, limit: number, before: Cursor | 
     if (items.length === 0 && json.sessionExists === false)
       throw new NotFoundError({ message: `Session not found: ${sessionID}` })
     return {
-      items,
+      items: hydrateItems(items),
       more: json.more,
       cursor:
         json.more && json.next
@@ -1313,7 +1378,7 @@ function nativePageResult(sessionID: SessionID, limit: number, before: Cursor | 
   if (native.items.length === 0 && native.sessionExists === false)
     throw new NotFoundError({ message: `Session not found: ${sessionID}` })
   return {
-    items: native.items as unknown as WithParts[],
+    items: hydrateItems(native.items as unknown as WithParts[]),
     more: native.more,
     cursor:
       native.more && native.next
@@ -1415,12 +1480,15 @@ function prunedPartRows(ids: MessageID[]) {
       .all(),
   )
   for (const row of rows) {
-    const next = {
-      ...JSON.parse(row.data),
-      id: row.id,
-      sessionID: row.session_id,
-      messageID: row.message_id,
-    } as Part
+    const next = hydratePart(
+      {
+        ...JSON.parse(row.data),
+        id: row.id,
+        sessionID: row.session_id,
+        messageID: row.message_id,
+      } as Part,
+      { pruneCompacted: true },
+    )
     const list = partByMessage.get(row.message_id)
     if (list) list.push(next)
     else partByMessage.set(row.message_id, [next])
@@ -1463,7 +1531,7 @@ function* streamCompactionPruned(sessionID: SessionID): Generator<WithParts> {
         return
       }
       probed = true
-      const items = native.items as unknown as WithParts[]
+      const items = hydrateItems(native.items as unknown as WithParts[], { pruneCompacted: true })
       // Native returns ascending; the compaction walk consumes newest-first.
       for (let i = items.length - 1; i >= 0; i--) yield items[i]!
       if (!native.more || !native.next) return
@@ -1592,7 +1660,7 @@ function nativeParts(message_id: MessageID, limit?: number): Part[] | undefined 
       ? SessionDataPlane.readNativeParts(dbPath, sessionID, message_id)
       : SessionDataPlane.readNativePartsTail(dbPath, sessionID, message_id, limit)
   if (!result) return
-  return result.parts as Part[]
+  return result.parts.map((entry) => hydratePart(entry as Part))
 }
 
 export function parts(message_id: MessageID) {
@@ -1603,15 +1671,7 @@ function partsTs(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
-  return rows.map(
-    (row) =>
-      ({
-        ...row.data,
-        id: row.id,
-        sessionID: row.session_id,
-        messageID: row.message_id,
-      }) as Part,
-  )
+  return rows.map((row) => part(row))
 }
 
 /**
@@ -1636,17 +1696,7 @@ function partsTailTs(message_id: MessageID, limit: number) {
       .limit(limit)
       .all(),
   )
-  return rows
-    .map(
-      (row) =>
-        ({
-          ...row.data,
-          id: row.id,
-          sessionID: row.session_id,
-          messageID: row.message_id,
-        }) as Part,
-    )
-    .reverse()
+  return rows.map((row) => part(row)).reverse()
 }
 
 export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {

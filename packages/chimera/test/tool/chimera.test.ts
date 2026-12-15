@@ -7,7 +7,7 @@ import { Chimera } from "@/chimera"
 import { ReadOnlyPool } from "@/chimera/read-only-pool"
 import { ChimeraPromptContext } from "@/chimera/prompt-context"
 import type { ProjectGraphState } from "@/chimera"
-import { readActiveEditIntentClaims, readAuditRuns, readEditIntentWaiters, readPredesignRuns, registerEditIntentClaims, registerEditIntentWaiter } from "@/chimera/store"
+import { databaseStorePath, readActiveEditIntentClaims, readAuditRuns, readEditIntentWaiters, readPredesignRuns, registerEditIntentClaims, registerEditIntentWaiter } from "@/chimera/store"
 import { SessionToolMetadata } from "@/chimera/session-tool-metadata"
 import { CodeGraph, DatabaseConnection, getDatabasePath } from "@/graph"
 import type { Node as CodeGraphNode } from "@/graph"
@@ -1043,7 +1043,7 @@ describe("tool.chimera", () => {
 
       // Simulate degraded auto-recording (or a legacy record written before
       // audits were automatic): provenance stays, audit rows are dropped.
-      const raw = createDatabase(getDatabasePath(test.directory))
+      const raw = createDatabase(databaseStorePath(test.directory))
       try {
         raw.db.exec("DELETE FROM chimera_audit_run")
       } finally {

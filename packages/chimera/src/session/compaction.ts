@@ -24,6 +24,7 @@ import { SessionEvent } from "@/v2/session-event"
 import { SyncEvent } from "@/sync"
 import { RemoteCompaction } from "./remote-compaction"
 import { bindingFromMetadata, sameRemoteCompactionBinding } from "./remote-compaction-codec"
+import { ToolSpool } from "@/util/tool-spool"
 
 const log = Log.create({ service: "session.compaction" })
 
@@ -376,6 +377,9 @@ export const layer: Layer.Layer<
         for (const part of toPrune) {
           if (part.state.status === "completed") {
             part.state.time.compacted = Date.now()
+            part.state.output = MessageV2.CLEARED_TOOL_OUTPUT
+            delete part.state.attachments
+            ToolSpool.unlinkPart(part.sessionID, part.id)
             yield* session.updatePart(part)
           }
         }

@@ -10,6 +10,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { ToolID } from "./schema"
 import { TRUNCATION_DIR } from "./truncation-dir"
 import { SessionDataPlane } from "../session/data-plane"
+import { ToolSpool } from "@/util/tool-spool"
 const log = Log.create({ service: "truncation" })
 const RETENTION = Duration.days(7)
 
@@ -64,6 +65,7 @@ export const layer = Layer.effect(
         if (Identifier.timestamp(entry) >= cutoff) continue
         yield* fs.remove(path.join(TRUNCATION_DIR, entry)).pipe(Effect.catch(() => Effect.void))
       }
+      yield* Effect.sync(() => ToolSpool.sweepExpiredSessions()).pipe(Effect.ignore)
     })
 
     const write = Effect.fn("Truncate.write")(function* (text: string) {

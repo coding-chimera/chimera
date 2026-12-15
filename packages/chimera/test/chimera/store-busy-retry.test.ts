@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
 import { DatabaseConnection, getDatabasePath } from "@/graph"
-import { appendProvenanceRecord, closeStoreConnections, readProvenanceRecords } from "../../src/chimera/store"
+import { appendProvenanceRecord, auditDatabasePath, closeStoreConnections, databaseStorePath, readProvenanceRecords } from "../../src/chimera/store"
 import type { ToolMutationRecord } from "../../src/chimera/provenance"
 import { tmpdir } from "../fixture/fixture"
 
@@ -100,7 +101,7 @@ describe("Chimera store busy retry (F2)", () => {
       // is taken so opening it cannot race the holder's BEGIN IMMEDIATE.
       await readProvenanceRecords(tmp.path, artifact)
 
-      holder = Bun.spawn(["bun", "-e", lockHolderScript(dbPath, 5500)], { stdout: "pipe", stderr: "pipe" })
+      holder = Bun.spawn(["bun", "-e", lockHolderScript(databaseStorePath(tmp.path), 5500)], { stdout: "pipe", stderr: "pipe" })
       expect(await waitForLocked(holder)).toContain("locked")
 
       const startedAt = Date.now()
@@ -125,8 +126,9 @@ describe("Chimera store busy retry (F2)", () => {
 
   test("non-BUSY store failure keeps the existing JSONL fallback", async () => {
     await using tmp = await tmpdir()
-    const dbPath = getDatabasePath(tmp.path)
+    const dbPath = auditDatabasePath(tmp.path)
     const artifact = path.join(tmp.path, ".chimera", "chimera", "tool-provenance.jsonl")
+    await fs.mkdir(path.dirname(dbPath), { recursive: true })
     await Bun.write(dbPath, "this is not a sqlite database")
     closeStoreConnections()
 

@@ -62,7 +62,7 @@ export function readCompactionView(input: {
     if (typeof view.historyHash !== "string" || typeof view.hasRemoteCompaction !== "boolean") return
     return {
       historyHash: view.historyHash,
-      messages: parsed as MessageV2.WithParts[],
+      messages: Messages.hydrateItems(parsed as MessageV2.WithParts[], { pruneCompacted: true }),
       hasRemoteCompaction: view.hasRemoteCompaction,
     }
   }).pipe(

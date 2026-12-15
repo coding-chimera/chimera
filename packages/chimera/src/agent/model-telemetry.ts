@@ -34,6 +34,100 @@ export const BEST_EFFORT_QUEUE_LIMIT = 256
 const telemetryHashSalt = randomUUID()
 let writeRevision = 0
 
+export type StorageMode = "memory" | "sqlite"
+let storageModeOverride: StorageMode | undefined
+
+export function storageMode(): StorageMode {
+  return storageModeOverride ?? (process.env.CHIMERA_MODEL_TELEMETRY_DB === "1" ? "sqlite" : "memory")
+}
+
+export function setStorageModeForTests(mode: StorageMode | undefined) {
+  storageModeOverride = mode
+}
+
+const MAX_MEMORY_PROJECTS = 32
+const MAX_MEMORY_EVENTS = 512
+const MAX_MEMORY_TOMBSTONES = 512
+const MAX_MEMORY_BINDINGS = 512
+const MAX_MEMORY_DELEGATIONS = 512
+const MAX_MEMORY_ORACLE_LINKS = 512
+
+type MemoryEventEntry = {
+  event: ValidEvent
+  checksum: string
+}
+
+type MemoryTombstoneEntry = {
+  checksum: string
+  timeCompacted: number
+}
+
+type MemorySessionBinding = {
+  episodeID: string
+  parentDelegationID?: string
+  nextAttemptIndex: number
+}
+
+type MemoryOracleLink = {
+  oracleKey: string
+  sessionID: SessionID
+  delegationID: string
+  episodeID: string
+  attemptIndex: number
+  verificationEventID: string
+  verificationKind: string
+  status: string
+  trusted: boolean
+  timeOccurred: number
+}
+
+type MemoryProjectStore = {
+  events: Map<string, MemoryEventEntry>
+  tombstones: Map<string, MemoryTombstoneEntry>
+  sessionBindings: Map<string, MemorySessionBinding>
+  delegations: Map<string, typeof ModelTelemetryDelegationTable.$inferSelect>
+  oracleLinks: Map<string, MemoryOracleLink>
+}
+
+const memoryProjects = new Map<ProjectIDType, MemoryProjectStore>()
+const memorySessionProjects = new Map<string, ProjectIDType>()
+
+function evictMapToCap<K, V>(map: Map<K, V>, cap: number) {
+  while (map.size > cap) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
+  }
+}
+
+function getMemoryProjectStore(projectID: ProjectIDType, create: true): MemoryProjectStore
+function getMemoryProjectStore(projectID: ProjectIDType, create: false): MemoryProjectStore | undefined
+function getMemoryProjectStore(projectID: ProjectIDType, create: boolean): MemoryProjectStore | undefined {
+  const existing = memoryProjects.get(projectID)
+  if (existing) {
+    memoryProjects.delete(projectID)
+    memoryProjects.set(projectID, existing)
+    return existing
+  }
+  if (!create) return undefined
+  const store: MemoryProjectStore = {
+    events: new Map(),
+    tombstones: new Map(),
+    sessionBindings: new Map(),
+    delegations: new Map(),
+    oracleLinks: new Map(),
+  }
+  memoryProjects.set(projectID, store)
+  evictMapToCap(memoryProjects, MAX_MEMORY_PROJECTS)
+  return store
+}
+
+export function resetMemoryStoreForTests() {
+  memoryProjects.clear()
+  memorySessionProjects.clear()
+  writeRevision += 1
+}
+
 /** Monotonic process-wide revision incremented whenever telemetry events/compactions commit. */
 export function revision() {
   return writeRevision
@@ -1338,6 +1432,60 @@ function terminalLifecycleDuplicate(row: typeof ModelTelemetryDelegationTable.$i
   })
 }
 
+function appendMemory(projectID: ProjectIDType, event: ValidEvent, checksum: string): AppendResult {
+  const store = getMemoryProjectStore(projectID, true)
+  const tombstone = store.tombstones.get(event.eventID)
+  if (tombstone) {
+    if (tombstone.checksum === checksum) {
+      return { status: "duplicate", eventID: event.eventID, checksum, tombstoned: true }
+    }
+    return conflict(projectID, event.eventID, tombstone.checksum, checksum, true)
+  }
+
+  const existing = store.events.get(event.eventID)
+  if (existing) {
+    if (existing.checksum === checksum) {
+      return { status: "duplicate", eventID: event.eventID, checksum, tombstoned: false }
+    }
+    return conflict(projectID, event.eventID, existing.checksum, checksum, false)
+  }
+
+  const fanout = event.fanout
+  if (fanout && event.eventType !== "decision.recorded") {
+    if (fanout.fanoutID === event.eventID) throw new TelemetryFanoutLinkError({ reason: "self-link" })
+    const decisionID = event.decisionID
+    if (decisionID === undefined) throw new TelemetryFanoutLinkError({ reason: "missing-parent" })
+    const linked = [...store.events.values()].some(
+      (entry) =>
+        entry.event.eventType === "decision.recorded" &&
+        entry.event.decisionID === decisionID &&
+        (entry.event.eventID === fanout.fanoutID || entry.event.fanout?.fanoutID === fanout.fanoutID),
+    )
+    if (!linked) throw new TelemetryFanoutLinkError({ reason: "missing-parent" })
+  }
+
+  const ledger = event.delegationID ? store.delegations.get(event.delegationID) : undefined
+  if (ledger && isDelegationLifecycleEvent(event)) {
+    if (terminalLifecycleDuplicate(ledger, event, checksum)) {
+      return { status: "duplicate", eventID: event.eventID, checksum, tombstoned: false }
+    }
+    validateDelegationLifecycleIdentity(ledger, event)
+  }
+
+  store.events.set(event.eventID, { event, checksum })
+  evictMapToCap(store.events, MAX_MEMORY_EVENTS)
+  writeRevision += 1
+
+  if (ledger && isFinalEventType(event.eventType)) {
+    ledger.terminal_event_type = event.eventType
+    ledger.terminal_event_id = event.eventID
+    ledger.terminal_checksum = checksum
+    ledger.terminal_time = event.createdAt
+    ledger.time_updated = Date.now()
+  }
+  return { status: "inserted", eventID: event.eventID, checksum }
+}
+
 /** Idempotency is guaranteed only while the event row or its tombstone remains retained. */
 export function append(input: AppendInput): AppendResult
 export function append(input: Event): AppendResult
@@ -1350,6 +1498,14 @@ export function append(input: AppendInput | Event): AppendResult {
     throw new TelemetryValidationError({ reason: "invalid-project-id" })
   }
   const checksum = eventChecksum(event)
+
+  if (storageMode() === "memory") {
+    try {
+      return appendMemory(projectID, event, checksum)
+    } catch (error) {
+      return throwStorageError("append", error)
+    }
+  }
 
   try {
     return Database.transaction(
@@ -1486,6 +1642,24 @@ export function read(input: unknown): Event[] {
   if (value.eventTypes?.length === 0 || value.limit === 0) return []
   const target = value.limit ?? DEFAULT_READ_LIMIT
 
+  if (storageMode() === "memory") {
+    const store = getMemoryProjectStore(value.projectID, false)
+    if (!store) return []
+    const eventTypeSet = value.eventTypes ? new Set(value.eventTypes) : undefined
+    return [...store.events.values()]
+      .map((entry) => entry.event)
+      .filter(
+        (event) =>
+          (value.after === undefined || event.createdAt > value.after) &&
+          (value.before === undefined || event.createdAt < value.before) &&
+          (eventTypeSet === undefined || eventTypeSet.has(event.eventType)) &&
+          (value.episodeID === undefined || event.episodeID === value.episodeID) &&
+          (value.delegationID === undefined || event.delegationID === value.delegationID),
+      )
+      .sort((a, b) => (b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : a.eventID < b.eventID ? 1 : a.eventID > b.eventID ? -1 : 0))
+      .slice(0, target)
+  }
+
   try {
     return Database.use((db) => {
       const result: Event[] = []
@@ -1533,6 +1707,68 @@ export function read(input: unknown): Event[] {
 
 export function compact(input: unknown): CompactResult {
   const value = decodeCompactInput(input)
+  if (storageMode() === "memory") {
+    const store = getMemoryProjectStore(value.projectID, false)
+    if (!store) return { deleted: 0, tombstoned: 0, prunedTombstones: 0 }
+    const candidates = [...store.events.values()]
+      .filter(
+        (entry) =>
+          entry.event.createdAt < value.before &&
+          FINAL_EVENT_TYPES.includes(entry.event.eventType as (typeof FINAL_EVENT_TYPES)[number]),
+      )
+      .sort((a, b) =>
+        a.event.createdAt !== b.event.createdAt
+          ? a.event.createdAt - b.event.createdAt
+          : a.event.eventID < b.event.eventID
+            ? -1
+            : a.event.eventID > b.event.eventID
+              ? 1
+              : 0,
+      )
+      .slice(0, value.batchSize)
+
+    for (const entry of candidates) {
+      const existing = store.tombstones.get(entry.event.eventID)
+      if (existing) {
+        if (existing.checksum !== entry.checksum) {
+          conflict(value.projectID, entry.event.eventID, existing.checksum, entry.checksum, true)
+        }
+      } else {
+        store.tombstones.set(entry.event.eventID, {
+          checksum: entry.checksum,
+          timeCompacted: value.compactAt,
+        })
+        evictMapToCap(store.tombstones, MAX_MEMORY_TOMBSTONES)
+      }
+      store.events.delete(entry.event.eventID)
+    }
+    if (candidates.length > 0) writeRevision += 1
+
+    let prunedTombstones = 0
+    if (value.tombstoneBefore !== undefined) {
+      const expired = [...store.tombstones.entries()]
+        .filter(([, item]) => item.timeCompacted < value.tombstoneBefore!)
+        .sort((a, b) =>
+          a[1].timeCompacted !== b[1].timeCompacted
+            ? a[1].timeCompacted - b[1].timeCompacted
+            : a[0] < b[0]
+              ? -1
+              : a[0] > b[0]
+                ? 1
+                : 0,
+        )
+        .slice(0, value.batchSize)
+      for (const [id] of expired) {
+        store.tombstones.delete(id)
+        prunedTombstones += 1
+      }
+    }
+    return {
+      deleted: candidates.length,
+      tombstoned: candidates.length,
+      prunedTombstones,
+    }
+  }
   try {
     return Database.transaction(
       (tx) => {
@@ -1680,7 +1916,33 @@ function boundDelegationFromRow(row: typeof ModelTelemetryDelegationTable.$infer
   return delegation
 }
 
+function latestSessionDelegationMemory(store: MemoryProjectStore, sessionID: SessionID) {
+  return [...store.delegations.values()]
+    .filter((row) => row.session_id === sessionID)
+    .sort((a, b) => {
+      if (b.attempt_index !== a.attempt_index) return b.attempt_index - a.attempt_index
+      if (b.time_created !== a.time_created) return b.time_created - a.time_created
+      return a.delegation_id < b.delegation_id ? 1 : a.delegation_id > b.delegation_id ? -1 : 0
+    })[0]
+}
+
 export function getShadowSessionLineage(input: { projectID: ProjectIDType; sessionID: SessionID | string }) {
+  if (storageMode() === "memory") {
+    const store = getMemoryProjectStore(input.projectID, false)
+    if (!store) return undefined
+    const sessionID = input.sessionID as SessionID
+    const binding = store.sessionBindings.get(sessionID)
+    if (!binding) return undefined
+    const latest = latestSessionDelegationMemory(store, sessionID)
+    return {
+      episodeID: binding.episodeID,
+      ...(latest?.delegation_id
+        ? { parentDelegationID: latest.delegation_id }
+        : binding.parentDelegationID
+          ? { parentDelegationID: binding.parentDelegationID }
+          : {}),
+    }
+  }
   try {
     return Database.use((db) => {
       const sessionID = input.sessionID as SessionID
@@ -1712,6 +1974,74 @@ export function getShadowSessionLineage(input: { projectID: ProjectIDType; sessi
 
 export function bindShadowDelegation(input: BindShadowDelegationInput): ShadowDelegation {
   const sessionID = input.sessionID as SessionID
+  if (storageMode() === "memory") {
+    let session: { id: SessionID; projectID: ProjectIDType } | undefined
+    try {
+      session = Database.use((db) =>
+        db
+          .select({ id: SessionTable.id, projectID: SessionTable.project_id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get(),
+      )
+    } catch (error) {
+      return throwStorageError("bind", error)
+    }
+    if (!session) throw new TelemetryBindingError({ reason: "missing-session" })
+    if (session.projectID !== input.delegation.projectID) {
+      throw new TelemetryBindingError({ reason: "cross-project-session" })
+    }
+    const ownerProject = memorySessionProjects.get(sessionID)
+    if (ownerProject && ownerProject !== input.delegation.projectID) {
+      throw new TelemetryBindingError({ reason: "cross-project-session" })
+    }
+    const store = getMemoryProjectStore(input.delegation.projectID, true)
+    const existing = store.delegations.get(input.delegation.delegationID)
+    if (existing) {
+      if (!sameBoundIdentity(existing, input.delegation, sessionID)) {
+        throw new TelemetryBindingError({ reason: "identity-conflict" })
+      }
+      return boundDelegationFromRow(existing, delegationDecisions.get(input.delegation))
+    }
+    memorySessionProjects.set(sessionID, input.delegation.projectID)
+    const binding = store.sessionBindings.get(sessionID)
+    const episodeID = binding?.episodeID ?? input.delegation.episodeID
+    const attemptIndex = binding?.nextAttemptIndex ?? 0
+    const parentDelegationID =
+      latestSessionDelegationMemory(store, sessionID)?.delegation_id ?? input.delegation.parentDelegationID
+    if (binding) {
+      binding.nextAttemptIndex = attemptIndex + 1
+    } else {
+      store.sessionBindings.set(sessionID, {
+        episodeID,
+        parentDelegationID: input.delegation.parentDelegationID,
+        nextAttemptIndex: 1,
+      })
+      evictMapToCap(store.sessionBindings, MAX_MEMORY_BINDINGS)
+    }
+    const now = Date.now()
+    const row: typeof ModelTelemetryDelegationTable.$inferSelect = {
+      project_id: input.delegation.projectID,
+      session_id: sessionID,
+      episode_id: episodeID,
+      decision_id: input.delegation.decisionID,
+      delegation_id: input.delegation.delegationID,
+      parent_delegation_id: parentDelegationID ?? null,
+      attempt_index: attemptIndex,
+      workload: input.delegation.workload,
+      action: input.delegation.action,
+      fanout: input.delegation.fanout ?? null,
+      terminal_event_type: null,
+      terminal_event_id: null,
+      terminal_checksum: null,
+      terminal_time: null,
+      time_created: now,
+      time_updated: now,
+    }
+    store.delegations.set(row.delegation_id, row)
+    evictMapToCap(store.delegations, MAX_MEMORY_DELEGATIONS)
+    return boundDelegationFromRow(row, delegationDecisions.get(input.delegation))
+  }
   try {
     return Database.transaction(
       (tx) => {
@@ -1846,6 +2176,14 @@ function hasExactOracleAttribution(tx: TxOrDb, attribution: ShadowOracleAttribut
 }
 
 export function getShadowOracleAttribution(input: { projectID: ProjectIDType; sessionID: SessionID | string }) {
+  if (storageMode() === "memory") {
+    const store = getMemoryProjectStore(input.projectID, false)
+    if (!store) return undefined
+    const sessionID = input.sessionID as SessionID
+    const delegations = [...store.delegations.values()].filter((row) => row.session_id === sessionID)
+    if (delegations.length !== 1) return undefined
+    return oracleAttributionFromDelegation(delegations[0]!)
+  }
   try {
     return Database.use((db) => {
       const sessionID = input.sessionID as SessionID
@@ -1901,6 +2239,84 @@ export function recordShadowOracle(input: {
     occurredAt: input.occurredAt,
   })
   if (!snapshot) return Promise.resolve()
+  if (storageMode() === "memory") {
+    return enqueueBestEffort(() => {
+      try {
+        const store = getMemoryProjectStore(snapshot.projectID, true)
+        const delegation = store.delegations.get(snapshot.attribution.delegationID)
+        if (!delegation) return false
+        const current = oracleAttributionFromDelegation(delegation)
+        if (
+          current.projectID !== snapshot.attribution.projectID ||
+          current.sessionID !== snapshot.attribution.sessionID ||
+          current.episodeID !== snapshot.attribution.episodeID ||
+          current.decisionID !== snapshot.attribution.decisionID ||
+          current.delegationID !== snapshot.attribution.delegationID ||
+          current.parentDelegationID !== snapshot.attribution.parentDelegationID ||
+          current.attemptIndex !== snapshot.attribution.attemptIndex
+        ) {
+          return false
+        }
+        if (store.oracleLinks.has(snapshot.oracleKey)) return true
+        const verificationEventID = stableOpaqueID(
+          "verification",
+          "coding-chimera:model-telemetry:verification:v1",
+          [
+            snapshot.oracleKey,
+            snapshot.attribution.delegationID,
+            snapshot.verificationKind,
+            snapshot.status,
+            snapshot.trusted ? "1" : "0",
+          ],
+        )
+        const event: ValidEvent = {
+          schemaVersion: 1,
+          eventID: verificationEventID,
+          eventType: "verification.recorded",
+          episodeID: snapshot.attribution.episodeID,
+          decisionID: snapshot.attribution.decisionID,
+          delegationID: snapshot.attribution.delegationID,
+          ...(snapshot.attribution.parentDelegationID ? { parentDelegationID: snapshot.attribution.parentDelegationID } : {}),
+          attemptIndex: snapshot.attribution.attemptIndex,
+          workload: "verification",
+          verification: { kind: snapshot.verificationKind, status: snapshot.status, linked: true },
+          createdAt: snapshot.occurredAt ?? Date.now(),
+        }
+        const checksum = eventChecksum(event)
+        const existingEvent = store.events.get(verificationEventID)
+        if (existingEvent && existingEvent.checksum !== checksum) {
+          throw new TelemetryIdempotencyConflictError({
+            projectID: snapshot.projectID,
+            eventID: verificationEventID,
+            existingChecksum: existingEvent.checksum,
+            incomingChecksum: checksum,
+            tombstoned: false,
+          })
+        }
+        if (!existingEvent) {
+          store.events.set(verificationEventID, { event, checksum })
+          evictMapToCap(store.events, MAX_MEMORY_EVENTS)
+          writeRevision += 1
+        }
+        store.oracleLinks.set(snapshot.oracleKey, {
+          oracleKey: snapshot.oracleKey,
+          sessionID: snapshot.attribution.sessionID,
+          delegationID: snapshot.attribution.delegationID,
+          episodeID: snapshot.attribution.episodeID,
+          attemptIndex: snapshot.attribution.attemptIndex,
+          verificationEventID,
+          verificationKind: snapshot.verificationKind,
+          status: snapshot.status,
+          trusted: snapshot.trusted,
+          timeOccurred: snapshot.occurredAt ?? Date.now(),
+        })
+        evictMapToCap(store.oracleLinks, MAX_MEMORY_ORACLE_LINKS)
+        return true
+      } catch {
+        return false
+      }
+    }).then(() => undefined)
+  }
   return enqueueBestEffort(() => {
     try {
       Database.transaction(

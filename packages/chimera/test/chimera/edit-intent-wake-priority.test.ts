@@ -5,6 +5,7 @@ import { DatabaseConnection, getDatabasePath } from "@/graph"
 import { EditIntentClaims, WAKE_PRIORITY_WINDOW_MS } from "@/chimera/edit-intent"
 import {
   cancelEditIntentWaiters,
+  databaseStorePath,
   readActiveEditIntentClaims,
   readEditIntentWaiters,
   readWokenEditIntentWaiters,
@@ -76,7 +77,7 @@ describe("wake-priority handoff store primitives (G1)", () => {
     await registerEditIntentWaiter(tmp.path, { sessionID: "ses_b", filePath: "shared.ts", blockerSessionID: "ses_a" })
     await releaseEditIntentClaims(tmp.path, "ses_a", "session_idle")
     // Simulate a wake performed by an old binary: status flipped, no stamp.
-    const connection = new Database(getDatabasePath(tmp.path))
+    const connection = new Database(databaseStorePath(tmp.path))
     connection.prepare("UPDATE chimera_edit_intent_waiter SET status = 'woken', updated_at = ? WHERE session_id = 'ses_b'").run(ago(1_000))
     connection.close()
 

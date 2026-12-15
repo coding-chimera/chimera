@@ -57,6 +57,8 @@ import { toPartialRow } from "./session-patch"
 import { InstanceStore } from "@/project/instance-store"
 import { registerDisposer } from "@/effect/instance-registry"
 import { Heap } from "@/cli/heap"
+import { ToolSpool } from "@/util/tool-spool"
+import { LiveToolParts } from "./live-tool-parts"
 
 const log = Log.create({ service: "session" })
 
@@ -960,6 +962,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }
 
           deleteSessionMemory({ sessionID })
+          LiveToolParts.clearSession(sessionID)
+          ToolSpool.removeSession(sessionID)
           const state = yield* acquireWriter(sessionID)
           if (state) {
             const data = { sessionID, info: session }
@@ -1480,6 +1484,55 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
   return cloned as T
 }
 
+function preparePartForStorage<T extends MessageV2.Part>(cloned: T): T {
+  if (cloned.type !== "tool" || cloned.state.status !== "completed") return cloned
+  if (cloned.state.time.compacted) {
+    ToolSpool.unlinkPart(cloned.sessionID, cloned.id)
+    const { output: _droppedMetaOutput, ...restMeta } = cloned.state.metadata ?? {}
+    return {
+      ...cloned,
+      state: {
+        ...cloned.state,
+        output: MessageV2.CLEARED_TOOL_OUTPUT,
+        metadata: cloned.tool === "bash" ? restMeta : cloned.state.metadata,
+        attachments: undefined,
+      },
+    } as T
+  }
+  const spooledOutput = ToolSpool.spoolOutput(cloned.sessionID, cloned.id, cloned.state.output)
+  const rawAttachments = cloned.state.attachments
+  const spooledAttachments = rawAttachments?.map((att, idx) => ({
+    ...att,
+    url: ToolSpool.spoolAttachmentUrl(cloned.sessionID, cloned.id, idx, att.url),
+  }))
+  const attachmentsChanged =
+    spooledAttachments !== undefined &&
+    rawAttachments !== undefined &&
+    spooledAttachments.some((att, idx) => att.url !== rawAttachments[idx]!.url)
+  const shouldStripBashMetaOutput =
+    cloned.tool === "bash" &&
+    spooledOutput !== cloned.state.output &&
+    typeof cloned.state.metadata?.output === "string" &&
+    cloned.state.metadata.output.length > 512
+  if (spooledOutput === cloned.state.output && !attachmentsChanged && !shouldStripBashMetaOutput) {
+    return cloned
+  }
+  let nextMeta = cloned.state.metadata
+  if (shouldStripBashMetaOutput && nextMeta) {
+    const { output: _dropped, ...restMeta } = nextMeta
+    nextMeta = restMeta
+  }
+  return {
+    ...cloned,
+    state: {
+      ...cloned.state,
+      output: spooledOutput,
+      metadata: nextMeta,
+      ...(spooledAttachments ? { attachments: spooledAttachments } : {}),
+    },
+  } as T
+}
+
 const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
         withWriterLock(
           part.sessionID,
@@ -1487,7 +1540,8 @@ const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
             const state = yield* acquireWriter(part.sessionID)
             if (state) {
               const cloned = snapshotPart(part)
-              const { id, sessionID, messageID, ...rest } = cloned
+              const storagePart = preparePartForStorage(cloned)
+              const { id, sessionID, messageID, ...rest } = storagePart
               const now = Date.now()
               const info = { sessionID, part: cloned, time: now }
               const dataJson = JSON.stringify(rest)
@@ -1522,16 +1576,40 @@ const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
                 return part
               }
             }
-            yield* sync.run(MessageV2.Event.PartUpdated, {
-              sessionID: part.sessionID,
-              part: snapshotPart(part),
-              time: Date.now(),
-            })
+            const cloned = snapshotPart(part)
+            const storagePart = preparePartForStorage(cloned)
+            const now = Date.now()
+            if (storagePart === cloned) {
+              yield* sync.run(MessageV2.Event.PartUpdated, {
+                sessionID: part.sessionID,
+                part: storagePart,
+                time: now,
+              })
+            } else {
+              yield* sync.run(
+                MessageV2.Event.PartUpdated,
+                {
+                  sessionID: part.sessionID,
+                  part: storagePart,
+                  time: now,
+                },
+                { publish: false },
+              )
+              yield* bus
+                .publish(MessageV2.Event.PartUpdated, {
+                  sessionID: part.sessionID,
+                  part: cloned,
+                  time: now,
+                })
+                .pipe(Effect.catchCause(() => Effect.void))
+            }
             return part
           }),
         ).pipe(Effect.withSpan("Session.updatePart"))
 
       const getPart: Interface["getPart"] = Effect.fn("Session.getPart")(function* (input) {
+        const live = LiveToolParts.get(input.sessionID, input.partID)
+        if (live && live.messageID === input.messageID) return live
         const row = Database.use((db) =>
           db
             .select()
@@ -1546,12 +1624,12 @@ const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
             .get(),
         )
         if (!row) return
-        return {
+        return MessageV2.hydratePart({
           ...row.data,
           id: row.id,
           sessionID: row.session_id,
           messageID: row.message_id,
-        } as MessageV2.Part
+        } as MessageV2.Part)
       })
 
       const create = Effect.fn("Session.create")(function* (input?: {

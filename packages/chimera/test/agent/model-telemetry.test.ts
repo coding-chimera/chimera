@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "crypto"
 import { and, eq } from "drizzle-orm"
 import { Schema } from "effect"
@@ -130,6 +130,12 @@ function expectStorageError(run: () => unknown) {
 }
 
 describe("ModelTelemetry", () => {
+  beforeAll(() => {
+    ModelTelemetry.setStorageModeForTests("sqlite")
+  })
+  afterAll(() => {
+    ModelTelemetry.setStorageModeForTests(undefined)
+  })
   test("strictly rejects excess event fields and append envelope mismatches", () => {
     const projectID = project()
     const otherProjectID = project()
@@ -1020,4 +1026,90 @@ describe("ModelTelemetry", () => {
   function delegationFixtureMarker(projectID: ProjectID) {
     return projectID
   }
+})
+
+describe("ModelTelemetry memory mode (default)", () => {
+  afterAll(() => {
+    ModelTelemetry.setStorageModeForTests(undefined)
+    ModelTelemetry.resetMemoryStoreForTests()
+  })
+
+  test("defaults to memory storage mode and avoids SQLite writes across append, shadow delegation, and speed evidence", async () => {
+    ModelTelemetry.setStorageModeForTests(undefined)
+    ModelTelemetry.resetMemoryStoreForTests()
+    expect(ModelTelemetry.storageMode()).toBe("memory")
+
+    const projectID = project()
+    const sessionID = SessionID.make(`ses_mem_${randomUUID()}`)
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: projectID,
+          slug: sessionID,
+          directory: `/${sessionID}`,
+          title: "telemetry memory test",
+          version: "1",
+          time_created: now,
+          time_updated: now,
+        })
+        .run(),
+    )
+    const decision = ModelTelemetry.createShadowDecision({
+      projectID,
+      workload: "builder",
+      action: ModelTelemetry.actionForRoute({
+        route: "test/model-a",
+        identity: "model-a",
+        variant: "high",
+        selectionSource: "scheduler",
+      }),
+    })
+    await ModelTelemetry.recordShadowDecision(decision)
+    const delegation = ModelTelemetry.bindShadowDelegation({
+      delegation: ModelTelemetry.createShadowDelegation(decision),
+      sessionID,
+    })
+    await ModelTelemetry.recordShadowLifecycle(
+      delegation,
+      "delegation.finished",
+      { status: "completed", durationMs: 250, ttftMs: 50 },
+      { input: 100, output: 80, reasoning: 20, cacheRead: 0, cacheWrite: 0 },
+    )
+    await ModelTelemetry.recordShadowOracle({
+      projectID,
+      sessionID,
+      oracleID: `ora_${randomUUID()}`,
+      verificationKind: "test",
+      status: "pass",
+      trusted: true,
+    })
+    await ModelTelemetry.drainBestEffort()
+
+    const events = read(projectID, 20)
+    expect(events.length).toBeGreaterThanOrEqual(3)
+    expect(ModelTelemetry.getShadowSessionLineage({ projectID, sessionID })?.parentDelegationID).toBe(
+      delegation.delegationID,
+    )
+    expect(ModelTelemetry.getShadowOracleAttribution({ projectID, sessionID })?.delegationID).toBe(
+      delegation.delegationID,
+    )
+
+    const compacted = ModelTelemetry.compact({
+      projectID,
+      now: Date.now() + 1000,
+    })
+    expect(compacted.deleted).toBe(1)
+
+    const dbEvents = Database.use((db) =>
+      db.select().from(ModelTelemetryEventTable).where(eq(ModelTelemetryEventTable.project_id, projectID)).all(),
+    )
+    const dbDelegations = Database.use((db) =>
+      db.select().from(ModelTelemetryDelegationTable).where(eq(ModelTelemetryDelegationTable.project_id, projectID)).all(),
+    )
+    expect(dbEvents).toEqual([])
+    expect(dbDelegations).toEqual([])
+  })
 })

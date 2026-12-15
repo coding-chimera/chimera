@@ -1,9 +1,14 @@
+import fs from "fs"
 import path from "path"
 import { createHash, randomUUID } from "crypto"
 import { appendFile, mkdir, stat } from "fs/promises"
-import { DatabaseConnection, diffRelations, getDatabasePath, type FrozenRelation, type FrozenSemanticObject, type StorageExtension } from "@/graph"
+import { DatabaseConnection, diffRelations, getDatabasePath, getGraphDataRootInfo, type FrozenRelation, type FrozenSemanticObject, type StorageExtension } from "@/graph"
+import { createDatabase } from "@/graph/db/sqlite-adapter"
 import type { ChangeFact } from "./change-classifier"
 import type { ToolMutationRecord } from "./provenance"
+
+export const AUDIT_DATABASE_FILENAME = "audit_1.db"
+export const TERMINAL_COORDINATION_RETENTION_MS = 60 * 60 * 1000
 
 type ChimeraDb = ReturnType<DatabaseConnection["getDb"]>
 
@@ -307,6 +312,11 @@ export type CommittedEvidenceCompactionResult = {
   deletedSemanticObjects: number
   rewrittenFactPayloads: number
   summariesWritten: number
+  deletedEvents?: number
+  deletedOracles?: number
+  deletedAuditRuns?: number
+  deletedPredesignRuns?: number
+  droppedLegacyOverlayTables?: number
   dbBytesBefore?: number
   dbBytesAfter?: number
 }
@@ -627,8 +637,38 @@ CREATE INDEX IF NOT EXISTS chimera_process_registry_pid_idx ON chimera_process_r
   ],
 }
 
-export function databaseStorePath(projectRoot: string) {
+export function auditDatabasePath(projectRoot: string) {
+  return path.join(getGraphDataRootInfo(projectRoot).dataRoot, AUDIT_DATABASE_FILENAME)
+}
+
+function legacyGraphDatabasePath(projectRoot: string) {
   return getDatabasePath(projectRoot)
+}
+
+function hasLegacyOverlayTables(dbPath: string): boolean {
+  if (!fs.existsSync(dbPath)) return false
+  try {
+    const { db } = createDatabase(dbPath, { readOnly: true })
+    try {
+      return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%' LIMIT 1").get())
+    } finally {
+      try {
+        db.close()
+      } catch {
+        // ignore close errors on probe
+      }
+    }
+  } catch {
+    return false
+  }
+}
+
+export function databaseStorePath(projectRoot: string) {
+  const auditPath = auditDatabasePath(projectRoot)
+  if (fs.existsSync(auditPath)) return auditPath
+  const legacyPath = legacyGraphDatabasePath(projectRoot)
+  if (fs.existsSync(legacyPath) && hasLegacyOverlayTables(legacyPath)) return legacyPath
+  return auditPath
 }
 
 function safeJson(input: unknown) {
@@ -853,7 +893,7 @@ function storeConnectionKey(dbPath: string, readOnly: boolean) {
   return `${readOnly ? "ro" : "rw"}\u0000${dbPath}`
 }
 
-function acquireStoreConnection(dbPath: string, readOnly: boolean) {
+function acquireStoreConnection(dbPath: string, readOnly: boolean, options: { skipExtensions?: boolean } = {}) {
   const now = Date.now()
   const key = storeConnectionKey(dbPath, readOnly)
   const existing = storeConnections.get(key)
@@ -870,7 +910,7 @@ function acquireStoreConnection(dbPath: string, readOnly: boolean) {
   const connection = DatabaseConnection.open(dbPath, {
     readOnly,
     ...(readOnly ? { cacheSizeMB: 4 } : {}),
-    storageExtensions: [CHIMERA_STORAGE_EXTENSION],
+    storageExtensions: options.skipExtensions ? [] : [CHIMERA_STORAGE_EXTENSION],
   })
   while (storeConnections.size >= STORE_CONNECTION_POOL_MAX) {
     const oldest = storeConnections.keys().next()
@@ -924,11 +964,12 @@ export function reapIdleStoreConnections(now = Date.now(), idleTtlMs = STORE_CON
 export function closeStoreConnectionsForRoot(projectRoot: string) {
   const resolvedRoot = path.resolve(projectRoot)
   const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
-  const primaryDb = path.resolve(databaseStorePath(projectRoot))
+  const auditDb = path.resolve(auditDatabasePath(projectRoot))
+  const legacyDb = path.resolve(legacyGraphDatabasePath(projectRoot))
   let closed = 0
   for (const [key, entry] of [...storeConnections.entries()]) {
     const resolvedDb = path.resolve(entry.dbPath)
-    if (resolvedDb !== primaryDb && !resolvedDb.startsWith(rootPrefix)) continue
+    if (resolvedDb !== auditDb && resolvedDb !== legacyDb && !resolvedDb.startsWith(rootPrefix)) continue
     storeConnections.delete(key)
     try {
       entry.connection.close()
@@ -953,32 +994,211 @@ export function closeStoreConnections() {
   }
 }
 
-/**
- * Lazily create a store-only database (Chimera overlay tables, NO graph
- * schema — `isInitialized` stays false until an explicit `chimera graph
- * init`, which then applies the graph schema in place over this file).
- * The predesign/claim write flows pass `ensureStore` so cross-session edit
- * coordination persists even in projects that never initialized the graph;
- * the schema_versions stamp kept by initializeStoreOnly stops
- * DatabaseConnection.open from sneaking graph tables in via migration.
- * Read paths and graph-side writes never create: a bare gate check or an
- * idle-release probe must not mint a database out of nothing.
- */
-async function ensureStoreDatabase(dbPath: string) {
-  if (await Bun.file(dbPath).exists()) return true
+function tableColumnsForCopy(db: ChimeraDb, schema: "main" | "legacy_cg", table: string) {
+  return (db.prepare(`PRAGMA ${schema}.table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name)
+}
+
+function seedAuditStoreFromLegacyDb(db: ChimeraDb, legacyPath: string) {
+  db.prepare("ATTACH DATABASE ? AS legacy_cg").run(legacyPath)
   try {
-    DatabaseConnection.initializeStoreOnly(dbPath, { storageExtensions: [CHIMERA_STORAGE_EXTENSION] }).close()
-    return true
+    const legacyTables = new Set(
+      (db.prepare("SELECT name FROM legacy_cg.sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%'").all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    )
+    const cutoffIso = new Date(Date.now() - DEFAULT_COMMITTED_EVIDENCE_RETENTION_DAYS * 86_400_000).toISOString()
+    const activeObligationTextValue = legacyTables.has("chimera_audit_obligation")
+      ? (
+          db
+            .prepare("SELECT evidence, payload_json FROM legacy_cg.chimera_audit_obligation WHERE status NOT IN ('resolved', 'ignored')")
+            .all() as Array<{ evidence: string; payload_json: string }>
+        )
+          .map((row) => `${row.evidence}\n${row.payload_json}`)
+          .join("\n")
+      : ""
+
+    const commonColumns = (table: string) => {
+      if (!legacyTables.has(table)) return []
+      const legacyCols = new Set(tableColumnsForCopy(db, "legacy_cg", table))
+      return tableColumnsForCopy(db, "main", table).filter((col) => legacyCols.has(col))
+    }
+
+    const copyTable = (table: string, whereSql = "", params: unknown[] = []) => {
+      const cols = commonColumns(table)
+      if (cols.length === 0) return
+      const colList = cols.join(", ")
+      db.prepare(`INSERT OR IGNORE INTO main.${table} (${colList}) SELECT ${colList} FROM legacy_cg.${table}${whereSql ? ` WHERE ${whereSql}` : ""}`).run(
+        ...params,
+      )
+    }
+
+    db.transaction(() => {
+      db.exec("PRAGMA defer_foreign_keys = ON")
+      copyTable("chimera_commit_change_summary")
+
+      if (legacyTables.has("chimera_audit_run")) {
+        copyTable(
+          "chimera_audit_run",
+          legacyTables.has("chimera_audit_obligation")
+            ? "created_at >= ? OR id IN (SELECT run_id FROM legacy_cg.chimera_audit_obligation WHERE run_id IS NOT NULL)"
+            : "created_at >= ?",
+          [cutoffIso],
+        )
+        if (activeObligationTextValue) {
+          const oldAuditIDs = (
+            db.prepare("SELECT id FROM legacy_cg.chimera_audit_run WHERE created_at < ?").all(cutoffIso) as Array<{ id: string }>
+          )
+            .map((row) => row.id)
+            .filter((id) => activeObligationTextValue.includes(id))
+          if (oldAuditIDs.length > 0) {
+            copyTable("chimera_audit_run", `id IN (${oldAuditIDs.map(() => "?").join(", ")})`, oldAuditIDs)
+          }
+        }
+      }
+
+      if (legacyTables.has("chimera_audit_obligation")) {
+        const cols = commonColumns("chimera_audit_obligation")
+        if (cols.length > 0) {
+          const colList = cols.join(", ")
+          const selectCols = cols
+            .map((col) => (col === "run_id" ? "CASE WHEN run_id IN (SELECT id FROM main.chimera_audit_run) THEN run_id ELSE NULL END AS run_id" : col))
+            .join(", ")
+          db.prepare(`INSERT OR IGNORE INTO main.chimera_audit_obligation (${colList}) SELECT ${selectCols} FROM legacy_cg.chimera_audit_obligation`).run()
+        }
+      }
+
+      if (legacyTables.has("chimera_change_event")) {
+        copyTable("chimera_change_event", "finished_at >= ?", [cutoffIso])
+        if (activeObligationTextValue) {
+          const oldEventIDs = new Set(
+            (db.prepare("SELECT id FROM legacy_cg.chimera_change_event WHERE finished_at < ?").all(cutoffIso) as Array<{ id: string }>)
+              .map((row) => row.id)
+              .filter((id) => activeObligationTextValue.includes(id)),
+          )
+          if (legacyTables.has("chimera_change_fact")) {
+            const orphanFactRows = db
+              .prepare("SELECT id, event_id FROM legacy_cg.chimera_change_fact WHERE event_id NOT IN (SELECT id FROM main.chimera_change_event)")
+              .all() as Array<{ id: string; event_id: string }>
+            for (const row of orphanFactRows) {
+              if (activeObligationTextValue.includes(row.id) || activeObligationTextValue.includes(row.event_id)) {
+                oldEventIDs.add(row.event_id)
+              }
+            }
+          }
+          const protectedOldEventIDs = [...oldEventIDs]
+          for (let i = 0; i < protectedOldEventIDs.length; i += 200) {
+            const batch = protectedOldEventIDs.slice(i, i + 200)
+            copyTable("chimera_change_event", `id IN (${batch.map(() => "?").join(", ")})`, batch)
+          }
+        }
+      }
+
+      copyTable("chimera_change_file", "event_id IN (SELECT id FROM main.chimera_change_event)")
+      copyTable("chimera_change_fact", "event_id IN (SELECT id FROM main.chimera_change_event)")
+      copyTable("chimera_semantic_snapshot", "event_id IN (SELECT id FROM main.chimera_change_event)")
+      if (legacyTables.has("chimera_semantic_object") && legacyTables.has("chimera_semantic_snapshot_ref")) {
+        copyTable(
+          "chimera_semantic_object",
+          "hash IN (SELECT object_hash FROM legacy_cg.chimera_semantic_snapshot_ref WHERE snapshot_id IN (SELECT id FROM main.chimera_semantic_snapshot))",
+        )
+        copyTable(
+          "chimera_semantic_snapshot_ref",
+          "snapshot_id IN (SELECT id FROM main.chimera_semantic_snapshot) AND object_hash IN (SELECT hash FROM main.chimera_semantic_object)",
+        )
+      }
+
+      if (legacyTables.has("chimera_predesign_run")) {
+        copyTable("chimera_predesign_run", "created_at >= ?", [cutoffIso])
+        if (activeObligationTextValue) {
+          const oldIDs = (
+            db.prepare("SELECT id FROM legacy_cg.chimera_predesign_run WHERE created_at < ?").all(cutoffIso) as Array<{ id: string }>
+          )
+            .map((row) => row.id)
+            .filter((id) => activeObligationTextValue.includes(id))
+          if (oldIDs.length > 0) {
+            copyTable("chimera_predesign_run", `id IN (${oldIDs.map(() => "?").join(", ")})`, oldIDs)
+          }
+        }
+      }
+
+      if (legacyTables.has("chimera_oracle_result")) {
+        copyTable("chimera_oracle_result", "finished_at >= ?", [cutoffIso])
+        if (activeObligationTextValue) {
+          const oldIDs = (
+            db.prepare("SELECT id FROM legacy_cg.chimera_oracle_result WHERE finished_at < ?").all(cutoffIso) as Array<{ id: string }>
+          )
+            .map((row) => row.id)
+            .filter((id) => activeObligationTextValue.includes(id))
+          if (oldIDs.length > 0) {
+            copyTable("chimera_oracle_result", `id IN (${oldIDs.map(() => "?").join(", ")})`, oldIDs)
+          }
+        }
+      }
+
+      copyTable("chimera_edit_intent_claim", "status = 'active'")
+      copyTable("chimera_edit_intent_waiter", "status IN ('waiting', 'woken')")
+      copyTable("chimera_process_registry", "status = 'running'")
+    })()
+  } finally {
+    try {
+      db.exec("DETACH DATABASE legacy_cg")
+    } catch {
+      // ignore detach errors
+    }
+  }
+}
+
+/**
+ * Lazily create `.chimera/audit_1.db` (separate from `.chimera/codegraph.db`)
+ * with `PRAGMA auto_vacuum = INCREMENTAL` and Copy-Live seeding from any legacy
+ * combined `codegraph.db`. Read paths never call this; uninitialized projects
+ * without `ensureStore` create zero files.
+ */
+async function resolveWritableAuditStorePath(
+  projectRoot: string,
+  options: { ensureStore?: boolean } = {},
+): Promise<string | undefined> {
+  const auditPath = auditDatabasePath(projectRoot)
+  if (await Bun.file(auditPath).exists()) return auditPath
+  const legacyPath = legacyGraphDatabasePath(projectRoot)
+  const hasLegacyGraphDb = await Bun.file(legacyPath).exists()
+  if (!hasLegacyGraphDb && !options.ensureStore) return undefined
+
+  const tmpPath = `${auditPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  let conn: DatabaseConnection | undefined
+  try {
+    fs.mkdirSync(path.dirname(auditPath), { recursive: true })
+    conn = DatabaseConnection.initializeStoreOnly(tmpPath, { storageExtensions: [CHIMERA_STORAGE_EXTENSION] })
+    const db = conn.getDb()
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE; PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
+    if (hasLegacyGraphDb && hasLegacyOverlayTables(legacyPath)) {
+      seedAuditStoreFromLegacyDb(db, legacyPath)
+    }
+    conn.close()
+    conn = undefined
+    if (fs.existsSync(auditPath)) {
+      fs.rmSync(tmpPath, { force: true })
+    } else {
+      fs.renameSync(tmpPath, auditPath)
+    }
+    releaseStoreConnection(legacyPath, true)
+    return auditPath
   } catch {
-    // Creation race: another writer won — the file being present now is
-    // just as good as having created it ourselves.
-    return Bun.file(dbPath).exists()
+    try {
+      conn?.close()
+    } catch {
+      // ignore close errors during cleanup
+    }
+    fs.rmSync(tmpPath, { force: true })
+    fs.rmSync(`${tmpPath}-wal`, { force: true })
+    fs.rmSync(`${tmpPath}-shm`, { force: true })
+    return (await Bun.file(auditPath).exists()) ? auditPath : undefined
   }
 }
 
 async function withDb<T>(projectRoot: string, fn: (db: ChimeraDb, dbPath: string) => T, options: { ensureStore?: boolean } = {}) {
-  const dbPath = databaseStorePath(projectRoot)
-  if (!(await Bun.file(dbPath).exists()) && !(options.ensureStore && (await ensureStoreDatabase(dbPath)))) return undefined
+  const dbPath = await resolveWritableAuditStorePath(projectRoot, options)
+  if (!dbPath) return undefined
   try {
     const connection = acquireStoreConnection(dbPath, false)
     return fn(connection.getDb(), dbPath)
@@ -1029,8 +1249,8 @@ async function withWriteDb<T>(
   fn: (db: ChimeraDb, dbPath: string) => T,
   options: { ensureStore?: boolean } = {},
 ) {
-  const dbPath = databaseStorePath(projectRoot)
-  if (!(await Bun.file(dbPath).exists()) && !(options.ensureStore && (await ensureStoreDatabase(dbPath)))) return undefined
+  const dbPath = await resolveWritableAuditStorePath(projectRoot, options)
+  if (!dbPath) return undefined
   for (let attempt = 0; ; attempt++) {
     let db: ChimeraDb
     try {
@@ -1054,15 +1274,27 @@ async function withWriteDb<T>(
 }
 
 async function withReadOnlyDb<T>(projectRoot: string, fn: (db: ChimeraDb, dbPath: string) => T) {
-  const dbPath = databaseStorePath(projectRoot)
-  if (!(await Bun.file(dbPath).exists())) return undefined
-  try {
-    const connection = acquireStoreConnection(dbPath, true)
-    return fn(connection.getDb(), dbPath)
-  } catch {
-    releaseStoreConnection(dbPath, true)
-    return undefined
+  const auditPath = auditDatabasePath(projectRoot)
+  if (await Bun.file(auditPath).exists()) {
+    try {
+      const connection = acquireStoreConnection(auditPath, true)
+      return fn(connection.getDb(), auditPath)
+    } catch {
+      releaseStoreConnection(auditPath, true)
+      return undefined
+    }
   }
+  const legacyPath = legacyGraphDatabasePath(projectRoot)
+  if ((await Bun.file(legacyPath).exists()) && hasLegacyOverlayTables(legacyPath)) {
+    try {
+      const connection = acquireStoreConnection(legacyPath, true, { skipExtensions: true })
+      return fn(connection.getDb(), legacyPath)
+    } catch {
+      releaseStoreConnection(legacyPath, true)
+      return undefined
+    }
+  }
+  return undefined
 }
 
 async function readJsonl<T>(file: string) {
@@ -2349,8 +2581,13 @@ function expireStaleProcesses(db: ChimeraDb, now: string) {
  * claim TTL expiry, process TTL expiry, and dead-pid process flips. The
  * edit-intent poll calls this every 5 minutes; read surfaces stay write-free.
  */
-export async function sweepExpiredStoreRows(projectRoot: string, options: { now?: string } = {}) {
+export async function sweepExpiredStoreRows(
+  projectRoot: string,
+  options: { now?: string; terminalRetentionMs?: number } = {},
+) {
   const now = options.now ?? new Date().toISOString()
+  const retentionMs = Math.max(0, Math.floor(options.terminalRetentionMs ?? TERMINAL_COORDINATION_RETENTION_MS))
+  const cutoffIso = new Date(Date.parse(now) - retentionMs).toISOString()
   return withWriteDb(projectRoot, (db) => {
     expireStaleEditIntentClaims(db, now)
     expireStaleProcesses(db, now)
@@ -2359,6 +2596,33 @@ export async function sweepExpiredStoreRows(projectRoot: string, options: { now?
     if (dead.length > 0) {
       db.prepare(`UPDATE chimera_process_registry SET status = 'expired', exited_at = ? WHERE status = 'running' AND id IN (${dead.map(() => "?").join(", ")})`).run(now, ...dead)
     }
+    db.prepare(`
+      DELETE FROM chimera_process_registry
+      WHERE rowid IN (
+        SELECT rowid FROM chimera_process_registry
+        WHERE status IN ('exited', 'killed', 'expired', 'released')
+          AND COALESCE(exited_at, expires_at) <= ?
+        LIMIT 1000
+      )
+    `).run(cutoffIso)
+    db.prepare(`
+      DELETE FROM chimera_edit_intent_claim
+      WHERE rowid IN (
+        SELECT rowid FROM chimera_edit_intent_claim
+        WHERE status IN ('released', 'expired')
+          AND COALESCE(released_at, expires_at) <= ?
+        LIMIT 1000
+      )
+    `).run(cutoffIso)
+    db.prepare(`
+      DELETE FROM chimera_edit_intent_waiter
+      WHERE rowid IN (
+        SELECT rowid FROM chimera_edit_intent_waiter
+        WHERE status = 'cancelled'
+          AND updated_at <= ?
+        LIMIT 1000
+      )
+    `).run(cutoffIso)
     return true
   })
 }
@@ -2899,16 +3163,202 @@ function rewriteStoredFactPayloads(db: ChimeraDb) {
   }, 0)
 }
 
+const PRUNE_BATCH_SIZE = 500
+
+function prunePagedIds(input: {
+  db: ChimeraDb
+  selectSql: string
+  params: unknown[]
+  obligationText: string
+  deleteBatch: (ids: string[]) => { deleted: number }
+}) {
+  let deleted = 0
+  let offset = 0
+  while (true) {
+    const rows = input.db.prepare(`${input.selectSql} LIMIT ? OFFSET ?`).all(...input.params, PRUNE_BATCH_SIZE, offset) as Array<{ id: string }>
+    if (rows.length === 0) break
+    const protectedCount = rows.filter((row) => input.obligationText.includes(row.id)).length
+    const removable = rows.map((row) => row.id).filter((id) => !input.obligationText.includes(id))
+    if (removable.length > 0) {
+      deleted += input.deleteBatch(removable).deleted
+    }
+    if (rows.length < PRUNE_BATCH_SIZE) break
+    // Advance past rows intentionally kept because of active obligations.
+    offset += protectedCount
+  }
+  return deleted
+}
+
+function pruneAgedAuditTables(db: ChimeraDb, options: CommittedEvidenceCompactionOptions) {
+  const retentionDays = options.retentionDays ?? DEFAULT_COMMITTED_EVIDENCE_RETENTION_DAYS
+  if (retentionDays <= 0) {
+    return {
+      deletedEvents: 0,
+      deletedOracles: 0,
+      deletedAuditRuns: 0,
+      deletedPredesignRuns: 0,
+      facts: 0,
+      snapshots: 0,
+      semanticObjects: 0,
+    }
+  }
+  const cutoffIso = new Date(Date.parse(options.now ?? new Date().toISOString()) - retentionDays * 86_400_000).toISOString()
+  const obligationText = activeObligationText(db)
+  const sessionClauseOracle = options.activeSessionID ? " AND session_id != ?" : ""
+  const sessionParams = options.activeSessionID ? [cutoffIso, options.activeSessionID] : [cutoffIso]
+
+  const deletedOracles = prunePagedIds({
+    db,
+    selectSql: `SELECT id FROM chimera_oracle_result WHERE finished_at <= ?${sessionClauseOracle} ORDER BY finished_at ASC, id ASC`,
+    params: sessionParams,
+    obligationText,
+    deleteBatch: (ids) => {
+      const res = db.prepare(`DELETE FROM chimera_oracle_result WHERE id IN (${ids.map(() => "?").join(", ")})`).run(...ids) as { changes?: number }
+      return { deleted: res.changes ?? 0 }
+    },
+  })
+
+  const deletedPredesignRuns = prunePagedIds({
+    db,
+    selectSql: `SELECT id FROM chimera_predesign_run WHERE created_at <= ?${sessionClauseOracle} ORDER BY created_at ASC, id ASC`,
+    params: sessionParams,
+    obligationText,
+    deleteBatch: (ids) => {
+      const res = db.prepare(`DELETE FROM chimera_predesign_run WHERE id IN (${ids.map(() => "?").join(", ")})`).run(...ids) as { changes?: number }
+      return { deleted: res.changes ?? 0 }
+    },
+  })
+
+  const deletedAuditRuns = prunePagedIds({
+    db,
+    selectSql: `
+      SELECT id FROM chimera_audit_run
+      WHERE created_at <= ?
+        AND id NOT IN (SELECT run_id FROM chimera_audit_obligation WHERE run_id IS NOT NULL)
+      ORDER BY created_at ASC, id ASC
+    `,
+    params: [cutoffIso],
+    obligationText,
+    deleteBatch: (ids) => {
+      const res = db.prepare(`DELETE FROM chimera_audit_run WHERE id IN (${ids.map(() => "?").join(", ")})`).run(...ids) as { changes?: number }
+      return { deleted: res.changes ?? 0 }
+    },
+  })
+
+  let facts = 0
+  let snapshots = 0
+  let semanticObjects = 0
+  let deletedEvents = 0
+  let eventOffset = 0
+  const eventSessionClause = options.activeSessionID ? " AND (actor_session_id IS NULL OR actor_session_id != ?)" : ""
+  while (true) {
+    const rows = db
+      .prepare(
+        `SELECT id FROM chimera_change_event WHERE finished_at <= ?${eventSessionClause} ORDER BY finished_at ASC, id ASC LIMIT ? OFFSET ?`,
+      )
+      .all(...sessionParams, PRUNE_BATCH_SIZE, eventOffset) as Array<{ id: string }>
+    if (rows.length === 0) break
+    const batchIds = rows.map((row) => row.id)
+    const protectedByFact = new Set<string>()
+    if (obligationText) {
+      const factRows = db
+        .prepare(`SELECT id, event_id FROM chimera_change_fact WHERE event_id IN (${batchIds.map(() => "?").join(", ")})`)
+        .all(...batchIds) as Array<{ id: string; event_id: string }>
+      for (const factRow of factRows) {
+        if (obligationText.includes(factRow.id)) protectedByFact.add(factRow.event_id)
+      }
+    }
+    const removable = batchIds.filter((id) => !obligationText.includes(id) && !protectedByFact.has(id))
+    const protectedCount = batchIds.length - removable.length
+    if (removable.length > 0) {
+      const cascaded = deleteEvents(db, removable)
+      facts += cascaded.facts
+      snapshots += cascaded.snapshots
+      semanticObjects += cascaded.semanticObjects
+      const ph = removable.map(() => "?").join(", ")
+      db.prepare(`DELETE FROM chimera_change_file WHERE event_id IN (${ph})`).run(...removable)
+      const res = db.prepare(`DELETE FROM chimera_change_event WHERE id IN (${ph})`).run(...removable) as { changes?: number }
+      deletedEvents += res.changes ?? 0
+    }
+    if (rows.length < PRUNE_BATCH_SIZE) break
+    eventOffset += protectedCount
+  }
+
+  return {
+    deletedEvents,
+    deletedOracles,
+    deletedAuditRuns,
+    deletedPredesignRuns,
+    facts,
+    snapshots,
+    semanticObjects,
+  }
+}
+
+function dropLegacyOverlayTablesFromGraphDb(projectRoot: string, vacuum: boolean): number {
+  const auditPath = auditDatabasePath(projectRoot)
+  const legacyPath = legacyGraphDatabasePath(projectRoot)
+  if (!fs.existsSync(auditPath) || !fs.existsSync(legacyPath) || !hasLegacyOverlayTables(legacyPath)) return 0
+  releaseStoreConnection(legacyPath, true)
+  releaseStoreConnection(legacyPath, false)
+  try {
+    const { db } = createDatabase(legacyPath)
+    try {
+      const tables = (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'chimera_%'").all() as Array<{ name: string }>
+      ).map((row) => row.name)
+      if (tables.length === 0) return 0
+      db.exec("PRAGMA foreign_keys = OFF")
+      try {
+        db.transaction(() => {
+          for (const table of tables) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) continue
+            db.exec(`DROP TABLE IF EXISTS "${table}"`)
+          }
+          const extTables = new Set(
+            (
+              db
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('codegraph_storage_extension', 'codegraph_storage_extension_migration')")
+                .all() as Array<{ name: string }>
+            ).map((row) => row.name),
+          )
+          if (extTables.has("codegraph_storage_extension_migration")) {
+            db.prepare("DELETE FROM codegraph_storage_extension_migration WHERE extension_id = 'chimera'").run()
+          }
+          if (extTables.has("codegraph_storage_extension")) {
+            db.prepare("DELETE FROM codegraph_storage_extension WHERE id = 'chimera'").run()
+          }
+        })()
+      } finally {
+        db.exec("PRAGMA foreign_keys = ON")
+      }
+      if (vacuum) {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.exec("VACUUM")
+      }
+      return tables.length
+    } finally {
+      try {
+        db.close()
+      } catch {
+        // ignore close errors during legacy cleanup
+      }
+    }
+  } catch {
+    return 0
+  }
+}
+
 export async function compactCommittedChangeEvidence(projectRoot: string, options: CommittedEvidenceCompactionOptions = {}): Promise<CommittedEvidenceCompactionResult> {
-  const dbPath = databaseStorePath(projectRoot)
+  const initialDbPath = databaseStorePath(projectRoot)
   const dryRun = options.dryRun ?? true
   const vacuum = !dryRun && (options.vacuum ?? false)
-  const dbBytesBefore = await fileBytes(dbPath)
+  const dbBytesBefore = await fileBytes(initialDbPath)
   const head = await gitHead(projectRoot)
   if (!head) {
     return {
       projectRoot,
-      dbPath,
+      dbPath: initialDbPath,
       dryRun,
       vacuum,
       candidateEvents: 0,
@@ -2923,10 +3373,10 @@ export async function compactCommittedChangeEvidence(projectRoot: string, option
     }
   }
 
-  const result = await withDb(projectRoot, (db) => {
-    const candidates = compactionCandidates(db, options)
-    return { candidates }
-  })
+  const result = dryRun
+    ? await withReadOnlyDb(projectRoot, (db) => ({ candidates: compactionCandidates(db, options) }))
+    : await withDb(projectRoot, (db) => ({ candidates: compactionCandidates(db, options) }))
+  const activeDbPath = databaseStorePath(projectRoot)
   const candidates = result?.candidates ?? []
   const committed = [] as typeof candidates
   for (const candidate of candidates) {
@@ -2936,7 +3386,7 @@ export async function compactCommittedChangeEvidence(projectRoot: string, option
   if (dryRun) {
     return {
       projectRoot,
-      dbPath,
+      dbPath: activeDbPath,
       dryRun,
       vacuum,
       commit: head.commit,
@@ -2954,30 +3404,41 @@ export async function compactCommittedChangeEvidence(projectRoot: string, option
   }
 
   if (committed.length === 0) {
-    const rewrittenFactPayloads = await withWriteDb(projectRoot, (db) => rewriteStoredFactPayloads(db)) ?? 0
-    if (vacuum) {
-      await withDb(projectRoot, (db) => {
+    const emptyCleanup = await withWriteDb(projectRoot, (db) => {
+      const rewrittenFactPayloads = rewriteStoredFactPayloads(db)
+      const pruned = pruneAgedAuditTables(db, options)
+      return { rewrittenFactPayloads, pruned }
+    })
+    await withDb(projectRoot, (db) => {
+      db.exec("PRAGMA incremental_vacuum(200)")
+      if (vacuum) {
         db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         db.exec("VACUUM")
-        return true
-      })
-    }
+      }
+      return true
+    })
+    const droppedLegacyOverlayTables = dropLegacyOverlayTablesFromGraphDb(projectRoot, vacuum)
     return {
       projectRoot,
-      dbPath,
+      dbPath: activeDbPath,
       dryRun,
       vacuum,
       commit: head.commit,
       tree: head.tree,
       candidateEvents: candidates.length,
       compactedEvents: 0,
-      deletedFacts: 0,
-      deletedSemanticSnapshots: 0,
-      deletedSemanticObjects: 0,
-      rewrittenFactPayloads,
+      deletedFacts: emptyCleanup?.pruned.facts ?? 0,
+      deletedSemanticSnapshots: emptyCleanup?.pruned.snapshots ?? 0,
+      deletedSemanticObjects: emptyCleanup?.pruned.semanticObjects ?? 0,
+      rewrittenFactPayloads: emptyCleanup?.rewrittenFactPayloads ?? 0,
       summariesWritten: 0,
+      deletedEvents: emptyCleanup?.pruned.deletedEvents ?? 0,
+      deletedOracles: emptyCleanup?.pruned.deletedOracles ?? 0,
+      deletedAuditRuns: emptyCleanup?.pruned.deletedAuditRuns ?? 0,
+      deletedPredesignRuns: emptyCleanup?.pruned.deletedPredesignRuns ?? 0,
+      droppedLegacyOverlayTables,
       dbBytesBefore,
-      dbBytesAfter: await fileBytes(dbPath),
+      dbBytesAfter: await fileBytes(activeDbPath),
     }
   }
 
@@ -2992,28 +3453,36 @@ export async function compactCommittedChangeEvidence(projectRoot: string, option
     compactedAt,
   })
   const cleanup = await withWriteDb(projectRoot, (db) => {
-    return db.transaction(() => {
-      const rewrittenFactPayloads = rewriteStoredFactPayloads(db)
-      writeCommitChangeSummary(db, summary)
-      return {
-        summariesWritten: 1,
-        rewrittenFactPayloads,
-        ...deleteEvents(db, committed.map((candidate) => candidate.eventID)),
-      }
-    })()
+    const rewrittenFactPayloads = rewriteStoredFactPayloads(db)
+    writeCommitChangeSummary(db, summary)
+    const deleted = deleteEvents(db, committed.map((candidate) => candidate.eventID))
+    const pruned = pruneAgedAuditTables(db, options)
+    return {
+      summariesWritten: 1,
+      rewrittenFactPayloads,
+      facts: deleted.facts + pruned.facts,
+      snapshots: deleted.snapshots + pruned.snapshots,
+      semanticObjects: deleted.semanticObjects + pruned.semanticObjects,
+      deletedEvents: pruned.deletedEvents,
+      deletedOracles: pruned.deletedOracles,
+      deletedAuditRuns: pruned.deletedAuditRuns,
+      deletedPredesignRuns: pruned.deletedPredesignRuns,
+    }
   })
 
-  if (vacuum) {
-    await withDb(projectRoot, (db) => {
+  await withDb(projectRoot, (db) => {
+    db.exec("PRAGMA incremental_vacuum(200)")
+    if (vacuum) {
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
       db.exec("VACUUM")
-      return true
-    })
-  }
+    }
+    return true
+  })
+  const droppedLegacyOverlayTables = dropLegacyOverlayTablesFromGraphDb(projectRoot, vacuum)
 
   return {
     projectRoot,
-    dbPath,
+    dbPath: activeDbPath,
     dryRun,
     vacuum,
     commit: head.commit,
@@ -3025,8 +3494,13 @@ export async function compactCommittedChangeEvidence(projectRoot: string, option
     deletedSemanticObjects: cleanup?.semanticObjects ?? 0,
     rewrittenFactPayloads: cleanup?.rewrittenFactPayloads ?? 0,
     summariesWritten: cleanup?.summariesWritten ?? 0,
+    deletedEvents: cleanup?.deletedEvents ?? 0,
+    deletedOracles: cleanup?.deletedOracles ?? 0,
+    deletedAuditRuns: cleanup?.deletedAuditRuns ?? 0,
+    deletedPredesignRuns: cleanup?.deletedPredesignRuns ?? 0,
+    droppedLegacyOverlayTables,
     dbBytesBefore,
-    dbBytesAfter: await fileBytes(dbPath),
+    dbBytesAfter: await fileBytes(activeDbPath),
   }
 }
 

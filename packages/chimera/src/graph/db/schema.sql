@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 
 -- Edges: Relationships between nodes
 CREATE TABLE IF NOT EXISTS edges (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER PRIMARY KEY,
     source TEXT NOT NULL,
     target TEXT NOT NULL,
     kind TEXT NOT NULL,
@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS file_semantics (
 
 -- Unresolved References: References that need resolution after full indexing
 CREATE TABLE IF NOT EXISTS unresolved_refs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER PRIMARY KEY,
     from_node_id TEXT NOT NULL,
     reference_name TEXT NOT NULL,
     reference_kind TEXT NOT NULL,

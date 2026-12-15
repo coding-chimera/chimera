@@ -33,6 +33,8 @@ import { MemoryCitation } from "@/memory/citation"
 import { getNote, markSessionPolluted, projectScope, recordNoteUsage, recordStage1Usage } from "@/memory/store"
 import type { ProjectID } from "@/project/schema"
 import { Image } from "@/image/image"
+import { LiveToolParts } from "./live-tool-parts"
+import { ToolSpool } from "@/util/tool-spool"
 
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
@@ -238,6 +240,7 @@ type ToolCall = {
   partID: MessageV2.ToolPart["id"]
   messageID: MessageV2.ToolPart["messageID"]
   sessionID: MessageV2.ToolPart["sessionID"]
+  part?: MessageV2.ToolPart
   done: Deferred.Deferred<void>
   // Raw argument chunks, joined only when the live edit/apply_patch preview
   // needs the full text; tools without a preview tracker never read this.
@@ -353,7 +356,9 @@ export const layer: Layer.Layer<
         })
 
       const settleToolCall = Effect.fn("SessionProcessor.settleToolCall")(function* (toolCallID: string) {
-        const done = ctx.toolcalls[toolCallID]?.done
+        const call = ctx.toolcalls[toolCallID]
+        if (call) LiveToolParts.remove(call.sessionID, call.partID)
+        const done = call?.done
         delete ctx.toolcalls[toolCallID]
         if (done) yield* Deferred.succeed(done, undefined).pipe(Effect.ignore)
       })
@@ -361,6 +366,8 @@ export const layer: Layer.Layer<
       const readToolCall = Effect.fn("SessionProcessor.readToolCall")(function* (toolCallID: string) {
         const call = ctx.toolcalls[toolCallID]
         if (!call) return
+        const cached = LiveToolParts.get(call.sessionID, call.partID) ?? call.part
+        if (cached && cached.type === "tool") return { call, part: cached }
         const part = yield* session.getPart({
           partID: call.partID,
           messageID: call.messageID,
@@ -379,12 +386,37 @@ export const layer: Layer.Layer<
       ) {
         const match = yield* readToolCall(toolCallID)
         if (!match) return
-        const part = yield* session.updatePart(update(match.part))
+        const next = update(match.part)
+        if (match.part.state.status === "running" && next.state.status === "running") {
+          const livePart = LiveToolParts.set(next) ?? next
+          ctx.toolcalls[toolCallID] = {
+            ...match.call,
+            partID: livePart.id,
+            messageID: livePart.messageID,
+            sessionID: livePart.sessionID,
+            part: livePart,
+          }
+          yield* bus
+            .publish(MessageV2.Event.PartUpdated, {
+              sessionID: livePart.sessionID,
+              part: livePart,
+              time: Date.now(),
+            })
+            .pipe(Effect.catchCause(() => Effect.void))
+          return livePart
+        }
+        const part = yield* session.updatePart(next)
+        if (part.state.status === "running" || part.state.status === "pending") {
+          LiveToolParts.set(part)
+        } else {
+          LiveToolParts.remove(part.sessionID, part.id)
+        }
         ctx.toolcalls[toolCallID] = {
           ...match.call,
           partID: part.id,
           messageID: part.messageID,
           sessionID: part.sessionID,
+          part,
         }
         return part
       })
@@ -557,11 +589,13 @@ export const layer: Layer.Layer<
               state: { status: "pending", input: {}, raw: "" },
               metadata: value.providerExecuted ? { providerExecuted: true } : undefined,
             } satisfies MessageV2.ToolPart)
+            LiveToolParts.set(part)
             ctx.toolcalls[value.id] = {
               done: yield* Deferred.make<void>(),
               partID: part.id,
               messageID: part.messageID,
               sessionID: part.sessionID,
+              part,
               rawChunks: [],
               rawLength: 0,
               preview: StreamingPreview.create(value.toolName, ctx.assistantMessage.path.cwd),
@@ -722,6 +756,9 @@ export const layer: Layer.Layer<
               attachments: attachments?.length ? attachments : undefined,
             }
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
+            const v2Text = toolCall?.part.id
+              ? ToolSpool.spoolOutput(ctx.sessionID, toolCall.part.id, toolOutput.output)
+              : toolOutput.output
             yield* EventV2.run(sync, SessionEvent.Tool.Success.Sync, {
               sessionID: ctx.sessionID,
               assistantMessageID: SessionEvent.messageID(ctx.assistantMessage.id),
@@ -730,7 +767,7 @@ export const layer: Layer.Layer<
               content: [
                 {
                   type: "text",
-                  text: toolOutput.output,
+                  text: v2Text,
                 },
                 ...(toolOutput.attachments?.map((item: MessageV2.FilePart) => ({
                   type: "file" as const,

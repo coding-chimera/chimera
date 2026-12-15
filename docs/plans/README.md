@@ -6,6 +6,7 @@
 
 | 文档 | 状态 | 最后更新 | 范围与说明 |
 | --- | --- | --- | --- |
+| [database-separation-and-pruning-plan.md](./database-separation-and-pruning-plan.md) | 实施中（Phase 1–2） | 2026-12-14 | 数据库多库分离（4+2 拓扑）、工具输出脱库（`ToolSpool` + `LiveToolParts`）与 L0–L3 分级裁剪计划 |
 | [memory-optimization-plan.md](./memory-optimization-plan.md) | 待评审 / 待开工 | 2026-12-10 | 面向数百 Agent 并行架构的分阶段内存优化计划（Phase 0 止血堵漏 → Phase 1 连接池化与等待态脱脂 → Phase 2 基线与多 Worktree 轻量化） |
 | [RUST_FULL_MIGRATION_PLAN.md](./RUST_FULL_MIGRATION_PLAN.md) | 部分推进 / 待裁定 | 2026-11-30 | 全量 Rust 化主线规划（含 Rust 调度内核、`chimera-session-data`、`chimera-transport`、oracle 门禁等） |
 | [GPUI_DESKTOP_PLAN.md](./GPUI_DESKTOP_PLAN.md) | 技术选型已定，实施暂缓 | 2026-10-29 | 原生桌面端（GPUI）调研与接入方案 |

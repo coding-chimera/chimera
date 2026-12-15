@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { DatabaseConnection, diffNodeSemantics, diffRelations, getDatabasePath, type FrozenRelation, type FrozenSemanticObject } from "@/graph"
-import { appendProvenanceRecord, CHIMERA_STORAGE_EXTENSION, closeStoreConnections, closeStoreConnectionsForRoot, compactCommittedChangeEvidence, currentHostBootID, readActiveProcesses, readAuditRunReadonly, readChangeFacts, readCommitChangeSummaries, readEditIntentWaiters, readPersistentObligationStore, readPersistentObligationStoreReadOnly, readProvenanceRecords, reapIdleStoreConnections, recordAuditRun, recordOracleResult, registerEditIntentWaiter, storeConnectionCount, writeChangeFacts } from "../../src/chimera/store"
+import { appendProvenanceRecord, auditDatabasePath, CHIMERA_STORAGE_EXTENSION, closeStoreConnections, closeStoreConnectionsForRoot, compactCommittedChangeEvidence, currentHostBootID, databaseStorePath, readActiveProcesses, readAuditRunReadonly, readChangeFacts, readCommitChangeSummaries, readEditIntentWaiters, readPersistentObligationStore, readPersistentObligationStoreReadOnly, readProvenanceRecords, reapIdleStoreConnections, recordAuditRun, recordOracleResult, registerEditIntentWaiter, storeConnectionCount, writeChangeFacts } from "../../src/chimera/store"
 import type { ChangeFact } from "../../src/chimera/change-classifier"
 import type { ToolMutationRecord } from "../../src/chimera/provenance"
 import { tmpdir } from "../fixture/fixture"
@@ -195,7 +195,7 @@ describe("Chimera store", () => {
       record(tmp.path),
     )
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const tables = (db.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name)
       expect(db.getStorageExtensionVersion("chimera")).toBe(8)
@@ -215,8 +215,8 @@ describe("Chimera store", () => {
 
   test("upgrades a v5-era database additively: host columns appear, existing waiter rows survive, reopen is idempotent", async () => {
     await using tmp = await tmpdir()
-    const dbPath = getDatabasePath(tmp.path)
-    DatabaseConnection.initialize(dbPath).close()
+    const dbPath = auditDatabasePath(tmp.path)
+    DatabaseConnection.initializeStoreOnly(dbPath).close()
 
     // Build a v5-era lineage: apply the chimera extension truncated to <= v5
     // under the same extension id, then write a waiter row with the v5 shape.
@@ -289,7 +289,7 @@ describe("Chimera store", () => {
     const caller = node("caller", "caller")
     await writeChangeFacts(tmp.path, [fact({ eventID: "event:store-test", beforeNode: focal, relation: relation(focal, caller) })])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT payload_json, evidence_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { payload_json: string; evidence_json: string }
       const payload = JSON.parse(row.payload_json) as ChangeFact
@@ -323,7 +323,7 @@ describe("Chimera store", () => {
     const caller = node("caller", "caller")
     await writeChangeFacts(tmp.path, [fact({ eventID: "event:store-test", beforeNode: focal, relation: relation(focal, caller) })])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT payload_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { payload_json: string }
       const payload = JSON.parse(row.payload_json) as ChangeFact
@@ -363,7 +363,7 @@ describe("Chimera store", () => {
     const caller = node("caller", "caller")
     await writeChangeFacts(tmp.path, [fact({ eventID: "event:store-test", beforeNode: focal, relation: relation(focal, caller) })])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT payload_json, evidence_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { payload_json: string; evidence_json: string }
       const payload = JSON.parse(row.payload_json) as ChangeFact
@@ -404,7 +404,7 @@ describe("Chimera store", () => {
     const caller = node("caller", "caller")
     await writeChangeFacts(tmp.path, [fact({ eventID: "event:store-test", beforeNode: focal, relation: relation(focal, caller) })])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT payload_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { payload_json: string }
       const payload = JSON.parse(row.payload_json) as ChangeFact
@@ -441,7 +441,7 @@ describe("Chimera store", () => {
     const expectedDelta = diffRelations([relation(focal, caller)], [])
     await writeChangeFacts(tmp.path, [fact({ eventID: "event:store-test", beforeNode: focal, relation: relation(focal, caller) })])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT evidence_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { evidence_json: string }
       const fat = JSON.parse(row.evidence_json) as ChangeFact["evidence"]
@@ -482,7 +482,7 @@ describe("Chimera store", () => {
     factRev2.id = "fact_store_test_rev2"
     await writeChangeFacts(tmp.path, [factRev2])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const relations = db.getDb().prepare("SELECT COUNT(*) AS count FROM chimera_semantic_object WHERE kind = 'relation'").get() as { count: number }
       const nodes = db.getDb().prepare("SELECT COUNT(*) AS count FROM chimera_semantic_object WHERE kind = 'node'").get() as { count: number }
@@ -540,7 +540,7 @@ describe("Chimera store", () => {
 
     await writeChangeFacts(tmp.path, [fat])
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT evidence_json FROM chimera_change_fact WHERE id = ?").get("fact_store_test") as { evidence_json: string }
       const evidence = JSON.parse(row.evidence_json) as ChangeFact["evidence"]
@@ -655,7 +655,7 @@ describe("Chimera store", () => {
     expect(summary?.files).toContain("sample.ts")
     expect(summary?.subjectCounts.signature).toBe(1)
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const facts = db.getDb().prepare("SELECT COUNT(*) AS count FROM chimera_change_fact").get() as { count: number }
       const objects = db.getDb().prepare("SELECT COUNT(*) AS count FROM chimera_semantic_object").get() as { count: number }
@@ -691,7 +691,7 @@ describe("Chimera store", () => {
     const store = await readPersistentObligationStore<typeof obligation>(tmp.path, artifact, { schemaVersion: 1, obligations: [] })
     expect(store.obligations).toHaveLength(0)
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT COUNT(*) as count FROM chimera_audit_obligation WHERE id = ?").get(obligation.id) as { count: number }
       expect(row.count).toBe(0)
@@ -709,7 +709,7 @@ describe("Chimera store", () => {
 
     expect(await readProvenanceRecords(tmp.path, artifact)).toHaveLength(0)
 
-    const db = DatabaseConnection.open(getDatabasePath(tmp.path))
+    const db = DatabaseConnection.open(databaseStorePath(tmp.path))
     try {
       const row = db.getDb().prepare("SELECT COUNT(*) as count FROM chimera_change_event").get() as { count: number }
       expect(row.count).toBe(0)

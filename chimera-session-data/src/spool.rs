@@ -25,6 +25,8 @@ pub struct SpoolFinish {
 pub struct OutputSpool {
     path: PathBuf,
     file: Option<File>,
+    closed: bool,
+    raw_preload: Option<Vec<u8>>,
     max_lines: usize,
     max_bytes: usize,
     direction: Direction,
@@ -45,19 +47,11 @@ impl OutputSpool {
         max_bytes: u32,
         direction: Direction,
     ) -> Result<Self, String> {
-        let path = PathBuf::from(file_path);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&path)
-            .map_err(|error| format!("failed to open spool {}: {error}", path.display()))?;
         Ok(Self {
-            path,
-            file: Some(file),
+            path: PathBuf::from(file_path),
+            file: None,
+            closed: false,
+            raw_preload: Some(Vec::new()),
             max_lines: max_lines as usize,
             max_bytes: max_bytes as usize,
             direction,
@@ -72,19 +66,37 @@ impl OutputSpool {
         })
     }
 
+    fn materialize_file(&mut self) -> Result<(), String> {
+        if self.file.is_some() {
+            return Ok(());
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&self.path)
+            .map_err(|error| format!("failed to open spool {}: {error}", self.path.display()))?;
+        if let Some(pre) = self.raw_preload.take() {
+            if !pre.is_empty() {
+                file.write_all(&pre)
+                    .map_err(|error| format!("failed to write spool {}: {error}", self.path.display()))?;
+            }
+        }
+        self.file = Some(file);
+        Ok(())
+    }
+
     pub fn append(&mut self, chunk: &[u8]) -> Result<(), String> {
-        if self.file.is_none() {
+        if self.closed {
             return Err("spool is already closed".to_string());
         }
         self.total_bytes = self
             .total_bytes
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| "spool byte count overflow".to_string())?;
-        self.file
-            .as_mut()
-            .expect("checked above")
-            .write_all(chunk)
-            .map_err(|error| format!("failed to write spool {}: {error}", self.path.display()))?;
         let mut start = 0;
         for (index, byte) in chunk.iter().enumerate() {
             if *byte == b'\n' {
@@ -95,6 +107,22 @@ impl OutputSpool {
             }
         }
         self.pending.extend_from_slice(&chunk[start..]);
+        let exceeded = self.total_bytes > self.max_bytes as u64
+            || self.total_lines > self.max_lines as u64
+            || self.hit_bytes;
+        if let Some(file) = self.file.as_mut() {
+            file.write_all(chunk)
+                .map_err(|error| format!("failed to write spool {}: {error}", self.path.display()))?;
+        } else if exceeded {
+            self.materialize_file()?;
+            self.file
+                .as_mut()
+                .expect("materialized above")
+                .write_all(chunk)
+                .map_err(|error| format!("failed to write spool {}: {error}", self.path.display()))?;
+        } else if let Some(pre) = self.raw_preload.as_mut() {
+            pre.extend_from_slice(chunk);
+        }
         Ok(())
     }
 
@@ -149,23 +177,28 @@ impl OutputSpool {
     }
 
     pub fn finish(&mut self) -> Result<SpoolFinish, String> {
-        if self.file.is_none() {
+        if self.closed {
             return Err("spool is already closed".to_string());
         }
+        self.closed = true;
         let pending = std::mem::take(&mut self.pending);
         self.push_line(pending);
-        self.file
-            .take()
-            .expect("checked above")
-            .flush()
-            .map_err(|error| format!("failed to flush spool {}: {error}", self.path.display()))?;
         let truncated =
             self.total_lines > self.max_lines as u64 || self.total_bytes > self.max_bytes as u64;
         if !truncated {
+            self.raw_preload.take();
             self.keep_file = true;
-            std::fs::remove_file(&self.path)
-                .map_err(|error| format!("failed to remove unused spool: {error}"))?;
+            if self.file.take().is_some() {
+                std::fs::remove_file(&self.path)
+                    .map_err(|error| format!("failed to remove unused spool: {error}"))?;
+            }
         } else {
+            self.materialize_file()?;
+            self.file
+                .take()
+                .expect("materialized above")
+                .flush()
+                .map_err(|error| format!("failed to flush spool {}: {error}", self.path.display()))?;
             self.keep_file = true;
         }
         let preview = if self.direction == Direction::Tail {
@@ -205,8 +238,13 @@ impl OutputSpool {
     }
 
     pub fn abort(&mut self) -> Result<(), String> {
-        self.file.take();
+        self.closed = true;
+        self.raw_preload.take();
+        let had_file = self.file.take().is_some();
         self.keep_file = true;
+        if !had_file {
+            return Ok(());
+        }
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -220,7 +258,7 @@ impl OutputSpool {
 
 impl Drop for OutputSpool {
     fn drop(&mut self) {
-        if !self.keep_file {
+        if !self.keep_file && self.file.take().is_some() {
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -327,5 +365,48 @@ mod tests {
         spool.append(b"partial").unwrap();
         spool.abort().unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn non_truncated_output_never_creates_parent_dir_or_file() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!("chimera-spool-lazy-{nonce}"));
+        let target = parent.join("out.txt");
+        let mut spool =
+            OutputSpool::new(target.to_string_lossy().into_owned(), 10, 100, Direction::Head)
+                .unwrap();
+        spool.append(b"short\nok").unwrap();
+        let result = spool.finish().unwrap();
+        assert!(!result.truncated);
+        assert_eq!(result.output_path, None);
+        assert_eq!(result.content, "short\nok");
+        assert!(!parent.exists());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn final_line_truncation_materializes_full_content() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!("chimera-spool-final-{nonce}"));
+        let target = parent.join("out.txt");
+        let mut spool =
+            OutputSpool::new(target.to_string_lossy().into_owned(), 1, 1000, Direction::Head)
+                .unwrap();
+        spool.append(b"line0\n").unwrap();
+        spool.append(b"line1").unwrap();
+        let result = spool.finish().unwrap();
+        assert!(result.truncated);
+        assert_eq!(
+            result.output_path.as_deref(),
+            Some(target.to_string_lossy().as_ref())
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "line0\nline1");
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }
