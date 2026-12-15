@@ -1257,9 +1257,9 @@ describe("ProviderTransform sampling defaults - deepseek-v4", () => {
   const createModel = (id: string) => ({ id, api: { id, npm: "@ai-sdk/openai-compatible" } }) as any
 
   test("deepseek-v4 family uses harness standard mode defaults", () => {
-    expect(ProviderTransform.temperature(createModel("ali-inc/deepseek-v4.1-flash"))).toBe(1.0)
-    expect(ProviderTransform.topP(createModel("ali-inc/deepseek-v4.1-flash"))).toBe(0.95)
-    expect(ProviderTransform.topK(createModel("ali-inc/deepseek-v4.1-flash"))).toBeUndefined()
+    expect(ProviderTransform.temperature(createModel("test/deepseek-v4.1-flash"))).toBe(1.0)
+    expect(ProviderTransform.topP(createModel("test/deepseek-v4.1-flash"))).toBe(0.95)
+    expect(ProviderTransform.topK(createModel("test/deepseek-v4.1-flash"))).toBeUndefined()
   })
 })
 describe("ProviderTransform.temperature - Cohere North", () => {
