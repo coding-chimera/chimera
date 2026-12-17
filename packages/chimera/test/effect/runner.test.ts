@@ -570,4 +570,46 @@ describe("Runner", () => {
       expect(runner.busy).toBe(false)
     }),
   )
+
+  it.live(
+    "nextWork atomically continues into a follow-up run before going idle or resolving joined callers (BUG-2)",
+    Effect.gen(function* () {
+      const s = yield* Scope.Scope
+      const events = yield* Ref.make<string[]>([])
+      const firstGate = yield* Deferred.make<void>()
+      const secondGate = yield* Deferred.make<void>()
+      let queuedFollowUp = false
+
+      const runner = Runner.make<string>(s, {
+        onBusy: Ref.update(events, (items) => [...items, "busy"]),
+        onIdle: Ref.update(events, (items) => [...items, "idle"]),
+        nextWork: () => {
+          if (!queuedFollowUp) return undefined
+          queuedFollowUp = false
+          return Deferred.await(secondGate).pipe(Effect.as("follow-up"))
+        },
+      })
+
+      const first = yield* runner.ensureRunning(Deferred.await(firstGate).pipe(Effect.as("first"))).pipe(Effect.forkChild)
+      yield* Effect.sleep("10 millis")
+
+      // A late caller joins right before firstGate releases and flags nextWork.
+      queuedFollowUp = true
+      const joined = yield* runner.ensureRunning(Effect.succeed("ignored")).pipe(Effect.forkChild)
+
+      yield* Deferred.succeed(firstGate, undefined)
+      yield* Effect.sleep("20 millis")
+
+      // Runner stayed continuously busy without firing onIdle and kept the joined caller parked.
+      expect(runner.busy).toBe(true)
+      expect(yield* Ref.get(events)).toEqual(["busy"])
+      expect((yield* Fiber.await(joined).pipe(Effect.timeoutOption("20 millis")))._tag).toBe("None")
+
+      yield* Deferred.succeed(secondGate, undefined)
+      expect(yield* Fiber.join(first)).toBe("follow-up")
+      expect(yield* Fiber.join(joined)).toBe("follow-up")
+      expect(runner.busy).toBe(false)
+      expect(yield* Ref.get(events)).toEqual(["busy", "idle"])
+    }),
+  )
 })

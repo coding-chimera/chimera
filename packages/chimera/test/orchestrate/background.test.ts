@@ -319,6 +319,7 @@ describe("tool.orchestrate background", () => {
         const gate = yield* Deferred.make<void>()
         const started = yield* Deferred.make<void>()
         const cancelled: SessionID[] = []
+        const injected: string[] = []
 
         const promptOps = makeStub({
           prompt: (input) =>
@@ -327,6 +328,9 @@ describe("tool.orchestrate background", () => {
               yield* Deferred.await(gate)
               return reply(input, "late")
             }),
+          inject: (input) => {
+            injected.push(input.text)
+          },
           cancel: (sessionID) =>
             Effect.sync(() => {
               cancelled.push(sessionID)
@@ -350,6 +354,8 @@ describe("tool.orchestrate background", () => {
         expect(result.output).toContain("orchestration program")
         expect((yield* jobs.get(jobId))?.status).toBe("cancelled")
         expect(cancelled).toContain(childID)
+        yield* Effect.sleep(50)
+        expect(injected.filter((text) => text.includes("<orchestrate_worker_result>"))).toEqual([])
       }),
     { config: baseConfig },
   )

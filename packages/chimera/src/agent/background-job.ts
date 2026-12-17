@@ -1,6 +1,6 @@
 export * as BackgroundJob from "./background-job"
 import { Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Scope, Schema, SynchronizedRef } from "effect"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, gte } from "drizzle-orm"
 import * as Log from "@opencode-ai/core/util/log"
 import { Config } from "@/config/config"
 import { ConfigDelegation } from "@/config/delegation"
@@ -350,6 +350,35 @@ function pruneDurableJobs(directory: string) {
   }
 }
 
+function hasDeliveredResultInOwnerHistory(info: Info): boolean {
+  if (!info.ownerSessionId) return false
+  try {
+    const ownerID = SessionID.make(info.ownerSessionId)
+    return Database.use((db) =>
+      db
+        .select({ data: PartTable.data })
+        .from(PartTable)
+        .where(and(eq(PartTable.session_id, ownerID), gte(PartTable.time_created, info.started_at)))
+        .orderBy(desc(PartTable.time_created), desc(PartTable.id))
+        .limit(40)
+        .all()
+        .some((row) => {
+          const data = row.data as { type?: string; synthetic?: boolean; text?: string }
+          return (
+            data.type === "text" &&
+            data.synthetic === true &&
+            typeof data.text === "string" &&
+            data.text.includes(info.id) &&
+            !data.text.startsWith(`Background job ${info.id}`)
+          )
+        }),
+    )
+  } catch (error) {
+    log.warn("background job history delivery check failed", { id: info.id, error })
+    return false
+  }
+}
+
 /**
  * (S1/C1/T4) Durable owner notice for a running job terminated by instance
  * dispose or process restart. The terminal transition itself is delivered
@@ -525,18 +554,27 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
     const opened = readDurableJobs(directory)
     yield* Ref.set(durableIDs, new Set(opened.map((info) => info.id)))
     for (const info of opened) {
-      if (info.status !== "running") continue
-      const reconciled: Info = {
-        ...info,
-        status: "error",
-        error: "host process restarted; background job interrupted",
-        delivery: "delivered",
-        completed_at: info.completed_at ?? reconciledAt,
+      if (info.status === "running") {
+        const reconciled: Info = {
+          ...info,
+          status: "error",
+          error: "host process restarted; background job interrupted",
+          delivery: "delivered",
+          completed_at: info.completed_at ?? reconciledAt,
+        }
+        persistJobInfo(directory, reconciled)
+        // (T4) The crashed process never delivered this job's result; persist the
+        // interruption into the owner's history so the next turn surfaces it.
+        persistInterruptNotice(reconciled, "process restart", info.output)
+        continue
       }
-      persistJobInfo(directory, reconciled)
-      // (T4) The crashed process never delivered this job's result; persist the
-      // interruption into the owner's history so the next turn surfaces it.
-      persistInterruptNotice(reconciled, "process restart", info.output)
+      if (info.delivery === "pending") {
+        const reconciled: Info = { ...info, delivery: "delivered" }
+        persistJobInfo(directory, reconciled)
+        if (info.metadata?.background !== false && !hasDeliveredResultInOwnerHistory(info)) {
+          persistInterruptNotice(reconciled, "process restart before result delivery", info.output ?? info.error)
+        }
+      }
     }
     pruneDurableJobs(directory)
   }
@@ -613,8 +651,8 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
       ]
     })
     if (result.info && result.done) {
-      yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
       yield* persist(result.info)
+      yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     }
     // (T4) An interrupt-only settle that actually transitioned the entry means
     // the run fiber was torn down by a scope close (instance dispose racing the
@@ -699,9 +737,6 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const started_at = yield* Clock.currentTimeMillis
-        // (R1 A3) Continue the durable generation sequence across restarts so
-        // ids reused after a crash never rewind their generation counter.
-        const durableGeneration = directory !== undefined ? readDurableJob(directory, input.id)?.generation ?? 0 : 0
         const done = yield* Deferred.make<Info>()
         const deliveryDone = yield* Deferred.make<void>()
         const tail = yield* Deferred.make<void>()
@@ -713,6 +748,11 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
             if (existing?.info.status === "running") {
               return [{ info: snapshot(existing) }, jobs] as readonly [StartResult, Map<string, Active>]
             }
+            // (R1 A3) Continue the durable generation sequence across restarts
+            // inside the state lock so concurrent restarts on an evicted id
+            // remain strictly monotonic.
+            const durableGeneration =
+              !existing && directory !== undefined ? readDurableJob(directory, input.id)?.generation ?? 0 : 0
             // Foreground (sync) dispatches register with metadata.background === false:
             // they are exempt from the background_concurrent cap (the cap governs
             // background work only) and do not consume a slot while running. promote()
@@ -770,6 +810,7 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
           }),
         )
         if ("scope" in result) {
+          yield* persist(result.info)
           const fiber = yield* fork(
             result.scope,
             input.id,
@@ -778,8 +819,7 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
             restore(input.run).pipe(Effect.ensuring(Deferred.succeed(tail, undefined))),
           )
           yield* attachFiber(input.id, result.token, fiber)
-          yield* persist(result.info)
-}
+        }
         return result.info
       }),
     )
@@ -959,8 +999,8 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
       ]
     })
     if (result.info && result.done) {
-      yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
       yield* persist(result.info)
+      yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
     }
     // Wake delivery waiters only after the interrupt hook and job-scope close have
     // run: a parent aggregation woken by deliveryDone must never observe the
@@ -989,18 +1029,37 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
   yield* Effect.addFinalizer(
     Effect.fnUntraced(function* () {
       const now = Date.now()
-      const running = Array.from((yield* SynchronizedRef.get(state.jobs)).values()).filter(
-        (job) => job.info.status === "running",
+      const active = Array.from((yield* SynchronizedRef.get(state.jobs)).values()).filter(
+        (job) => job.info.status === "running" || job.info.delivery === "pending",
       )
       yield* Effect.forEach(
-        running,
+        active,
         (job) =>
           Effect.gen(function* () {
             const result = yield* SynchronizedRef.modify(
               state.jobs,
               (jobs): readonly [FinishResult, Map<string, Active>] => {
                 const current = jobs.get(job.info.id)
-                if (!current || current.info.status !== "running") return [{}, jobs]
+                if (!current) return [{}, jobs]
+                if (current.info.status !== "running") {
+                  if (current.info.delivery !== "pending") return [{}, jobs]
+                  const next = {
+                    ...current,
+                    onInterrupt: undefined,
+                    onPromote: undefined,
+                    info: {
+                      ...current.info,
+                      delivery: "delivered" as const,
+                    },
+                  }
+                  return [
+                    {
+                      info: snapshot(next),
+                      deliveryDone: current.deliveryDone,
+                    },
+                    new Map(jobs).set(current.info.id, next),
+                  ]
+                }
                 const next = {
                   ...current,
                   onInterrupt: undefined,
@@ -1034,10 +1093,18 @@ export const make = (config: Config.Interface, directory?: string, options?: { s
               // (T4) Persist the interruption into the owner's history; the
               // cancelled+delivered row alone would be delivered-but-lost.
               persistInterruptNotice(result.info, "instance dispose", job.output?.text)
+            } else if (result.info && result.deliveryDone) {
+              yield* persist(result.info)
+              if (result.info.metadata?.background !== false && !hasDeliveredResultInOwnerHistory(result.info)) {
+                persistInterruptNotice(
+                  result.info,
+                  "instance dispose before result delivery",
+                  result.info.output ?? result.info.error,
+                )
+              }
             }
             if (result.onInterrupt) yield* result.onInterrupt.pipe(Effect.ignoreCause({ log: true }))
-            // Delivery terminates only after the interrupt hook ran; a cancelled job
-            // has no injection to wait for.
+            // Delivery terminates only after the interrupt hook ran / delivery settled.
             if (result.deliveryDone) yield* Deferred.succeed(result.deliveryDone, undefined).pipe(Effect.ignore)
           }),
         { discard: true },

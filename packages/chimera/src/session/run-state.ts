@@ -18,6 +18,7 @@ export interface Interface {
     sessionID: SessionID,
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
     work: Effect.Effect<MessageV2.WithParts>,
+    nextWork?: () => Effect.Effect<MessageV2.WithParts> | undefined,
   ) => Effect.Effect<MessageV2.WithParts>
   readonly startShell: (
     sessionID: SessionID,
@@ -74,8 +75,10 @@ export const layer = Layer.effect(
       Effect.fn("SessionRunState.state")(function* () {
         const scope = yield* Scope.Scope
         const runners = new Map<SessionID, Runner.Runner<MessageV2.WithParts>>()
+        const nextWorks = new Map<SessionID, () => Effect.Effect<MessageV2.WithParts> | undefined>()
         yield* Effect.addFinalizer(
           Effect.fnUntraced(function* () {
+            nextWorks.clear()
             yield* Effect.forEach(runners.values(), (runner) => runner.cancel, {
               concurrency: "unbounded",
               discard: true,
@@ -83,7 +86,7 @@ export const layer = Layer.effect(
             runners.clear()
           }),
         )
-        return { runners, scope }
+        return { runners, nextWorks, scope }
       }),
     )
 
@@ -106,7 +109,9 @@ export const layer = Layer.effect(
             busyStatuses: statuses.size,
             liveJobs:
               background._tag === "Some"
-                ? (yield* background.value.listLive()).filter((job) => job.status === "running").length
+                ? (yield* background.value.listLive()).filter(
+                    (job) => job.status === "running" || job.delivery === "pending",
+                  ).length
                 : 0,
           }
         }),
@@ -142,9 +147,13 @@ export const layer = Layer.effect(
           const lease = leases.shift()
           if (lease) yield* lease.release
           if (leases.length > 0) return
-          if (data.runners.get(sessionID) === next) data.runners.delete(sessionID)
+          if (data.runners.get(sessionID) === next) {
+            data.runners.delete(sessionID)
+            data.nextWorks.delete(sessionID)
+          }
           yield* status.set(sessionID, { type: "idle" })
         }),
+        nextWork: () => data.nextWorks.get(sessionID)?.(),
         onBusy: Effect.acquireUseRelease(
           // Cross-process turn claim before any turn state is written: the
           // successful acquire proves no foreign live process holds this
@@ -231,6 +240,7 @@ export const layer = Layer.effect(
       const jobs = Option.getOrUndefined(background)
       if (jobs) yield* cancelBackgroundJobs(jobs, sessionID)
       const data = yield* InstanceState.get(state)
+      data.nextWorks.delete(sessionID)
       const existing = data.runners.get(sessionID)
       if (!existing) {
         yield* status.set(sessionID, { type: "idle" })
@@ -243,7 +253,10 @@ export const layer = Layer.effect(
       sessionID: SessionID,
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
       work: Effect.Effect<MessageV2.WithParts>,
+      nextWork?: () => Effect.Effect<MessageV2.WithParts> | undefined,
     ) {
+      const data = yield* InstanceState.get(state)
+      if (nextWork) data.nextWorks.set(sessionID, nextWork)
       return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(work)
     })
 

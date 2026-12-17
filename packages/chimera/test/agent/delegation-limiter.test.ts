@@ -310,4 +310,89 @@ describe("agent.delegation-limiter", () => {
       }),
     { config: { delegation: { max_concurrent: 1 } } },
   )
+
+  it.instance(
+    "splicing an interior borrower release keeps the active root permit occupied and allows re-lending (BUG-7)",
+    () =>
+      Effect.gen(function* () {
+        const limiter = yield* DelegationLimiter.Service
+        const root = SessionID.make("ses_root")
+        const parent = SessionID.make("ses_parent")
+        const child = SessionID.make("ses_child")
+        const grandchild = SessionID.make("ses_grandchild")
+
+        const keepRootOpen = yield* Deferred.make<void>()
+        const parentEntered = yield* Deferred.make<void>()
+        const finishGrandchild = yield* Deferred.make<void>()
+        const grandchildStarted = yield* Deferred.make<void>()
+
+        // H0 (root->parent) borrows pool permit, spawns H1 (parent->child),
+        // which spawns H2 (child->grandchild). H1 finishes BEFORE H2 and BEFORE H0!
+        const rootFiber = yield* limiter
+          .run({
+            parentSessionID: root,
+            sessionID: parent,
+            effect: Effect.gen(function* () {
+              yield* Deferred.succeed(parentEntered, undefined)
+              yield* limiter.run({
+                parentSessionID: parent,
+                sessionID: child,
+                effect: Effect.gen(function* () {
+                  yield* limiter
+                    .run({
+                      parentSessionID: child,
+                      sessionID: grandchild,
+                      effect: Deferred.succeed(grandchildStarted, undefined).pipe(
+                        Effect.andThen(Deferred.await(finishGrandchild)),
+                      ),
+                    })
+                    .pipe(Effect.forkScoped)
+                  yield* Deferred.await(grandchildStarted)
+                }),
+              })
+              // H1 has exited while H2 is still running! Now let H2 exit too while H0 stays active.
+              yield* Deferred.succeed(finishGrandchild, undefined)
+              yield* Effect.sleep(20)
+              yield* Deferred.await(keepRootOpen)
+            }),
+          })
+          .pipe(Effect.forkScoped)
+
+        yield* Deferred.await(parentEntered)
+
+        // Meanwhile an unrelated session must stay blocked while H0/H2 still hold the only permit.
+        let otherRan = false
+        const otherFiber = yield* limiter
+          .run({
+            parentSessionID: SessionID.make("ses_other_root"),
+            sessionID: SessionID.make("ses_other_child"),
+            effect: Effect.sync(() => {
+              otherRan = true
+            }),
+          })
+          .pipe(Effect.forkScoped)
+
+        yield* Effect.sleep(60)
+        // H1 and H2 both released while H0 is still awaiting keepRootOpen:
+        // BUG-7 used to return the permit to the pool right here when H2 exited!
+        expect(otherRan).toBe(false)
+
+        // Because H2 spliced back to H0, H0.lentTo was cleared and H0 can lend to another child cleanly.
+        const secondChild = yield* limiter
+          .run({
+            parentSessionID: parent,
+            sessionID: SessionID.make("ses_second_child"),
+            effect: Effect.succeed("re-lent"),
+          })
+          .pipe(Effect.timeoutOption("200 millis"))
+        expect(secondChild._tag).toBe("Some")
+        expect(otherRan).toBe(false)
+
+        yield* Deferred.succeed(keepRootOpen, undefined)
+        yield* Fiber.join(rootFiber)
+        yield* Fiber.join(otherFiber).pipe(Effect.timeout("5 seconds"))
+        expect(otherRan).toBe(true)
+      }),
+    { config: { delegation: { max_concurrent: 1 } } },
+  )
 })

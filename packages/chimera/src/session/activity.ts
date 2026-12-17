@@ -12,6 +12,8 @@ import { Context, Deferred, Effect, Layer, Option, Queue, Stream } from "effect"
  * slow — the old 50ms poll re-read the whole family and job registry per tick.
  */
 const FALLBACK_QUIESCENCE_INTERVAL = "2 seconds"
+const MAX_ANCESTOR_HOPS = 32
+const FAMILY_BFS_CAP = 256
 
 /**
  * SessionActivity — the single authority for "is this session's family still
@@ -51,13 +53,12 @@ export const layer = Layer.effect(
       const pending: string[] = [sessionID]
       // Subagent nesting is shallow (≤3); the size cap bounds pathological
       // fan-out and the visited set breaks cycles.
-      while (pending.length > 0 && family.size < 256) {
+      while (pending.length > 0 && family.size < FAMILY_BFS_CAP) {
         const current = pending.shift()!
         if (family.has(current)) continue
         family.add(current)
         // Id-only projection (B4 bounded reads): the liveness checks used to
         // run children() — a full-row SELECT parsing every json column
-        // to run children() — a full-row SELECT parsing every json column
         // (summary_diffs, revert, ...) per child — while only .id is read.
         // Falls back to children() for partial Session.Service mocks that
         // predate the optional childrenIDs member.
@@ -70,10 +71,38 @@ export const layer = Layer.effect(
       return family
     })
 
-    const activeJobsIn = Effect.fnUntraced(function* (family: ReadonlySet<string>) {
+    const belongsToFamily = Effect.fnUntraced(function* (
+      candidateID: string,
+      rootID: SessionID,
+      family: ReadonlySet<string>,
+      parentCache?: Map<string, string | undefined>,
+    ) {
+      if (candidateID === rootID || family.has(candidateID)) return true
+      // When BFS stayed under its cap, `family` contains every descendant.
+      if (family.size < FAMILY_BFS_CAP) return false
+      const visited = new Set<string>()
+      let current: string | undefined = candidateID
+      for (let hop = 0; hop < MAX_ANCESTOR_HOPS && current; hop++) {
+        if (current === rootID || family.has(current)) return true
+        if (visited.has(current)) return false
+        visited.add(current)
+        let parentID: string | undefined = parentCache?.get(current)
+        if (parentID === undefined && !parentCache?.has(current)) {
+          parentID = yield* sessions.get(SessionID.make(current)).pipe(
+            Effect.map((info) => info.parentID),
+            Effect.catchCause(() => Effect.succeed(undefined)),
+          )
+          parentCache?.set(current, parentID)
+        }
+        current = parentID
+      }
+      return false
+    })
+
+    const activeJobsFor = Effect.fnUntraced(function* (sessionID: SessionID, family: ReadonlySet<string>) {
       const jobs = Option.getOrUndefined(background)
       if (!jobs) return [] as BackgroundJob.Info[]
-      return (yield* jobs.listLive()).filter(
+      const candidates = (yield* jobs.listLive()).filter(
         (job) =>
           typeof job.ownerSessionId === "string" &&
           // delivery-pending counts as active: between a job settling and its
@@ -83,18 +112,32 @@ export const layer = Layer.effect(
           // read the family as quiescent inside that window — releasing edit-
           // intent claims early or firing a goal continuation that competes
           // with the woken turn. Same predicate waitOwnerQuiescent uses.
-          (job.status === "running" || job.delivery === "pending") &&
-          family.has(job.ownerSessionId!),
+          (job.status === "running" || job.delivery === "pending"),
       )
+      if (candidates.length === 0) return candidates
+      const parentCache = new Map<string, string | undefined>()
+      const matched: BackgroundJob.Info[] = []
+      for (const job of candidates) {
+        if (yield* belongsToFamily(job.ownerSessionId!, sessionID, family, parentCache)) {
+          matched.push(job)
+        }
+      }
+      return matched
     })
 
     const ownedActiveJobs = Effect.fn("SessionActivity.ownedActiveJobs")(function* (sessionID: SessionID) {
-      return yield* activeJobsIn(yield* familyIDs(sessionID))
+      return yield* activeJobsFor(sessionID, yield* familyIDs(sessionID))
     })
 
-    const anyMemberBusy = Effect.fnUntraced(function* (family: ReadonlySet<string>) {
+    const anyMemberBusy = Effect.fnUntraced(function* (sessionID: SessionID, family: ReadonlySet<string>) {
       for (const member of family) {
         if ((yield* status.get(SessionID.make(member))).type !== "idle") return true
+      }
+      if (family.size < FAMILY_BFS_CAP) return false
+      const parentCache = new Map<string, string | undefined>()
+      for (const [busyID, info] of yield* status.list()) {
+        if (info.type === "idle" || family.has(busyID)) continue
+        if (yield* belongsToFamily(busyID, sessionID, family, parentCache)) return true
       }
       return false
     })
@@ -106,8 +149,8 @@ export const layer = Layer.effect(
     // mutual exclusion stays the turn lease's job (SessionRunState).
     const isActive = Effect.fn("SessionActivity.isActive")(function* (sessionID: SessionID) {
       const family = yield* familyIDs(sessionID)
-      if ((yield* activeJobsIn(family)).length > 0) return true
-      return yield* anyMemberBusy(family)
+      if ((yield* activeJobsFor(sessionID, family)).length > 0) return true
+      return yield* anyMemberBusy(sessionID, family)
     })
 
     const waitQuiescent = Effect.fn("SessionActivity.waitQuiescent")(function* (sessionID: SessionID) {
@@ -129,14 +172,19 @@ export const layer = Layer.effect(
           // Subscribe BEFORE the first liveness read: a transition landing
           // between the read and the wait must not be missed.
           yield* bus.subscribe(SessionStatus.Event.Status).pipe(
-            Stream.filter((event) => family.has(event.properties.sessionID)),
-            Stream.runForEach(() => Queue.offer(wake, undefined)),
+            Stream.runForEach((event) =>
+              Effect.gen(function* () {
+                if (yield* belongsToFamily(event.properties.sessionID, sessionID, family)) {
+                  yield* Queue.offer(wake, undefined)
+                }
+              }),
+            ),
             Effect.forkScoped({ startImmediately: true }),
           )
           for (;;) {
             family = yield* familyIDs(sessionID)
-            const jobs = yield* activeJobsIn(family)
-            if (jobs.length === 0 && !(yield* anyMemberBusy(family))) return
+            const jobs = yield* activeJobsFor(sessionID, family)
+            if (jobs.length === 0 && !(yield* anyMemberBusy(sessionID, family))) return
             const engine = Option.getOrUndefined(background)
             const owners = new Set(jobs.flatMap((job) => (job.ownerSessionId ? [job.ownerSessionId] : [])))
             const jobWaits = engine ? Array.from(owners).map((owner) => engine.waitOwnerQuiescent(owner)) : []

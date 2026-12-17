@@ -136,4 +136,75 @@ describe("agent.background-job interrupt notice (T4)", () => {
       expect(yield* notices(bystander.id)).toHaveLength(0)
     }),
   )
+
+  it.live("dispose finalizer marks settled delivery-pending jobs delivered and notifies owner when result was undelivered (BUG-6b)", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const jobs = yield* BackgroundJob.Service
+      const sessions = yield* Session.Service
+      const owner = yield* sessions
+        .create({ title: "Pending dispose owner", agent: "build", model: noticeModel })
+        .pipe(provideInstance(dir))
+
+      yield* jobs
+        .start({
+          id: "ses_pending_dispose",
+          title: "settled pending probe",
+          ownerSessionId: owner.id,
+          metadata: { background: true },
+          run: Effect.succeed("settled-payload"),
+        })
+        .pipe(provideInstance(dir))
+      yield* jobs.wait({ id: "ses_pending_dispose" }).pipe(provideInstance(dir))
+      expect((yield* jobs.get("ses_pending_dispose").pipe(provideInstance(dir)))?.delivery).toBe("pending")
+
+      yield* Effect.promise(() => disposeAllInstances())
+
+      const found = yield* notices(owner.id)
+      expect(found).toHaveLength(1)
+      expect(noticeText(found[0])).toContain("ses_pending_dispose")
+      expect(noticeText(found[0])).toContain("settled-payload")
+
+      yield* provideInstance(dir)(
+        Effect.gen(function* () {
+          const reopened = yield* BackgroundJob.Service
+          const recovered = yield* reopened.get("ses_pending_dispose")
+          expect(recovered?.status).toBe("completed")
+          expect(recovered?.delivery).toBe("delivered")
+        }),
+      )
+      expect(yield* notices(owner.id)).toHaveLength(1)
+    }),
+  )
+
+  it.live("boot reconciliation seals settled delivery-pending rows and notifies owner if result was never injected (BUG-6b)", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const config = yield* Config.Service
+      const sessions = yield* Session.Service
+      const jobs = yield* BackgroundJob.Service
+      const owner = yield* sessions.create({ title: "Crash pending owner" }).pipe(provideInstance(dir))
+
+      yield* jobs
+        .start({
+          id: "ses_pending_crash",
+          title: "crash pending probe",
+          ownerSessionId: owner.id,
+          metadata: { background: true },
+          run: Effect.succeed("crash-settled-payload"),
+        })
+        .pipe(provideInstance(dir))
+      yield* jobs.wait({ id: "ses_pending_crash" }).pipe(provideInstance(dir))
+
+      const second = yield* BackgroundJob.make(config, dir).pipe(provideInstance(dir))
+      const recovered = yield* second.get("ses_pending_crash")
+      expect(recovered?.status).toBe("completed")
+      expect(recovered?.delivery).toBe("delivered")
+
+      const found = yield* notices(owner.id)
+      expect(found).toHaveLength(1)
+      expect(noticeText(found[0])).toContain("ses_pending_crash")
+      expect(noticeText(found[0])).toContain("crash-settled-payload")
+    }),
+  )
 })

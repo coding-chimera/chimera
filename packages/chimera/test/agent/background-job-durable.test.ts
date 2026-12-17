@@ -234,4 +234,30 @@ describe("agent.background-job durable registry (R1 A3)", () => {
       expect((yield* jobs.list()).length).toBe(4)
     }),
   )
+
+  it.instance("restarting an evicted durable job id preserves monotonic generation (BUG-5b)", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Service
+      const dir = testDirectory("evict-gen-monotonic")
+      const jobs = yield* BackgroundJob.make(config, dir, { settledLiveMax: 1 })
+
+      const g1 = yield* jobs.start({ id: "ses_a3_mono_a", run: Effect.succeed("r1") })
+      yield* jobs.wait({ id: "ses_a3_mono_a" })
+      yield* jobs.markDelivered("ses_a3_mono_a", g1.generation)
+      const g2 = yield* jobs.start({ id: "ses_a3_mono_a", run: Effect.succeed("r2") })
+      yield* jobs.wait({ id: "ses_a3_mono_a" })
+      yield* jobs.markDelivered("ses_a3_mono_a", g2.generation)
+      expect(g2.generation).toBe(2)
+
+      // Evict ses_a3_mono_a from the in-memory live map while keeping its durable row.
+      yield* jobs.start({ id: "ses_a3_mono_b", run: Effect.succeed("b1") })
+      yield* jobs.wait({ id: "ses_a3_mono_b" })
+      yield* jobs.markDelivered("ses_a3_mono_b")
+      expect((yield* jobs.listLive()).map((j) => j.id)).toEqual(["ses_a3_mono_b"])
+
+      const g3 = yield* jobs.start({ id: "ses_a3_mono_a", run: Effect.succeed("r3") })
+      expect(g3.generation).toBe(3)
+      yield* jobs.wait({ id: "ses_a3_mono_a" })
+    }),
+  )
 })

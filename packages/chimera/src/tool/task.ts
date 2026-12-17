@@ -367,10 +367,12 @@ export const TaskTool = Tool.define(
         generation: () => number,
       ) {
         if (!jobs) return
+        let settledGeneration: number | undefined
         yield* jobs
           .wait({ id: childSessionID })
           .pipe(
             Effect.flatMap((result) => {
+              settledGeneration = result.info?.generation
               if (result.info?.status === "completed") {
                 return promptOps.injectSynthetic?.({
                   sessionID: parentSessionID,
@@ -397,8 +399,16 @@ export const TaskTool = Tool.define(
             // the job settled, whether the injection succeeded, or whether the
             // owner session still exists — quiescence keys off delivery. The
             // generation binds the mark to this run: a same-id restart mid-
-            // injection must not be marked delivered by this stale fiber.
-            Effect.ensuring(jobs.markDelivered(childSessionID, generation()).pipe(Effect.ignore)),
+            // injection must not be marked delivered by this stale fiber, and
+            // Effect.suspend avoids capturing generation === 0 eagerly on promote.
+            Effect.ensuring(
+              Effect.suspend(() => {
+                const gen = settledGeneration ?? generation()
+                return (gen > 0 ? jobs.markDelivered(childSessionID, gen) : jobs.markDelivered(childSessionID)).pipe(
+                  Effect.ignore,
+                )
+              }),
+            ),
             Effect.ignoreCause({ log: true }),
             Effect.forkIn(scope, { startImmediately: true }),
           )
@@ -613,54 +623,112 @@ export const TaskTool = Tool.define(
         background: true,
         jobId: sessionID,
       }
+      const childAbort = new AbortController()
+      let promoted = false
+      const onParentAbort = () => {
+        if (!promoted) childAbort.abort(ctx.abort.reason)
+      }
+      const detachParentAbort = () => ctx.abort.removeEventListener("abort", onParentAbort)
+      if (ctx.abort.aborted) onParentAbort()
+      else ctx.abort.addEventListener("abort", onParentAbort, { once: true })
+      const parkProgress = onParkProgress(materialized)
+
       let generation = 0
       let syncReturn: Tool.ExecuteResult | undefined
-      const info = yield* jobs
-        .start({
-          id: sessionID,
-          type: "task",
-          title: params.description,
-          ownerSessionId: ctx.sessionID,
-          metadata: {
-            model: prepared.resolved.model,
-            background: false,
-          },
-          onInterrupt: promptOps.cancel(sessionID).pipe(Effect.ignore),
-          onPromote: Effect.all([
-            ctx.metadata({ title: params.description, metadata: backgroundedMetadata }),
-            notify(sessionID, () => generation),
-          ]),
-          run: dispatch
-            .runPrepared({
-              prepared,
-              description: params.description,
-              prompt: params.prompt,
-              promptOps,
-              abort: ctx.abort,
-              onStarted,
-              telemetry,
-              materialized,
-              onParkProgress: onParkProgress(materialized),
-            })
-            .pipe(
-              Effect.map((result) => {
-                syncReturn = { title: result.title, metadata: result.metadata, output: result.output }
-                return result.output
-              }),
+      for (let attempt = 0; ; attempt++) {
+        if (attempt >= 3) {
+          detachParentAbort()
+          return yield* Effect.fail(
+            new Error(
+              `Cannot dispatch task ${params.description}: task_id ${sessionID} is concurrently restarting and did not stabilize after 3 attempts.`,
             ),
+          )
+        }
+        const before = (yield* jobs.get(sessionID))?.generation
+        const info = yield* jobs
+          .start({
+            id: sessionID,
+            type: "task",
+            title: params.description,
+            ownerSessionId: ctx.sessionID,
+            metadata: {
+              model: prepared.resolved.model,
+              background: false,
+            },
+            onInterrupt: promptOps.cancel(sessionID).pipe(Effect.ignore),
+            onPromote: Effect.gen(function* () {
+              promoted = true
+              detachParentAbort()
+              yield* ctx.metadata({ title: params.description, metadata: backgroundedMetadata })
+              yield* notify(sessionID, () => generation)
+            }),
+            run: dispatch
+              .runPrepared({
+                prepared,
+                description: params.description,
+                prompt: params.prompt,
+                promptOps,
+                abort: childAbort.signal,
+                onStarted: (startedInfo) => (promoted ? Effect.void : onStarted(startedInfo)),
+                telemetry,
+                materialized,
+                onParkProgress: (parkInfo) => (promoted ? Effect.void : parkProgress(parkInfo)),
+              })
+              .pipe(
+                Effect.map((result) => {
+                  syncReturn = { title: result.title, metadata: result.metadata, output: result.output }
+                  return result.output
+                }),
+                Effect.ensuring(Effect.sync(detachParentAbort)),
+              ),
+          })
+          .pipe(
+            Effect.catchTag("BackgroundJobLimitError", (error) =>
+              Effect.sync(detachParentAbort).pipe(Effect.andThen(Effect.fail(new Error(error.message)))),
+            ),
+          )
+        if (info.generation !== before) {
+          generation = info.generation
+          break
+        }
+        if (info.metadata?.background !== true) {
+          detachParentAbort()
+          return yield* Effect.fail(
+            new Error(
+              `Cannot dispatch task ${params.description}: task_id ${sessionID} is currently running a foreground dispatch. Wait for it to finish, or resume it with background=true to append context.`,
+            ),
+          )
+        }
+        const extended = yield* jobs.extend({
+          id: sessionID,
+          run: runBackgroundPrepared(prepared, materialized, promptOps, telemetry, params.prompt, params.description),
         })
-        .pipe(
-          Effect.catchTag("BackgroundJobLimitError", (error) => Effect.fail(new Error(error.message))),
-        )
-      generation = info.generation
+        if (extended) {
+          detachParentAbort()
+          yield* ctx.metadata({ title: params.description, metadata: backgroundedMetadata })
+          return {
+            title: params.description,
+            metadata: backgroundedMetadata,
+            output: BACKGROUND_UPDATED.replace("%s", sessionID),
+          }
+        }
+      }
       const raced = yield* Effect.raceFirst(
         jobs.wait({ id: sessionID }).pipe(Effect.map((waited) => waited.info)),
         jobs.waitForPromotion(sessionID),
       ).pipe(
-        // The tool fiber was interrupted (parent turn aborted): the engine job
-        // keeps running in its own scope, so cancel it explicitly — its
-        // onInterrupt hook cancels the bound child session.
-        Effect.onInterrupt(() => jobs.cancel(sessionID).pipe(Effect.ignore)),
+        // The tool fiber was interrupted (parent turn aborted): if not promoted,
+        // cancel the foreground engine job — its onInterrupt cancels the child.
+        // Once promoted, the detached job owns its own lifecycle and must survive.
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            detachParentAbort()
+            if (promoted) return
+            const current = yield* jobs.get(sessionID)
+            if (current?.metadata?.background === true) return
+            yield* jobs.cancel(sessionID).pipe(Effect.ignore)
+          }),
+        ),
       )
       if (raced?.metadata?.background === true) {
         // Promoted (or settled right after promotion): the notify fiber forked by

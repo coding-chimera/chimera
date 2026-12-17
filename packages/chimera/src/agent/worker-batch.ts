@@ -1,4 +1,4 @@
-import { Cause, Effect, Scope, Semaphore } from "effect"
+import { Cause, Effect, Scope } from "effect"
 import { Config } from "@/config/config"
 import { ConfigDelegation } from "@/config/delegation"
 import { SessionID } from "@/contracts/session-ids"
@@ -252,31 +252,56 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
     scope: Scope.Scope
   },
 ) {
-  const slots = Semaphore.makeUnsafe(input.concurrency)
+  let batchCancelled = false
+  let nextIndex = input.concurrency
   // Background workers are detached from the tool fiber's abort signal; only the
   // engine (session.remove / task_cancel) can stop them.
   const workerAbort = new AbortController().signal
-  const inject = (text: string) =>
+  const awaitInject = (text: string) =>
     (input.promptOps.injectSynthetic?.({ sessionID: input.parentSessionID, text }) ?? Effect.void).pipe(
       Effect.ignoreCause({ log: true }),
-      Effect.forkIn(input.scope, { startImmediately: true }),
     )
+  const forkInject = (text: string) =>
+    awaitInject(text).pipe(Effect.forkIn(input.scope, { startImmediately: true }), Effect.asVoid)
   const notifyStartError = (item: WorkerItem, error: string) =>
-    inject(input.notification({ index: item.index, title: item.title, state: "error", error }))
+    forkInject(input.notification({ index: item.index, title: item.title, state: "error", error }))
+
+  const drainNextQueued: Effect.Effect<void> = Effect.gen(function* () {
+    while (!batchCancelled && nextIndex < input.items.length) {
+      const candidate = input.items[nextIndex]
+      nextIndex += 1
+      const started = yield* startWorker(candidate)
+      if (started) return
+    }
+  })
+
   const notifySettled = Effect.fn("WorkerBatch.notifyBackgroundWorker")(function* (
     item: WorkerItem,
     workerSessionID: SessionID,
     generation: number,
   ) {
+    let refilled = false
+    const ensureRefilled = Effect.suspend(() => {
+      if (refilled) return Effect.void
+      refilled = true
+      return drainNextQueued.pipe(Effect.ignoreCause({ log: true }))
+    })
     yield* input.engine.wait({ id: workerSessionID }).pipe(
       Effect.flatMap((waited) => {
         const info = waited.info
-        if (!info) return Effect.void
-        const completed = info.status === "completed"
-        const text = completed ? (info.output ?? "") : (info.error ?? `worker ${info.status}`)
+        if (info?.status === "cancelled") batchCancelled = true
         return Effect.gen(function* () {
+          // Refill the freed concurrency slot BEFORE awaitInject and BEFORE
+          // markDelivered: while the settling worker is still delivery-pending,
+          // the next wave's worker registers as running in the engine, closing
+          // any inter-wave quiescence gap without extra sentinel jobs, and the
+          // next wave runs concurrently with the parent's aggregation turn.
+          yield* ensureRefilled
+          if (!info || info.status === "cancelled") return
+          const completed = info.status === "completed"
+          const text = completed ? (info.output ?? "") : (info.error ?? `worker ${info.status}`)
           const outputPath = text.length > 0 ? yield* input.truncate.write(text) : undefined
-          yield* inject(
+          yield* awaitInject(
             input.notification({
               index: item.index,
               title: item.title,
@@ -289,17 +314,16 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
           )
         })
       }),
-      // Delivery is final once the notify fiber finishes, and the mark is
-      // generation-bound so a same-id restart is never falsely delivered.
-      // The slot is released only after the worker settled, preserving the
-      // batch concurrency cap for queued items.
-      Effect.ensuring(input.engine.markDelivered(workerSessionID, generation).pipe(Effect.ignore)),
-      Effect.ensuring(slots.release(1)),
+      // Delivery is final only AFTER awaitInject and wave refill complete, and
+      // the mark is generation-bound so a same-id restart is never falsely
+      // delivered.
+      Effect.ensuring(ensureRefilled.pipe(Effect.andThen(input.engine.markDelivered(workerSessionID, generation).pipe(Effect.ignore)))),
       Effect.ignoreCause({ log: true }),
       Effect.forkIn(input.scope, { startImmediately: true }),
     )
   })
   const startWorker = Effect.fn("WorkerBatch.startBackgroundWorker")(function* (item: WorkerItem) {
+    if (batchCancelled) return false
     // Precheck the background pool before materialize (which creates the child
     // session as a side effect), so an over-cap worker never leaves an orphan
     // empty session behind. The engine re-checks atomically.
@@ -330,6 +354,7 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
     )
     if (!materialized) return false
     const workerSessionID = materialized.nextSession.id
+    if (batchCancelled) return false
     // onStarted is deliberately omitted: it fires inside the detached job after
     // the tool returned, when ctx.metadata is no longer accepted.
     input.setChildRun(item.index, {
@@ -349,7 +374,9 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
           model: input.prepared.resolved.model,
           background: true,
         },
-        onInterrupt: input.promptOps.cancel(workerSessionID).pipe(Effect.ignore),
+        onInterrupt: Effect.sync(() => {
+          batchCancelled = true
+        }).pipe(Effect.andThen(input.promptOps.cancel(workerSessionID)), Effect.ignore),
         run: input.dispatch
           .runPreparedBackground({
             prepared: input.prepared,
@@ -373,16 +400,13 @@ export const runBackground = Effect.fn("WorkerBatch.runBackground")(function* (
     yield* notifySettled(item, workerSessionID, started.info.generation)
     return true
   })
-  const startWithSlot = Effect.fn("WorkerBatch.startBackgroundWorkerWithSlot")(function* (item: WorkerItem) {
-    yield* slots.take(1)
+  let failedInitial = 0
+  for (const item of input.items.slice(0, input.concurrency)) {
     const started = yield* startWorker(item)
-    // A rejected start never owns a notify fiber, so release the slot here.
-    if (!started) yield* slots.release(1)
-  })
-  yield* Effect.forEach(input.items.slice(0, input.concurrency), startWithSlot, { discard: true })
-  const remaining = input.items.slice(input.concurrency)
-  if (remaining.length > 0) {
-    yield* Effect.forEach(remaining, startWithSlot, { discard: true }).pipe(
+    if (!started) failedInitial += 1
+  }
+  if (!batchCancelled && failedInitial > 0 && nextIndex < input.items.length) {
+    yield* Effect.forEach(Array.from({ length: failedInitial }), () => drainNextQueued, { discard: true }).pipe(
       Effect.ignoreCause({ log: true }),
       Effect.forkIn(input.scope, { startImmediately: true }),
     )

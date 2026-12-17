@@ -1506,4 +1506,116 @@ describe("tool.task dispatch park (phase 2)", () => {
       }),
     { config: baseConfig },
   )
+
+  it.instance(
+    "aborting the parent turn after promote() leaves the promoted background task running and delivers its result (BUG-4b, BUG-4c)",
+    () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const gate = yield* Deferred.make<void>()
+        const promptRan = yield* Deferred.make<void>()
+        const parentAbort = new AbortController()
+        const cancelled: SessionID[] = []
+        const injected: string[] = []
+        let childSession: SessionID | undefined
+        const promptOps = makeStub({
+          onCancel: (id) => {
+            cancelled.push(id)
+          },
+          prompt: (input) =>
+            Effect.gen(function* () {
+              childSession = input.sessionID
+              yield* Deferred.succeed(promptRan, undefined)
+              yield* Deferred.await(gate)
+              return reply(input, "promo-survived")
+            }),
+          onInject: (input) => {
+            injected.push(input.text)
+          },
+        })
+
+        const fiber = yield* Effect.forkScoped(
+          def.execute(
+            { description: "promo abort survival", prompt: "work", subagent_type: "general" },
+            { ...toolCtx({ chat, assistant, promptOps }), abort: parentAbort.signal },
+          ),
+        )
+        yield* waitForPromptRan(promptRan)()
+        const promoted = yield* jobs.promote(childSession!)
+        expect(promoted?.metadata?.background).toBe(true)
+
+        const settled = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("5000 millis"))
+        expect(settled._tag).toBe("Some")
+
+        // Aborting the parent turn AFTER promote() must NOT abort or cancel the detached background child.
+        parentAbort.abort()
+        yield* Effect.sleep(25)
+        expect(cancelled).toEqual([])
+        expect((yield* jobs.get(childSession!))?.status).toBe("running")
+
+        yield* Deferred.succeed(gate, undefined)
+        for (let i = 0; i < 500; i++) {
+          if (injected.length > 0 && (yield* jobs.get(childSession!))?.delivery === "delivered") break
+          yield* Effect.sleep(10)
+        }
+        expect(injected[0]).toContain("promo-survived")
+        expect((yield* jobs.get(childSession!))?.delivery).toBe("delivered")
+        expect((yield* jobs.waitOwnerQuiescent(chat.id).pipe(Effect.timeoutOption("500 millis")))._tag).toBe("Some")
+      }),
+    { config: baseConfig },
+  )
+
+  it.instance(
+    "foreground dispatch with same task_id as an already-running foreground task fails cleanly without dropping prompt (BUG-5a)",
+    () =>
+      Effect.gen(function* () {
+        const jobs = yield* BackgroundJob.Service
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const gate = yield* Deferred.make<void>()
+        const promptRan = yield* Deferred.make<void>()
+        let childSession: SessionID | undefined
+        const prompts: string[] = []
+        const promptOps = makeStub({
+          prompt: (input) =>
+            Effect.gen(function* () {
+              childSession = input.sessionID
+              prompts.push(input.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("|"))
+              yield* Deferred.succeed(promptRan, undefined)
+              yield* Deferred.await(gate)
+              return reply(input, "fg-first-ok")
+            }),
+        })
+
+        const first = yield* Effect.forkScoped(
+          def.execute(
+            { description: "fg first", prompt: "one", subagent_type: "general" },
+            toolCtx({ chat, assistant, promptOps }),
+          ),
+        )
+        yield* waitForPromptRan(promptRan)()
+
+        const secondExit = yield* def
+          .execute(
+            { description: "fg race", prompt: "two", subagent_type: "general", task_id: childSession! },
+            toolCtx({ chat, assistant, promptOps }),
+          )
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(secondExit)).toBe(true)
+        if (Exit.isFailure(secondExit)) {
+          expect(Cause.pretty(secondExit.cause)).toContain("currently running a foreground dispatch")
+        }
+
+        yield* Deferred.succeed(gate, undefined)
+        const firstExit = yield* Fiber.await(first)
+        expect(Exit.isSuccess(firstExit)).toBe(true)
+        expect((yield* jobs.get(childSession!))?.status).toBe("completed")
+        expect(prompts).toEqual(["one"])
+      }),
+    { config: baseConfig },
+  )
 })

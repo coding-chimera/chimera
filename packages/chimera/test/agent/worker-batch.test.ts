@@ -290,6 +290,216 @@ describe("agent.worker-batch background launch", () => {
         yield* Deferred.succeed(gate, undefined)
       }),
   )
+
+  it.instance("keeps delivery pending until async injectSynthetic completes (BUG-1)", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const truncate = yield* Truncate.Service
+      const scope = yield* Scope.Scope
+      const injectGate = yield* Deferred.make<void>()
+      const injectStarted = yield* Deferred.make<void>()
+      const items = [item(1)]
+      const runs = childRuns(items)
+
+      const asyncOps: SubagentPromptOps = {
+        ...promptOps({}),
+        injectSynthetic: () =>
+          Deferred.succeed(injectStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(injectGate)),
+            Effect.as({} as MessageV2.WithParts),
+          ),
+      }
+
+      yield* WorkerBatch.runBackground({
+        engine: jobs,
+        dispatch: fakeDispatch({}),
+        prepared,
+        promptOps: asyncOps,
+        truncate,
+        parentSessionID: SessionID.make("ses_parent"),
+        jobType: "swarm",
+        workerLabel: "swarm worker",
+        items,
+        concurrency: 1,
+        poolLimit: 16,
+        childRuns: runs,
+        setChildRun: (index, update) => runs.set(index, { ...runs.get(index)!, ...update }),
+        notification: (result) => `result:${result.index}:${result.state}`,
+        scope,
+      })
+
+      yield* Deferred.await(injectStarted)
+      yield* waitFor(() => jobs.get("ses_worker-1").pipe(Effect.map((info) => info?.status === "completed")))
+      // While the woken parent aggregation turn is still blocked on injectGate,
+      // delivery MUST remain pending and waitOwnerQuiescent MUST stay parked.
+      expect((yield* jobs.get("ses_worker-1"))?.delivery).toBe("pending")
+      expect((yield* jobs.waitOwnerQuiescent("ses_parent").pipe(Effect.timeoutOption("50 millis")))._tag).toBe("None")
+
+      yield* Deferred.succeed(injectGate, undefined)
+      yield* jobs.waitOwnerQuiescent("ses_parent").pipe(Effect.timeout("5 seconds"))
+      expect((yield* jobs.get("ses_worker-1"))?.delivery).toBe("delivered")
+    }),
+  )
+
+  it.instance("skips injectSynthetic when a background worker is cancelled (BUG-3c)", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const truncate = yield* Truncate.Service
+      const scope = yield* Scope.Scope
+      const gate = yield* Deferred.make<void>()
+      const injected: string[] = []
+      const items = [item(1)]
+      const runs = childRuns(items)
+
+      yield* WorkerBatch.runBackground({
+        engine: jobs,
+        dispatch: fakeDispatch({ gate }),
+        prepared,
+        promptOps: promptOps({ onInject: (input) => injected.push(input.text) }),
+        truncate,
+        parentSessionID: SessionID.make("ses_parent"),
+        jobType: "swarm",
+        workerLabel: "swarm worker",
+        items,
+        concurrency: 1,
+        poolLimit: 16,
+        childRuns: runs,
+        setChildRun: (index, update) => runs.set(index, { ...runs.get(index)!, ...update }),
+        notification: (result) => `result:${result.index}:${result.state}`,
+        scope,
+      })
+
+      yield* jobs.cancel("ses_worker-1")
+      yield* Deferred.succeed(gate, undefined)
+      yield* jobs.waitOwnerQuiescent("ses_parent").pipe(Effect.timeout("5 seconds"))
+      expect((yield* jobs.get("ses_worker-1"))?.status).toBe("cancelled")
+      expect(injected).toEqual([])
+    }),
+  )
+
+  it.instance("maintains continuous active coverage across queued waves without quiescence gaps (BUG-3a)", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const truncate = yield* Truncate.Service
+      const scope = yield* Scope.Scope
+      const gates = [yield* Deferred.make<void>(), yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const items = [item(1), item(2), item(3)]
+      const runs = childRuns(items)
+
+      const dispatch = {
+        ...fakeDispatch({}),
+        materialize: (_prepared: SubagentDispatchPrepared, description: string) =>
+          Effect.sleep(description === "worker-1" ? 0 : 15).pipe(
+            Effect.as({
+              nextSession: { id: SessionID.make(`ses_${description}`) },
+              execution: { version: 2, parentSessionId: SessionID.make("ses_parent"), agent: "general" },
+              atDepthCap: false,
+            }),
+          ),
+        runPreparedBackground: (input: { description: string; materialized: { nextSession: { id: SessionID } } }) =>
+          Effect.gen(function* () {
+            const idx = Number(input.description.split("-")[1]) - 1
+            yield* Deferred.await(gates[idx]!)
+            return {
+              title: input.description,
+              sessionId: input.materialized.nextSession.id,
+              model: { providerID: "test", modelID: "test-model" },
+              execution: { version: 2 },
+              output: `out-${idx + 1}`,
+            }
+          }),
+      } as unknown as WorkerBatch.Dispatch
+
+      yield* WorkerBatch.runBackground({
+        engine: jobs,
+        dispatch,
+        prepared,
+        promptOps: promptOps({}),
+        truncate,
+        parentSessionID: SessionID.make("ses_parent"),
+        jobType: "swarm",
+        workerLabel: "swarm worker",
+        items,
+        concurrency: 1,
+        poolLimit: 16,
+        childRuns: runs,
+        setChildRun: (index, update) => runs.set(index, { ...runs.get(index)!, ...update }),
+        notification: (result) => `result:${result.index}:${result.state}`,
+        scope,
+      })
+
+      let quiescentEarly = false
+      const waiter = yield* Effect.forkScoped(
+        jobs.waitOwnerQuiescent("ses_parent").pipe(Effect.tap(() => Effect.sync(() => (quiescentEarly = true)))),
+      )
+
+      // Settle Wave 1; Wave 2 must start before Wave 1 marks delivered so waitOwnerQuiescent NEVER exits between waves.
+      yield* Deferred.succeed(gates[0]!, undefined)
+      yield* waitFor(() => jobs.get("ses_worker-2").pipe(Effect.map((info) => info?.status === "running")))
+      yield* Effect.sleep(20)
+      expect(quiescentEarly).toBe(false)
+
+      yield* Deferred.succeed(gates[1]!, undefined)
+      yield* waitFor(() => jobs.get("ses_worker-3").pipe(Effect.map((info) => info?.status === "running")))
+      yield* Effect.sleep(20)
+      expect(quiescentEarly).toBe(false)
+
+      yield* Deferred.succeed(gates[2]!, undefined)
+      yield* Fiber.join(waiter).pipe(Effect.timeout("5 seconds"))
+      expect(quiescentEarly).toBe(true)
+    }),
+  )
+
+  it.instance("cancelling a running wave-1 worker halts queued wave-2+ refills without spawning new sessions (BUG-3b)", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const truncate = yield* Truncate.Service
+      const scope = yield* Scope.Scope
+      const gate = yield* Deferred.make<void>()
+      const materialized: string[] = []
+      const items = [item(1), item(2), item(3)]
+      const runs = childRuns(items)
+
+      const dispatch = {
+        ...fakeDispatch({ gate }),
+        materialize: (_prepared: SubagentDispatchPrepared, description: string) =>
+          Effect.sync(() => {
+            materialized.push(description)
+            return {
+              nextSession: { id: SessionID.make(`ses_${description}`) },
+              execution: { version: 2, parentSessionId: SessionID.make("ses_parent"), agent: "general" },
+              atDepthCap: false,
+            }
+          }),
+      } as unknown as WorkerBatch.Dispatch
+
+      yield* WorkerBatch.runBackground({
+        engine: jobs,
+        dispatch,
+        prepared,
+        promptOps: promptOps({}),
+        truncate,
+        parentSessionID: SessionID.make("ses_parent"),
+        jobType: "swarm",
+        workerLabel: "swarm worker",
+        items,
+        concurrency: 1,
+        poolLimit: 16,
+        childRuns: runs,
+        setChildRun: (index, update) => runs.set(index, { ...runs.get(index)!, ...update }),
+        notification: (result) => `result:${result.index}:${result.state}`,
+        scope,
+      })
+
+      expect(materialized).toEqual(["worker-1"])
+      yield* jobs.cancel("ses_worker-1")
+      yield* Deferred.succeed(gate, undefined)
+      yield* jobs.waitOwnerQuiescent("ses_parent").pipe(Effect.timeout("5 seconds"))
+      yield* Effect.sleep(30)
+      expect(materialized).toEqual(["worker-1"])
+      expect(yield* jobs.list()).toHaveLength(1)
+    }),
+  )
 })
 
 describe("agent.worker-batch foreground and cancel", () => {

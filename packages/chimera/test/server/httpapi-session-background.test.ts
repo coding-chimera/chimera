@@ -51,6 +51,7 @@ describe("experimental session background HttpApi", () => {
       run: <A, E>(fx: Effect.Effect<A, E, BackgroundJob.Service>) => Effect.Effect<A, E>
       startJob: (input: {
         id: string
+        type?: string
         ownerSessionId: string
         background: boolean
         gate: Deferred.Deferred<void>
@@ -80,6 +81,7 @@ describe("experimental session background HttpApi", () => {
               )
             const startJob = (input: {
               id: string
+              type?: string
               ownerSessionId: string
               background: boolean
               gate: Deferred.Deferred<void>
@@ -88,7 +90,7 @@ describe("experimental session background HttpApi", () => {
                 BackgroundJob.Service.use((svc) =>
                   svc.start({
                     id: input.id,
-                    type: "task",
+                    type: input.type ?? "task",
                     ownerSessionId: input.ownerSessionId,
                     metadata: { background: input.background },
                     run: Deferred.await(input.gate).pipe(Effect.as("done")),
@@ -230,5 +232,22 @@ describe("experimental session background HttpApi", () => {
         })
       }),
     { delegation: { background_subagents: false } },
+  )
+
+  scenario("does not promote running foreground swarm jobs (BUG-4a)", ({ run, startJob, post }) =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>()
+      yield* startJob({ id: "ses_swarm_fg", type: "swarm", ownerSessionId: "ses_parent", background: false, gate })
+
+      const response = yield* Effect.tryPromise(() => post("ses_parent"))
+      expect(response.status).toBe(200)
+      yield* Effect.tryPromise(async () => {
+        expect(await response.json()).toBe(false)
+      })
+
+      const job = yield* run(BackgroundJob.Service.use((svc) => svc.get("ses_swarm_fg")))
+      expect(job?.metadata?.background).toBe(false)
+      yield* Deferred.succeed(gate, undefined)
+    }),
   )
 })

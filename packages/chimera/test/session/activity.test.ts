@@ -101,4 +101,53 @@ describe("session.activity waitQuiescent", () => {
       expect(elapsed).toBeLessThan(6_000)
     }),
   )
+
+  it.instance("detects active jobs and busy status on descendants past the 256-member BFS cap and wakes waitQuiescent (BUG-8)", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const status = yield* SessionStatus.Service
+      const jobs = yield* BackgroundJob.Service
+      const service = yield* SessionActivity.Service
+
+      const root = yield* sessions.create({ title: "wide-root" })
+      const children = yield* Effect.forEach(
+        Array.from({ length: 260 }, (_, idx) => idx),
+        (idx) => sessions.create({ parentID: root.id, title: `idle-child-${idx}` }),
+        { concurrency: 16 },
+      )
+      const tailChild = children[259]!
+      const grandchild = yield* sessions.create({ parentID: tailChild.id, title: "tail-grandchild" })
+      const gate = yield* Effect.promise(async () => {
+        let release!: () => void
+        const promise = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return { promise, release }
+      })
+
+      const activeJob = yield* jobs.start({
+        id: "ses_past_cap_job",
+        ownerSessionId: grandchild.id,
+        run: Effect.promise(() => gate.promise).pipe(Effect.as("tail-done")),
+      })
+
+      expect(yield* service.isActive(root.id)).toBe(true)
+      expect((yield* service.ownedActiveJobs(root.id)).map((j) => j.id)).toContain(activeJob.id)
+
+      yield* status.set(tailChild.id, { type: "busy" })
+      gate.release()
+      yield* jobs.wait({ id: activeJob.id })
+      yield* jobs.markDelivered(activeJob.id, activeJob.generation)
+
+      const waiting = yield* service.waitQuiescent(root.id).pipe(Effect.forkChild)
+      yield* Effect.sleep("50 millis")
+      expect((yield* Fiber.await(waiting).pipe(Effect.timeoutOption("10 millis")))._tag).toBe("None")
+
+      const wakeStartedAt = Date.now()
+      yield* status.set(tailChild.id, { type: "idle" })
+      const settled = yield* Fiber.await(waiting).pipe(Effect.timeoutOption("1 second"))
+      expect(settled._tag).toBe("Some")
+      expect(Date.now() - wakeStartedAt).toBeLessThan(200)
+    }),
+  )
 })

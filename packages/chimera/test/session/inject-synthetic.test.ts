@@ -1,5 +1,5 @@
-import { afterEach, describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber } from "effect"
+import { afterEach, describe, expect, spyOn } from "bun:test"
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
 import { Session } from "@/session/session"
 import { SessionPrompt } from "@/session/prompt"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -273,6 +273,80 @@ describe("session.prompt.injectSynthetic", () => {
 
           yield* Fiber.join(injectedBefore)
           yield* Fiber.join(injectedAfter)
+        }),
+        { git: true, config: (url) => testProviderConfig(url) },
+      ),
+  )
+
+  it.live(
+    "injection landing during runLoop post-scan wind-down triggers an atomic follow-up turn instead of stranding the synthetic message (BUG-2)",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          void dir
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({ title: "ExitWindow" })
+          const first = yield* sessions.updateMessage(userMessage(chat.id, "first"))
+          yield* sessions.updateMessage(assistantMessage(chat.id, first.id))
+
+          const firstStreamGate = defer<void>()
+          yield* llm.hold("first-reply", firstStreamGate.promise)
+          yield* llm.text("exit-window-followup-reply")
+
+          const windDownReached = yield* Deferred.make<void>()
+          const releaseWindDown = yield* Deferred.make<void>()
+          const origFindMessage = sessions.findMessage
+          let armed = false
+          let intercepted = false
+          const spy = spyOn(sessions, "findMessage").mockImplementation((sessionID, pred) => {
+            if (armed && !intercepted && sessionID === chat.id) {
+              intercepted = true
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(windDownReached, undefined)
+                yield* Deferred.await(releaseWindDown)
+                return yield* origFindMessage(sessionID, pred)
+              })
+            }
+            return origFindMessage(sessionID, pred)
+          })
+
+          try {
+            const running = yield* prompt
+              .prompt({ sessionID: chat.id, parts: [{ type: "text", text: "first" }] })
+              .pipe(Effect.forkScoped)
+            yield* llm.wait(1)
+            armed = true
+            firstStreamGate.resolve()
+
+            // Wait until runLoop has exited while(true) after its last scan and is returning via lastAssistant().
+            yield* Deferred.await(windDownReached)
+
+            const injected = yield* prompt
+              .injectSynthetic({ sessionID: chat.id, text: "late-exit-window-result" })
+              .pipe(Effect.forkScoped)
+
+            let persisted = false
+            for (let i = 0; i < 200 && !persisted; i++) {
+              const msgs = yield* sessions.messages({ sessionID: chat.id, limit: 10 })
+              persisted = syntheticTextParts(msgs).some((p) => p.text === "late-exit-window-result")
+              if (!persisted) yield* Effect.sleep(10)
+            }
+            expect(persisted).toBe(true)
+            yield* Effect.sleep(25)
+
+            yield* Deferred.succeed(releaseWindDown, undefined)
+            const firstExit = yield* Fiber.join(running)
+            const injectedExit = yield* Fiber.join(injected)
+            expect(firstExit.info.role).toBe("assistant")
+            expect(injectedExit.info.role).toBe("assistant")
+
+            const final = yield* sessions.messages({ sessionID: chat.id, limit: 15 })
+            expect(plainTexts(final)).toContain("first-reply")
+            expect(plainTexts(final)).toContain("exit-window-followup-reply")
+          } finally {
+            spy.mockRestore()
+          }
         }),
         { git: true, config: (url) => testProviderConfig(url) },
       ),

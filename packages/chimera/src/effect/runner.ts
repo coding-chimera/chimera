@@ -42,6 +42,7 @@ export const make = <A, E = never>(
     onBusy?: Effect.Effect<void>
     onInterrupt?: Effect.Effect<A, E>
     busy?: () => never
+    nextWork?: () => Effect.Effect<A, E> | undefined
   },
 ): Runner<A, E> => {
   const ref = SynchronizedRef.makeUnsafe<State<A, E>>({ _tag: "Idle" })
@@ -64,20 +65,41 @@ export const make = <A, E = never>(
   const awaitDone = (done: Deferred.Deferred<A, E | Cancelled>) =>
     Deferred.await(done).pipe(Effect.catchTag("RunnerCancelled", (e) => onInterrupt ?? Effect.die(e)))
 
-  const finishRun = (id: number, done: Deferred.Deferred<A, E | Cancelled>, exit: Exit.Exit<A, E>) =>
-    SynchronizedRef.modify(
+  const finishRun = (
+    id: number,
+    done: Deferred.Deferred<A, E | Cancelled>,
+    exit: Exit.Exit<A, E>,
+  ): Effect.Effect<void> =>
+    SynchronizedRef.modifyEffect(
       ref,
-      (st) =>
-        [
-          Effect.gen(function* () {
-            if (st._tag === "Running" && st.run.id === id) yield* idle
-            yield* complete(done, exit)
-          }),
-          st._tag === "Running" && st.run.id === id ? ({ _tag: "Idle" } as const) : st,
-        ] as const,
+      (st): Effect.Effect<readonly [Effect.Effect<void>, State<A, E>]> =>
+        Effect.gen(function* () {
+          if (st._tag === "Running" && st.run.id === id) {
+            if (Exit.isSuccess(exit)) {
+              const followUp = opts?.nextWork?.()
+              if (followUp !== undefined) {
+                const nextRun = yield* startRun(followUp, done).pipe(Effect.exit)
+                if (Exit.isSuccess(nextRun)) {
+                  return [Effect.void, { _tag: "Running", run: nextRun.value } as State<A, E>] as const
+                }
+              }
+            }
+            return [
+              Effect.gen(function* () {
+                yield* idle
+                yield* complete(done, exit)
+              }),
+              { _tag: "Idle" } as State<A, E>,
+            ] as const
+          }
+          return [complete(done, exit), st] as const
+        }),
     ).pipe(Effect.flatten)
 
-  const startRun = (work: Effect.Effect<A, E>, done: Deferred.Deferred<A, E | Cancelled>) =>
+  const startRun = (
+    work: Effect.Effect<A, E>,
+    done: Deferred.Deferred<A, E | Cancelled>,
+  ): Effect.Effect<RunHandle<A, E>> =>
     Effect.gen(function* () {
       const id = next()
       const fiber = yield* work.pipe(

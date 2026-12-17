@@ -99,11 +99,23 @@ export const layer = Layer.effect(
         // Permit is currently lent to a descendant chain; the borrower's release returns it
         // to the pool because this lender entry is gone.
         if (holder.lentTo) {
+          // Interior holder releasing while its descendant still holds the
+          // borrowed permit: splice lender directly to descendant so the root
+          // stays properly linked (can lend again once the leaf finishes) and
+          // releases back to the pool iff the root itself already exited.
+          if (holder.borrowedFrom && holder.borrowedFrom.lentTo === holder) {
+            holder.borrowedFrom.lentTo = holder.lentTo
+            holder.lentTo.borrowedFrom = holder.borrowedFrom
+            holder.lentTo = undefined
+            holder.borrowedFrom = undefined
+            return false
+          }
           holder.released = true
           return false
         }
         if (!holder.borrowedFrom) return true
         const lender = holder.borrowedFrom
+        holder.borrowedFrom = undefined
         if (lender.lentTo !== holder) return true
         lender.lentTo = undefined
         // The lender already released while lending, so nobody else will hand the

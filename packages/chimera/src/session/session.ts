@@ -914,26 +914,26 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       const removeUnlocked: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
         const session = yield* get(sessionID)
         try {
-          const kids = yield* childrenIDs(sessionID)
-          for (const kid of kids) {
-            yield* remove(kid)
-          }
-
-          // `remove` needs to work in all cases, such as a broken
-          // sessions that run cleanup. In certain cases these will
-          // run without any instance state, so we need to turn off
-          // publishing of events in that case
+          // `remove` needs to work in all cases, such as broken sessions
+          // that run cleanup. In certain cases these will run without any
+          // instance state, so we need to turn off publishing of events and
+          // background-job cancellation in that case.
           const hasInstance = yield* InstanceState.directory.pipe(
             Effect.as(true),
             Effect.catchCause(() => Effect.succeed(false)),
           )
 
-          // Cancel the background jobs this session owns or dispatched: the
-          // session is being deleted, so its running tasks and any tasks it
-          // launched can no longer deliver results. Single-level on purpose —
-          // the child recursion above triggers each child session's own cleanup.
-          // Gated on the instance so cleanup still works without one.
+          // Cancel background jobs owned or dispatched by this session BEFORE
+          // querying childrenIDs: a running orchestrator or batched worker
+          // spawner would otherwise keep creating child sessions racing the
+          // child deletion below. Single-level here; each child's own
+          // remove() cleans up any work it still owns.
           if (hasInstance) yield* cancelBackgroundJobs(background, sessionID)
+
+          const kids = yield* childrenIDs(sessionID)
+          for (const kid of kids) {
+            yield* remove(kid)
+          }
 
           // Release this session's advisory edit-intent claims and wake the
           // sessions queued behind them (the SessionPrompt watcher injects the
@@ -1026,7 +1026,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         }
         if (background) {
           for (const job of yield* background.listLive()) {
-            if (job.status !== "running") continue
+            if (job.status !== "running" && job.delivery !== "pending") continue
             active.add(SessionID.make(job.id))
             if (job.ownerSessionId) active.add(SessionID.make(job.ownerSessionId))
           }

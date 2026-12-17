@@ -263,7 +263,10 @@ export const OrchestrateTool = Tool.define(
           Effect.asVoid,
         )
       const onSettled = runInBackground
-        ? (event: OrchestrationSettledEvent) => inject(orchestrateWorkerResultText(event))
+        ? (event: OrchestrationSettledEvent) =>
+            event.status === "aborted" || backgroundAbort.signal.aborted
+              ? Effect.void
+              : inject(orchestrateWorkerResultText(event))
         : undefined
 
       // A detached program must not inherit the tool call's abort signal: the

@@ -296,4 +296,40 @@ describe("SessionRunState eviction race (TsConcurrency NEW)", () => {
       }
     }),
   )
+
+  it.effect("a settled background job with delivery still pending keeps an idle-parent instance alive through non-force sweeps (BUG-6a)", () =>
+    Effect.gen(function* () {
+      const store = yield* InstanceStore.Service
+      const run = yield* SessionRunState.Service
+      const jobs = yield* BackgroundJob.Service
+      const dir = yield* tmpdirScoped()
+      const sessionID = SessionID.descending()
+      try {
+        const ctx = yield* store.load({ directory: dir })
+        yield* run
+          .ensureRunning(sessionID, Effect.succeed(dummy), Effect.succeed(dummy))
+          .pipe(Effect.provideService(InstanceRef, ctx))
+        const info = yield* jobs
+          .start({
+            id: "ses_evict_guard_pending",
+            ownerSessionId: sessionID,
+            run: Effect.succeed("settled-pending-out"),
+          })
+          .pipe(Effect.provideService(InstanceRef, ctx))
+        yield* jobs.wait({ id: info.id }).pipe(Effect.provideService(InstanceRef, ctx))
+
+        // Settled but delivery === "pending": non-force sweeps must STILL preserve this instance.
+        yield* TestClock.adjust(60)
+        yield* settle
+        expect(yield* store.load({ directory: dir })).toBe(ctx)
+        expect(
+          (yield* jobs.get("ses_evict_guard_pending").pipe(Effect.provideService(InstanceRef, ctx)))?.delivery,
+        ).toBe("pending")
+
+        yield* jobs.markDelivered(info.id, info.generation).pipe(Effect.provideService(InstanceRef, ctx))
+      } finally {
+        SessionTurnLease.release(sessionID)
+      }
+    }),
+  )
 })

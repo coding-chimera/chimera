@@ -540,8 +540,16 @@ export const layer = Layer.effect(
       } satisfies TaskPromptOps
     })
 
+    const postedRevision = new Map<SessionID, number>()
+    const scannedRevision = new Map<SessionID, number>()
+    const bumpPostedRevision = (sessionID: SessionID) => {
+      postedRevision.set(sessionID, (postedRevision.get(sessionID) ?? 0) + 1)
+    }
+
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
       yield* elog.info("cancel", { sessionID })
+      postedRevision.delete(sessionID)
+      scannedRevision.delete(sessionID)
       yield* state.cancel(sessionID)
     })
 
@@ -3107,6 +3115,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
+        bumpPostedRevision(input.sessionID)
         return yield* loop({ sessionID: input.sessionID, client })
       })
 
@@ -3115,11 +3124,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // injects into an already-removed session must be able to catch this as an
       // ordinary failure rather than letting an unexpected defect kill its fiber.
       const session = yield* sessions.get(input.sessionID)
-      return yield* prompt({
+      // Persist the synthetic message once (noReply) before entering loop(): if
+      // another live process transiently holds the session's turn lease
+      // (RemoteBusyError), loop retries never duplicate the synthetic message.
+      yield* prompt({
         sessionID: input.sessionID,
         agent: session.agent,
+        noReply: true,
         parts: [{ type: "text", synthetic: true, text: input.text }],
       }).pipe(Effect.catch(Effect.die))
+      bumpPostedRevision(input.sessionID)
+      const runWithRetry = (attempt: number): Effect.Effect<MessageV2.WithParts> =>
+        loop({ sessionID: input.sessionID }).pipe(
+          Effect.catchDefect((defect) =>
+            defect instanceof SessionRunState.RemoteBusyError && attempt < 4
+              ? Effect.sleep(100 * 2 ** attempt).pipe(Effect.andThen(runWithRetry(attempt + 1)))
+              : Effect.die(defect),
+          ),
+        )
+      return yield* runWithRetry(0)
     })
 
     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {
@@ -3269,7 +3292,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
           // One bounded session scan per step: the boundary scan stops pulling
           // from the pruned newest-first stream at the first valid compaction
-          // boundary instead of materializing the whole session.
+          // boundary instead of materializing the whole session. Record the
+          // posted revision right before scanning so a prompt/injectSynthetic
+          // committed while this turn winds down triggers an atomic follow-up.
+          scannedRevision.set(sessionID, postedRevision.get(sessionID) ?? 0)
           let { messages: msgs, hasRemoteCompaction } = yield* SessionHistoryView.scanCompactionView(sessionID)
           let loopState = inspectLoopMessages(msgs)
 
@@ -3793,6 +3819,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.sessionID,
         lastAssistant(input.sessionID),
         runLoop(input.sessionID, input.client),
+        () => {
+          const posted = postedRevision.get(input.sessionID) ?? 0
+          const scanned = scannedRevision.get(input.sessionID) ?? 0
+          if (posted > scanned) return runLoop(input.sessionID, input.client)
+          postedRevision.delete(input.sessionID)
+          scannedRevision.delete(input.sessionID)
+          return undefined
+        },
       )
     })
 

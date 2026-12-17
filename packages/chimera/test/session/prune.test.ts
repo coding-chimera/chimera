@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
 import path from "path"
 import * as Log from "@opencode-ai/core/util/log"
 import { eq } from "drizzle-orm"
@@ -10,6 +11,7 @@ import { Storage } from "@/storage/storage"
 import { Database } from "@/storage/db"
 import { SessionTable } from "@/storage/tables/session.sql"
 import { MessageID, PartID, SessionID } from "../../src/contracts/session-ids"
+import { BackgroundJob } from "../../src/agent/background-job"
 import { MessageV2 } from "@/session/message-v2"
 import { parseDuration } from "@/cli/cmd/session"
 import { Snapshot } from "../../src/snapshot"
@@ -202,6 +204,42 @@ describe("Session.prune", () => {
         expect(result.sessions).toHaveLength(0)
         expect(result.removedOrphanDiffs).toBeGreaterThanOrEqual(1)
         await expect(readDiff(orphan)).rejects.toThrow()
+      },
+    })
+  })
+
+  test("skips sessions owning a settled background job whose delivery is still pending (BUG-6a)", async () => {
+    await WithInstance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const owner = await create({ title: "pending owner" })
+        backdate(owner.id, Date.now() - 40 * DAY)
+
+        const started = await AppRuntime.runPromise(
+          BackgroundJob.Service.use((jobs) =>
+            Effect.gen(function* () {
+              const info = yield* jobs.start({
+                id: "ses_prune_pending_child",
+                type: "task",
+                ownerSessionId: owner.id,
+                metadata: { background: true },
+                run: Effect.succeed("done"),
+              })
+              yield* jobs.wait({ id: info.id })
+              return info
+            }),
+          ),
+        )
+
+        const result = await prune({ cutoff: cutoff(), dryRun: false })
+        expect(result.sessions.map((session) => session.id)).not.toContain(owner.id)
+        expect(result.skippedActive).toBeGreaterThanOrEqual(1)
+        await expect(get(owner.id)).resolves.toBeDefined()
+
+        await AppRuntime.runPromise(
+          BackgroundJob.Service.use((jobs) => jobs.markDelivered(started.id, started.generation)),
+        )
+        await remove(owner.id)
       },
     })
   })
